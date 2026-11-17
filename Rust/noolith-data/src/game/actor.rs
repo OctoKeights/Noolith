@@ -1,10 +1,13 @@
-//! The player as X-Ray's game keeps it (the port of `Converter/NoolithData/src/Game/Actor.cpp`;
-//! OpenXRay xrGame): the inventory (CInventory: the slots, the belt and the ruck, what fits
-//! where, the weight), the actor's condition (CActorCondition with CEntityCondition: health,
-//! stamina, radiation, satiety, bleeding, the boosters of food and medicine, worked out over the
-//! game's time), money, the quick slots, and the character's profile (the actor's
-//! specific_character: name, icon, community, the supplies a new game starts with). The front
-//! end feeds it the player's movement and draws it through the UI.
+//! The player as X-Ray's game keeps it. The port of
+//! `Converter/NoolithData/src/Game/Actor.cpp` (OpenXRay xrGame).
+//!
+//! It has the inventory (`CInventory`: the slots, the belt and the ruck, what
+//! fits where, the weight), the actor's condition (`CActorCondition` with
+//! `CEntityCondition`: health, stamina, radiation, satiety, bleeding, and the
+//! boosters of food and medicine, worked out over the game's time), money, the
+//! quick slots, and the character's profile (the actor's `specific_character`:
+//! name, icon, community, and the supplies a new game starts with). The front
+//! end feeds it the player's movement, and draws it through the UI.
 
 use crate::cpp::{f64_to_int, max_f32, min_f32, to_int};
 use crate::game::combat::{
@@ -34,23 +37,25 @@ pub enum Place {
     Slot,
 }
 
-/// One item the actor carries (an ammo box with its rounds, a weapon with what's loaded).
+/// One item the actor carries (an ammo box with its rounds, a weapon with
+/// what's loaded).
 #[derive(Clone, Debug)]
 pub struct Item {
     pub id: u32,
     pub section: String,
     pub info: Option<Rc<ItemInfo>>,
     pub condition: f32,
-    /// an ammo box's rounds; a weapon's rounds in the magazine
+    /// An ammo box's rounds, or a weapon's rounds in the magazine.
     pub ammo: i32,
-    /// a weapon's loaded ammo (index in ammo_classes)
+    /// A weapon's loaded ammo (an index in `ammo_classes`).
     pub ammo_type: i32,
-    /// food and medicine left
+    /// The food and medicine left.
     pub portions: i32,
-    /// a weapon's attached addons (CSE_ALifeItemWeapon's flags: 1 scope, 2 grenade launcher, 4 silencer)
+    /// A weapon's attached addons (`CSE_ALifeItemWeapon`'s flags: 1 scope, 2
+    /// grenade launcher and 4 silencer).
     pub addons: u8,
     pub place: Place,
-    /// when in a slot
+    /// When in a slot.
     pub slot: i32,
 }
 
@@ -71,12 +76,14 @@ impl Default for Item {
     }
 }
 
-/// An item as the inventory hands it out: the C++ gives a plain pointer to an item the
-/// inventory owns, which the weapon in hand keeps and changes (its rounds, its wear). Two of
-/// them are the same item when they point at the same one (`Rc::ptr_eq`).
+/// An item as the inventory hands it out. The C++ gives a plain pointer to an
+/// item the inventory owns, which the weapon in hand keeps and changes (its
+/// rounds, its wear). Two of them are the same item when they point at the same
+/// one (`Rc::ptr_eq`).
 pub type ItemRef = Rc<RefCell<Item>>;
 
-/// The actor as the UI is handed it: the C++ windows keep a plain pointer to the game's actor.
+/// The actor as the UI is handed it: the C++ windows keep a plain pointer to
+/// the game's actor.
 pub type ActorRef = Rc<RefCell<Actor>>;
 
 fn trim(s: &str) -> &str {
@@ -87,7 +94,7 @@ fn clamp01(v: f32) -> f32 {
     clamp_f32(v, 0.0, 1.0)
 }
 
-/// A float as a C++ stream at precision(9) writes it.
+/// Writes a float as a C++ stream at `precision(9)` writes it.
 fn g9(v: f32) -> String {
     format_g(f64::from(v), 9)
 }
@@ -104,7 +111,7 @@ impl Item {
         let Some(info) = &self.info else {
             return 0.0;
         };
-        // CWeaponAmmo::Weight: the box's weight shares out over its rounds.
+        // `CWeaponAmmo::Weight`: the box's weight shares out over its rounds.
         if info.kind == ItemKind::Ammo {
             return info.weight * self.ammo as f32 / info.box_size.max(1) as f32;
         }
@@ -122,15 +129,15 @@ impl Item {
     }
 }
 
-// --- Inventory ---
+// ---- Inventory ----
 
-/// CInventory: what the actor carries and where.
+/// `CInventory`: what the actor carries, and where.
 pub struct Inventory {
     pub max_belt: i32,
-    /// [inventory] max_weight
+    /// [inventory] `max_weight`.
     pub max_weight: f32,
     catalogue: Option<Rc<ItemCatalogue>>,
-    /// in the order taken
+    /// In the order taken.
     items: Vec<ItemRef>,
     next_id: u32,
 }
@@ -168,8 +175,8 @@ impl Inventory {
         self.items.len()
     }
 
-    /// Takes a new item (CInventory::Take): into its slot when that's free (and it's not one for
-    /// the ruck), else the ruck.
+    /// Takes a new item (`CInventory::Take`): into its slot when that's free (and
+    /// it's not one for the ruck), or else the ruck.
     pub fn add(&mut self, section: &str, to_slot_if_free: bool) -> Option<ItemRef> {
         let info = self.catalogue.as_ref()?.get(section)?;
         let mut item = Item {
@@ -188,7 +195,8 @@ impl Inventory {
         item.info = Some(info.clone());
         let item = Rc::new(RefCell::new(item));
         self.items.push(item.clone());
-        // CInventory::Take: a free slot (an outfit only when it isn't meant for the ruck), else the ruck.
+        // `CInventory::Take`: a free slot (an outfit only when it isn't meant for the
+        // ruck), or else the ruck.
         let slot_item =
             info.slot != NO_SLOT && (info.kind != ItemKind::Outfit || !info.default_to_ruck);
         if to_slot_if_free && slot_item && self.can_put_in_slot(Some(&item), info.slot) {
@@ -197,7 +205,8 @@ impl Inventory {
         Some(item)
     }
 
-    /// Ammo: count rounds in boxes of the section's box_size (the last box partly full).
+    /// Takes ammo: `rounds` rounds in boxes of the section's `box_size`, with the
+    /// last box partly full.
     pub fn add_ammo(&mut self, section: &str, mut rounds: i32) {
         let Some(info) = self.catalogue.as_ref().and_then(|c| c.get(section)) else {
             return;
@@ -261,12 +270,13 @@ impl Inventory {
         self.items.clone()
     }
 
-    /// Whether the outfit of a section leaves room for a helmet (helmet_avaliable, on unless said).
+    /// Returns whether the outfit of a section leaves room for a helmet
+    /// (`helmet_avaliable`, on unless said).
     fn helmet_available(&self, catalogue: &ItemCatalogue, section: &str) -> bool {
         Ini::is_bool(&catalogue.string(section, "helmet_avaliable", "true"))
     }
 
-    /// CanPutInSlot.
+    /// `CanPutInSlot`.
     pub fn can_put_in_slot(&self, item: Option<&ItemRef>, slot: i32) -> bool {
         let Some(item) = item else {
             return false;
@@ -281,7 +291,8 @@ impl Inventory {
         if item_slot != slot {
             return false;
         }
-        // A helmet doesn't go with an outfit that has its own (CInventory::CanPutInSlot).
+        // A helmet doesn't go with an outfit that has its own
+        // (`CInventory::CanPutInSlot`).
         if slot == HELMET_SLOT {
             if let (Some(catalogue), Some(outfit)) =
                 (&self.catalogue, self.item_from_slot(OUTFIT_SLOT))
@@ -297,7 +308,7 @@ impl Inventory {
         }
     }
 
-    /// ToSlot (what was there goes to the ruck).
+    /// `ToSlot`: what was there goes to the ruck.
     pub fn to_slot(&mut self, item: Option<&ItemRef>, slot: i32) -> bool {
         let Some(item) = item else {
             return false;
@@ -338,7 +349,8 @@ impl Inventory {
         true
     }
 
-    /// The belt's size: the outfit's artefact_count (Call of Pripyat), at most max_belt.
+    /// Returns the belt's size: the outfit's `artefact_count` (Call of Pripyat), at
+    /// most `max_belt`.
     pub fn belt_width(&self) -> i32 {
         let count = self
             .item_from_slot(OUTFIT_SLOT)
@@ -350,7 +362,7 @@ impl Inventory {
                     .map(|info| info.artefact_count)
             })
             .unwrap_or(0);
-        // std::clamp as GCC's library makes it.
+        // `std::clamp`, as GCC's library makes it.
         count.max(0).min(self.max_belt)
     }
 
@@ -386,7 +398,7 @@ impl Inventory {
         item.borrow_mut().place = Place::Ruck;
         item.borrow_mut().slot = NO_SLOT;
         if was_outfit {
-            // no outfit, no belt
+            // No outfit, no belt.
             for a in self.belt() {
                 if self.belt().len() as i32 > self.belt_width() {
                     a.borrow_mut().place = Place::Ruck;
@@ -412,7 +424,7 @@ impl Inventory {
                 .is_some_and(|info| info.kind == ItemKind::Ammo)
     }
 
-    /// All rounds of an ammo section carried.
+    /// Returns all the rounds of an ammo section carried.
     pub fn ammo_count(&self, section: &str) -> i32 {
         let mut n = 0i32;
         for i in &self.items {
@@ -423,9 +435,9 @@ impl Inventory {
         n
     }
 
-    /// Takes rounds of an ammo section out of the boxes (the emptiest first); how many it got.
-    /// (Boxes with the same rounds go in the order taken; the C++ leaves their order to
-    /// `std::sort`.)
+    /// Takes rounds of an ammo section out of the boxes (the emptiest first), and
+    /// returns how many it got. Boxes with the same rounds go in the order taken,
+    /// where the C++ leaves their order to `std::sort`.
     pub fn take_ammo(&mut self, section: &str, rounds: i32) -> i32 {
         let mut boxes: Vec<ItemRef> = self
             .items
@@ -450,29 +462,31 @@ impl Inventory {
     }
 }
 
-/// What the player is doing this frame, for the stamina (mstate_real).
+/// What the player is doing this frame, for the stamina (`mstate_real`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Motion {
     pub moving: bool,
-    /// running (X-Ray's default walk is a run: accel unless walk is held)
+    /// Running. X-Ray's default walk is a run: `accel` unless walk is held.
     pub accelerated: bool,
     pub sprinting: bool,
-    /// a jump started this frame
+    /// A jump started this frame.
     pub jumped: bool,
 }
 
-// --- ActorCondition ---
+// ---- ActorCondition ----
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Booster {
-    /// "health_restore", "power_restore", "radiation_restore", "bleeding_restore", "max_weight", ...
+    /// Such as "health_restore", "power_restore", "radiation_restore",
+    /// "bleeding_restore" or "max_weight".
     pub kind: String,
     pub value: f32,
-    /// real seconds left
+    /// The real seconds left.
     pub time: f32,
 }
 
-/// CActorCondition: the actor's state, changed over the game's time. Values 0..1.
+/// `CActorCondition`: the actor's state, changed over the game's time. Values
+/// are 0..1.
 #[derive(Clone, Debug)]
 pub struct ActorCondition {
     pub health: f32,
@@ -480,14 +494,15 @@ pub struct ActorCondition {
     pub max_power: f32,
     pub radiation: f32,
     pub satiety: f32,
-    /// the wounds' bleeding speed (CEntityCondition::BleedingSpeed), kept up to date
+    /// The wounds' bleeding speed (`CEntityCondition::BleedingSpeed`), kept up to
+    /// date.
     pub bleeding: f32,
     pub wounds: Wounds,
     pub psy_health: f32,
     pub alcohol: f32,
     pub boosters: Vec<Booster>,
 
-    // [actor_condition]
+    // [actor_condition].
     pub satiety_v: f32,
     pub radiation_v: f32,
     pub satiety_power_v: f32,
@@ -516,8 +531,8 @@ pub struct ActorCondition {
     pub cant_sprint_end: f32,
     pub max_walk_weight: f32,
     pub wound_incarnation_v: f32,
-    /// Hits (condition_sect: health_hit_part, power_hit_part, min_wound_size; the immunities of
-    /// the difficulty)
+    /// Hits (`condition_sect`: `health_hit_part`, `power_hit_part` and
+    /// `min_wound_size`; the immunities of the difficulty).
     pub rules: ConditionRules,
     pub kill_hit_threshold: f32,
     pub last_chance_health: f32,
@@ -585,7 +600,7 @@ impl Default for ActorCondition {
 }
 
 impl ActorCondition {
-    /// The actor's [actor_condition] section (the rates).
+    /// Reads the actor's [actor_condition] section (the rates).
     pub fn load(&mut self, ini: &ItemCatalogue, s: &str) {
         let f = |line: &str, v: &mut f32| *v = ini.float(s, line, *v);
         f("satiety_v", &mut self.satiety_v);
@@ -647,8 +662,8 @@ impl ActorCondition {
         self.limping
     }
 
-    /// CEatableItem::UseBy: what food or medicine does. The boosters (one of a kind at a time: a
-    /// new one replaces it), then the instant changes.
+    /// `CEatableItem::UseBy`: what food or medicine does. The boosters first (one
+    /// of a kind at a time: a new one replaces it), then the instant changes.
     pub fn eat(&mut self, item: &ItemInfo) {
         if item.boost_time > 0.0 {
             for (kind, value) in &item.boosts {
@@ -668,14 +683,15 @@ impl ActorCondition {
         self.alcohol = clamp01(self.alcohol + item.eat_alcohol);
         if item.wounds_heal > 0.0 {
             self.wounds
-                .heal(item.wounds_heal, self.rules.min_wound_size); // ChangeBleeding(wounds_heal_perc)
+                // `ChangeBleeding(wounds_heal_perc)`.
+                .heal(item.wounds_heal, self.rules.min_wound_size);
         }
         self.bleeding = self.wounds.bleeding_speed();
     }
 
-    /// CActor::Hit's condition part (the belt's artefacts already taken off the power): the
-    /// bone, the outfit and helmet (either may be none), the immunities and boosters, the
-    /// two-hits death.
+    /// `CActor::Hit`'s condition part, with the belt's artefacts already taken off
+    /// the power: the bone, the outfit and helmet (either may be none), the
+    /// immunities and boosters, and the two-hits death.
     pub fn apply_hit(
         &mut self,
         hit: &Hit,
@@ -683,7 +699,8 @@ impl ActorCondition {
         outfit: Option<&mut Armor>,
         helmet: Option<&mut Armor>,
     ) -> HitEffect {
-        // The boosters' immunities and protections (CActorCondition's m_fBoost*), by hit type.
+        // The boosters' immunities and protections (`CActorCondition`'s `m_fBoost*`),
+        // by hit type.
         let mut r = self.rules.clone();
         let mut boost = |t: HitType, immunity: Option<&str>, protection: Option<&str>| {
             r.boost_immunity[t.index()] = immunity.map_or(0.0, |name| self.boost_value(name));
@@ -731,7 +748,8 @@ impl ActorCondition {
             );
         }
         if self.invulnerable_left <= 0.0 {
-            // Two hits to die: a killing hit from above the threshold leaves the last chance for a moment.
+            // Two hits to die: a killing hit from above the threshold leaves the last
+            // chance for a moment.
             if self.kill_hit_threshold > 0.0
                 && self.health > self.kill_hit_threshold
                 && self.health - e.health < 0.0
@@ -753,8 +771,9 @@ impl ActorCondition {
         e
     }
 
-    /// A frame: dt seconds of the game's clock (the time factor applied), real_dt seconds of
-    /// real time (the boosters run in it), with the load carried against the most it can.
+    /// Runs a frame: `dt` seconds of the game's clock (the time factor applied) and
+    /// `real_dt` seconds of real time (the boosters run in it), with the load
+    /// carried against the most it can.
     #[allow(clippy::too_many_arguments)]
     pub fn update(
         &mut self,
@@ -779,7 +798,8 @@ impl ActorCondition {
             0.0
         };
 
-        // Stamina: walking costs, standing gives (ConditionWalk / ConditionStand / ConditionJump).
+        // Stamina: walking costs, and standing gives (`ConditionWalk`,
+        // `ConditionStand`, `ConditionJump`).
         if motion.moving {
             let mut p = self.walk_power
                 + self.walk_weight_power
@@ -818,7 +838,8 @@ impl ActorCondition {
             + max_f32(0.0, (weight - max_weight) / 10.0);
         self.max_power = clamp01(self.max_power - self.power_leak_speed * dt * k_max_power);
 
-        // Satiety (UpdateSatiety): hunger slowly; fed, health and stamina come back.
+        // Satiety (`UpdateSatiety`): hunger comes slowly, and fed, health and stamina
+        // come back.
         if self.satiety > 0.0 {
             self.satiety = clamp01(self.satiety - self.satiety_v * dt + restore_satiety * dt);
         }
@@ -831,14 +852,15 @@ impl ActorCondition {
         let mut delta_health = self.satiety_health_v * satiety_k * dt;
         self.power += self.satiety_power_v * self.satiety * dt;
 
-        // The boosters and the artefacts' restore speeds (CActorCondition::BoostParameters adds them to the rates).
+        // The boosters and the artefacts' restore speeds
+        // (`CActorCondition::BoostParameters` adds them to the rates).
         delta_health +=
             (self.health_restore_v + self.boost_value("health_restore") + restore_health) * dt;
         self.power += (self.boost_value("power_restore") + restore_power) * dt;
         self.radiation -= (self.boost_value("radiation_restore") + restore_radiation) * dt;
-        // Wounds and radiation (UpdateHealth / UpdateRadiation): the wounds bleed, then close a
-        // little (wound_incarnation_v, the bleeding_restore booster, the artefacts'
-        // bleeding_restore_speed).
+        // Wounds and radiation (`UpdateHealth`, `UpdateRadiation`): the wounds bleed,
+        // then close a little (`wound_incarnation_v`, the `bleeding_restore` booster,
+        // the artefacts' `bleeding_restore_speed`).
         self.bleeding = self.wounds.bleeding_speed();
         delta_health -= self.bleeding * self.bleeding_v * dt;
         self.wounds.heal(
@@ -881,7 +903,7 @@ impl ActorCondition {
     }
 }
 
-// --- Actor ---
+// ---- Actor ----
 
 #[derive(Default)]
 struct WornArmor {
@@ -889,13 +911,13 @@ struct WornArmor {
     armor: Armor,
 }
 
-/// Called when an item was used, dropped or reloaded ("use", "drop", "reload", "take": sounds,
-/// the hands, the world's copy).
+/// Called when an item was used, dropped or reloaded ("use", "drop", "reload",
+/// "take"), for the sounds, the hands and the world's copy.
 pub type ItemEvent = Box<dyn FnMut(&Item, &str)>;
 
-/// The actor: profile, inventory, condition, money.
+/// The actor: profile, inventory, condition and money.
 pub struct Actor {
-    /// string table id
+    /// The string table id.
     pub name: String,
     pub icon: String,
     pub community: String,
@@ -904,18 +926,20 @@ pub struct Actor {
     pub money: i32,
     pub inventory: Inventory,
     pub condition: ActorCondition,
-    /// The four quick slots: item sections (Call of Pripyat keeps sections, not items).
+    /// The four quick slots: item sections (Call of Pripyat keeps sections, not
+    /// items).
     pub quick_slots: [String; 4],
-    /// The slot in the hands (kWPN_1..6 choose it), or NO_SLOT.
+    /// The slot in the hands (kWPN_1..6 choose it), or `NO_SLOT`.
     pub active_slot: i32,
-    /// Where the player is, in X-Ray space (metres) with the heading (radians), for the maps.
+    /// Where the player is in X-Ray space (metres), with the heading (radians), for
+    /// the maps.
     pub position: [f32; 3],
     pub heading: f32,
     pub level: String,
     /// The weapon in hand (its state follows the active slot).
     pub weapon: Weapon,
     pub accuracy: ActorAccuracyParams,
-    /// the actor's damage section (actor_damage)
+    /// The actor's damage section (`actor_damage`).
     pub damage: BoneDamage,
     pub on_item_event: Option<ItemEvent>,
     /// Dead: the condition's health ran out this frame.
@@ -989,14 +1013,16 @@ impl Actor {
         self.difficulty
     }
 
-    /// hit_probability_<difficulty>: how likely a bullet at the actor really hits.
+    /// `hit_probability_<difficulty>`: returns how likely a bullet at the actor
+    /// really hits.
     pub fn hit_probability(&self) -> f32 {
         self.hit_probability
     }
 
-    /// A new game's actor (CSE_ALifeTraderAbstract with the actor's specific_character): the
-    /// condition rates and inventory limits from system.ltx's actor and [inventory], the profile
-    /// and supplies from configs/gameplay's character descriptions (read_config reads a file of
+    /// Makes a new game's actor (`CSE_ALifeTraderAbstract` with the actor's
+    /// `specific_character`): the condition rates and inventory limits from
+    /// system.ltx's actor and [inventory], and the profile and supplies from
+    /// configs/gameplay's character descriptions (`read_config` reads a file of
     /// configs).
     pub fn new_game(
         &mut self,
@@ -1024,7 +1050,8 @@ impl Actor {
         self.helmet_armor = WornArmor::default();
         self.money = to_int(catalogue.float("actor", "money", 0.0));
 
-        // The actor's specific_character (gameplay\character_desc_general.xml in all three games).
+        // The actor's `specific_character` (gameplay\character_desc_general.xml in all
+        // three games).
         let mut supplies = String::new();
         for file in [
             "gameplay/character_desc_general.xml",
@@ -1068,7 +1095,8 @@ impl Actor {
             }
         }
 
-        // spawn_supplies: "[spawn] \n section [= count[, cond=x, ...]] \n ..." (the \n written out).
+        // `spawn_supplies`: "[spawn] \n section [= count[, cond=x, ...]] \n ..." (with
+        // the \n written out).
         let text = supplies.replace("\\n", "\n");
         for line in text.split('\n') {
             let line = trim(line.split(';').next().unwrap_or(""));
@@ -1097,7 +1125,8 @@ impl Actor {
                 }
             }
         }
-        // The quick slots start with the first medicine and food carried (as a new game shows them).
+        // The quick slots start with the first medicine and food carried, as a new game
+        // shows them.
         let mut q = 0;
         for i in self.inventory.all() {
             let i = i.borrow();
@@ -1113,8 +1142,8 @@ impl Actor {
         }
     }
 
-    /// The most the actor carries before overweight: max_walk_weight with the outfit's and
-    /// artefacts' additions.
+    /// Returns the most the actor carries before overweight: `max_walk_weight`,
+    /// with the outfit's and artefacts' additions.
     pub fn max_carry_weight(&self) -> f32 {
         let mut w = self.condition.max_walk_weight + self.condition.boost_value("max_weight");
         if let Some(info) = self
@@ -1132,7 +1161,7 @@ impl Actor {
         w
     }
 
-    /// The sum of a property over the belt's artefacts.
+    /// Returns the sum of a property over the belt's artefacts.
     pub fn belt_property(&self, property: &str) -> f32 {
         let mut v = 0.0f32;
         for a in self.inventory.belt() {
@@ -1143,7 +1172,7 @@ impl Actor {
         v
     }
 
-    /// A frame of the condition.
+    /// Runs a frame of the condition.
     pub fn update(&mut self, game_seconds: f32, real_seconds: f32, motion: &Motion) {
         let was_dead = self.condition.is_dead();
         let weight = self.inventory.total_weight();
@@ -1168,8 +1197,8 @@ impl Actor {
         self.just_died = !was_dead && self.condition.is_dead();
     }
 
-    /// The game's difficulty: the actor's immunities, hit probability and two-hits death
-    /// (CActor::OnDifficultyChanged).
+    /// Sets the game's difficulty: the actor's immunities, hit probability and
+    /// two-hits death (`CActor::OnDifficultyChanged`).
     pub fn set_difficulty(&mut self, d: Difficulty) {
         self.difficulty = d;
         let Some(c) = self.the_catalogue() else {
@@ -1193,8 +1222,8 @@ impl Actor {
         self.condition.invulnerable_time = c.float(&thd, "invulnerable_time", 0.0) / 1000.0;
     }
 
-    /// The armour worn in a slot made ready for a hit (read once for its section, at the item's
-    /// condition). False if nothing is worn there.
+    /// Makes the armour worn in a slot ready for a hit, read once for its section,
+    /// at the item's condition. Returns false if nothing is worn there.
     fn ready_armor(&mut self, slot: i32) -> bool {
         let worn = self.inventory.item_from_slot(slot);
         let c = self.the_catalogue();
@@ -1218,11 +1247,13 @@ impl Actor {
         true
     }
 
-    /// CActor::Hit: the belt's artefacts take their part, then the outfit, the helmet, the bone,
-    /// the immunities. The outfit and helmet wear. Returns what it did to the condition.
+    /// `CActor::Hit`: the belt's artefacts take their part, then the outfit, the
+    /// helmet, the bone and the immunities. The outfit and helmet wear. Returns
+    /// what it did to the condition.
     pub fn take_hit(&mut self, input: &Hit) -> HitEffect {
         let mut hit = input.clone();
-        // HitArtefactsOnBelt: each artefact's absorption of the hit type comes off the power.
+        // `HitArtefactsOnBelt`: each artefact's absorption of the hit type comes off
+        // the power.
         let immunity = match hit.kind {
             HitType::Burn | HitType::LightBurn => Some("burn_immunity"),
             HitType::Shock => Some("shock_immunity"),
@@ -1255,7 +1286,7 @@ impl Actor {
         let e = self
             .condition
             .apply_hit(&hit, Some(&self.damage), outfit, helmet);
-        // The armour wore: back into the items.
+        // The armour wore, so back into the items.
         if has_outfit {
             if let Some(o) = self.inventory.item_from_slot(OUTFIT_SLOT) {
                 o.borrow_mut().condition = self.outfit_armor.armor.condition;
@@ -1272,8 +1303,9 @@ impl Actor {
         e
     }
 
-    /// A frame of the weapon in hand: binds the active slot's item, the actor's accuracy for
-    /// what it's doing, the shots. ready: the hands aren't drawing, holstering or reloading.
+    /// Runs a frame of the weapon in hand: binds the active slot's item, and gives
+    /// the actor's accuracy for what it's doing and the shots. `ready` says the
+    /// hands aren't drawing, holstering or reloading.
     pub fn update_weapon(
         &mut self,
         dt: f32,
@@ -1305,8 +1337,8 @@ impl Actor {
         self.weapon.update(dt, &ctx)
     }
 
-    /// Picks an item up off the ground (its rounds, condition and portions with it). False if it
-    /// can't be carried.
+    /// Picks an item up off the ground, with its rounds, condition and portions.
+    /// Returns false if it can't be carried.
     pub fn take_world_item(&mut self, w: &WorldItem) -> bool {
         let Some(info) = self.the_catalogue().and_then(|c| c.get(&w.section)) else {
             return false;
@@ -1345,9 +1377,9 @@ impl Actor {
             .filter(|info| info.kind == ItemKind::Weapon && !info.ammo_classes.is_empty())
     }
 
-    /// kWPN_RELOAD: starts reloading the weapon in hand when it has room and there's ammo for it
-    /// (or it's jammed); the hands play the reload ("reload" event) and finish_reload loads it
-    /// when they're done.
+    /// kWPN_RELOAD: starts reloading the weapon in hand when it has room and
+    /// there's ammo for it (or it's jammed). The hands play the reload (the
+    /// "reload" event), and `finish_reload` loads it when they're done.
     pub fn start_reload(&mut self) -> bool {
         if self.reload_pending {
             return false;
@@ -1358,7 +1390,7 @@ impl Actor {
         let Some(info) = Self::weapon_info(&w) else {
             return false;
         };
-        // Room in the magazine (or jammed) and ammo of a kind it takes.
+        // Room in the magazine (or jammed), and ammo of a kind it takes.
         let jammed = self
             .weapon
             .bound_item()
@@ -1388,14 +1420,15 @@ impl Actor {
             return;
         };
         self.weapon.clear_misfire();
-        // (Reload raises the "reload" event too; the hands are already done with it.)
+        // `Reload` raises the "reload" event too, and the hands are already done with
+        // it.
         let handler = self.on_item_event.take();
         self.reload(Some(&w));
         self.on_item_event = handler;
     }
 
-    /// Uses an item (eats food, takes medicine): a portion goes; the item goes when none are
-    /// left. True if used.
+    /// Uses an item (eats food, takes medicine): a portion goes, and the item goes
+    /// when none are left. Returns true if it was used.
     pub fn use_item(&mut self, item: Option<&ItemRef>) -> bool {
         let Some(item) = item else {
             return false;
@@ -1421,8 +1454,8 @@ impl Actor {
         true
     }
 
-    /// The quick slot's item (the one of its section with the fewest portions left, as Call of
-    /// Pripyat picks), or none.
+    /// Returns the quick slot's item (the one of its section with the fewest
+    /// portions left, as Call of Pripyat picks), or none.
     pub fn quick_slot_item(&self, index: i32) -> Option<ItemRef> {
         if !(0..4).contains(&index) || self.quick_slots[index as usize].is_empty() {
             return None;
@@ -1440,7 +1473,8 @@ impl Actor {
         best
     }
 
-    /// kWPN_N: the slot's item into the hands, or out of them when it's there already.
+    /// kWPN_N: the slot's item goes into the hands, or out of them when it's there
+    /// already.
     pub fn select_slot(&mut self, slot: i32) {
         if slot == self.active_slot || self.inventory.item_from_slot(slot).is_none() {
             self.active_slot = NO_SLOT;
@@ -1455,7 +1489,8 @@ impl Actor {
         self.use_item(item.as_ref())
     }
 
-    /// Drops an item (it's gone from the inventory; the front end may place it in the world).
+    /// Drops an item. It's gone from the inventory, and the front end may place it
+    /// in the world.
     pub fn drop_item(&mut self, item: Option<&ItemRef>) -> bool {
         let Some(item) = item else {
             return false;
@@ -1472,8 +1507,8 @@ impl Actor {
         self.inventory.remove(item)
     }
 
-    /// Loads a weapon from the ammo carried (its current type, else any it takes). True if any
-    /// went in.
+    /// Loads a weapon from the ammo carried (its current type, or else any it
+    /// takes). Returns true if any went in.
     pub fn reload(&mut self, gun: Option<&ItemRef>) -> bool {
         let Some(gun) = gun else {
             return false;
@@ -1529,7 +1564,7 @@ impl Actor {
         true
     }
 
-    /// The parts a saved game keeps (JSON object text).
+    /// Returns the parts a saved game keeps (JSON object text).
     pub fn to_json(&self) -> String {
         let c = &self.condition;
         let mut o = format!(
@@ -1595,7 +1630,8 @@ impl Actor {
         o
     }
 
-    /// Back from a saved game's text. False (and nothing changed) if it isn't an object.
+    /// Reads the actor back from a saved game's text. Returns false, with nothing
+    /// changed, if it isn't an object.
     pub fn from_json(&mut self, json: &str, catalogue: &Rc<ItemCatalogue>) -> bool {
         let Some(root) = parse_json(json).filter(JsonValue::is_object) else {
             return false;
@@ -1672,7 +1708,7 @@ impl Actor {
                 }
             }
         }
-        // after the outfit, which makes the belt
+        // After the outfit, which makes the belt.
         for item in belt {
             self.inventory.to_belt(Some(&item));
         }
@@ -1694,7 +1730,7 @@ mod tests {
         (ini.clone(), Rc::new(ItemCatalogue::new(Some(ini))))
     }
 
-    /// The C++ TestActor.
+    /// The C++ `TestActor`.
     #[test]
     fn actor() {
         let (_, catalogue) = catalogue_of(concat!(
@@ -1774,7 +1810,8 @@ mod tests {
         assert_eq!(copy.to_json(), actor.to_json());
     }
 
-    /// The actor's part of the C++ TestCombat (the hands' part is with the HUD's).
+    /// The actor's part of the C++ `TestCombat` (the hands' part is with the
+    /// HUD's).
     #[test]
     fn the_actor_shoots_and_is_shot() {
         seed_game_random(12345);
@@ -1833,7 +1870,8 @@ mod tests {
             (9..=11).contains(&shots) && rifle.borrow().ammo == 30 - shots,
             "600 rpm is ten a second"
         );
-        // Empty: a click, then the reload loads it from the boxes when the hands are done.
+        // Empty: a click, then the reload loads it from the boxes when the hands are
+        // done.
         rifle.borrow_mut().ammo = 0;
         actor.weapon.set_trigger(true);
         f = actor.update_weapon(0.2, &eye, &fwd, &still, true, 3.0);
@@ -1880,7 +1918,8 @@ mod tests {
             "the actor's spread (half of disp_base standing still, more running)"
         );
 
-        // The actor hit: stalker difficulty (fire wound immunity 0.5), the two-hits death.
+        // The actor hit: stalker difficulty (fire wound immunity 0.5), and the two-hits
+        // death.
         actor.set_difficulty(Difficulty::Stalker);
         assert!(
             actor.hit_probability() == 0.5 && actor.condition.kill_hit_threshold == 0.2,
@@ -1945,7 +1984,7 @@ mod tests {
         );
     }
 
-    /// The C++ TestWorldItems.
+    /// The C++ `TestWorldItems`.
     #[test]
     fn world_items() {
         let (_, catalogue) = catalogue_of(concat!(

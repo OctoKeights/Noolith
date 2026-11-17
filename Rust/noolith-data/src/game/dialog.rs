@@ -1,15 +1,18 @@
-//! Info portions, dialogs and the talk (the port of
-//! `Converter/NoolithData/src/Game/Dialog.cpp`; OpenXRay xrGame: CInfoPortion, CPhrase,
-//! CDialogScriptHelper, CPhraseDialog, CPhraseDialogManager with the actor's and the AI's, and
-//! CUITalkWnd's running of a talk): what an info portion brings, a dialog's phrases from its
-//! file or its init function, a dialog between two speakers, and a talk between the actor and
-//! a person.
+//! Info portions, dialogs and the talk. The port of
+//! `Converter/NoolithData/src/Game/Dialog.cpp` (OpenXRay xrGame:
+//! `CInfoPortion`, `CPhrase`, `CDialogScriptHelper`, `CPhraseDialog`,
+//! `CPhraseDialogManager` with the actor's and the AI's, and `CUITalkWnd`'s
+//! running of a talk).
 //!
-//! The C++ `Talk` keeps references to the library and the host; here they are handed to each
-//! call. A host that wants to end the talk, have its questions found again or add a message
-//! from inside one of its own functions (the C++ host calls the talk right there) leaves a
-//! signal for the talk (`Talk::signals`), which takes it up as soon as the host's function is
-//! back.
+//! It has what an info portion brings, a dialog's phrases from its file or its
+//! init function, a dialog between two speakers, and a talk between the actor
+//! and a person.
+//!
+//! The C++ `Talk` keeps references to the library and the host, and here they
+//! are handed to each call. A host that wants to end the talk, have its
+//! questions found again or add a message from inside one of its own functions
+//! (the C++ host calls the talk right there) leaves a signal for the talk
+//! (`Talk::signals`), which takes it up as soon as the host's function is back.
 
 use crate::ini::{get_item, item_count, Ini};
 use crate::text::{strtol, trim};
@@ -19,13 +22,13 @@ use std::collections::BTreeMap;
 use std::rc::Rc;
 
 pub const NO_SPEAKER: u16 = 0xFFFF;
-/// a phrase without <goodwill>
+/// A phrase without <goodwill>.
 pub const NO_GOODWILL: i32 = -10000;
 
-/// Reads a file relative to the configs folder ("gameplay/dialogs.xml").
+/// Reads a file relative to the configs folder, such as "gameplay/dialogs.xml".
 pub type ReadConfig<'a> = dyn Fn(&str) -> Option<String> + 'a;
 
-/// The files a system.ltx line names ("a, b, c"), without ".xml".
+/// Returns the files a system.ltx line names ("a, b, c"), without ".xml".
 fn listed_files(system: &Ini, section: &str, line: &str) -> Vec<String> {
     let mut files = Vec::new();
     if let Some(names) = system.read_string(section, line) {
@@ -51,7 +54,7 @@ fn child_int(node: &XmlNode, name: &str, fallback: i32) -> i32 {
         .map_or(fallback, |child| strtol(&child.text).0)
 }
 
-/// LoadSequence: every child of that name's text, in file order.
+/// `LoadSequence`: returns every child of that name's text, in file order.
 fn load_sequence(node: &XmlNode, name: &str) -> Vec<String> {
     node.children
         .iter()
@@ -60,25 +63,26 @@ fn load_sequence(node: &XmlNode, name: &str) -> Vec<String> {
         .collect()
 }
 
-/// CInfoPortion: what an info portion brings besides being known.
+/// `CInfoPortion`: what an info portion brings besides being known.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct InfoPortion {
     pub id: String,
-    /// actor dialogs it opens
+    /// The actor dialogs it opens.
     pub dialogs: Vec<String>,
-    /// info portions it takes away
+    /// The info portions it takes away.
     pub disables: Vec<String>,
-    /// Shadow of Chernobyl's tasks it gives
+    /// Shadow of Chernobyl's tasks it gives.
     pub tasks: Vec<String>,
-    /// encyclopedia and diary articles it adds
+    /// The encyclopedia and diary articles it adds.
     pub articles: Vec<String>,
-    /// and takes away
+    /// And takes away.
     pub articles_disable: Vec<String>,
-    /// script functions run as it's received
+    /// Script functions run as it's received.
     pub actions: Vec<String>,
 }
 
-/// The info portions of the files system.ltx's [info_portions] names (gameplay\).
+/// The info portions of the files system.ltx's [info_portions] names
+/// (gameplay\).
 #[derive(Clone, Debug, Default)]
 pub struct InfoPortionLibrary {
     portions: Vec<InfoPortion>,
@@ -108,7 +112,7 @@ impl InfoPortionLibrary {
                 else {
                     continue;
                 };
-                // CInfoPortion::load_shared
+                // `CInfoPortion::load_shared`.
                 let portion = InfoPortion {
                     id: id.to_string(),
                     dialogs: load_sequence(node, "dialog"),
@@ -125,7 +129,8 @@ impl InfoPortionLibrary {
         !self.portions.is_empty()
     }
 
-    /// `None` for one no file describes (the scripts give plenty of those: they are only known).
+    /// Returns an info portion, or `None` for one no file describes (the scripts
+    /// give plenty of those: they are only known).
     pub fn find(&self, id: &str) -> Option<&InfoPortion> {
         self.by_id.get(id).map(|&index| &self.portions[index])
     }
@@ -135,19 +140,19 @@ impl InfoPortionLibrary {
     }
 }
 
-/// CDialogScriptHelper ("CPhraseScript" to the scripts): a phrase's or a dialog's conditions and
-/// actions.
+/// `CDialogScriptHelper` ("CPhraseScript" to the scripts): a phrase's or a
+/// dialog's conditions and actions.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct DialogScript {
-    /// script functions, all must hold
+    /// Script functions, all of which must hold.
     pub preconditions: Vec<String>,
-    /// script functions run as the phrase is said
+    /// Script functions run as the phrase is said.
     pub actions: Vec<String>,
     pub has_info: Vec<String>,
     pub dont_has_info: Vec<String>,
     pub give_info: Vec<String>,
     pub disable_info: Vec<String>,
-    /// SetScriptText: a function giving the phrase's text
+    /// `SetScriptText`: a function giving the phrase's text.
     pub script_text: String,
 }
 
@@ -180,7 +185,7 @@ impl DialogScript {
         self.script_text = s.to_string();
     }
 
-    /// CDialogScriptHelper::Load.
+    /// `CDialogScriptHelper::Load`.
     fn load(&mut self, node: &XmlNode) {
         self.preconditions = load_sequence(node, "precondition");
         self.actions = load_sequence(node, "action");
@@ -191,18 +196,18 @@ impl DialogScript {
     }
 }
 
-/// CPhrase.
+/// `CPhrase`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Phrase {
     pub id: String,
-    /// a string table id, or the text itself
+    /// A string table id, or the text itself.
     pub text: String,
-    /// <script_text>: a function giving the text
+    /// <script_text>: a function giving the text.
     pub script_text_id: String,
     pub goodwill: i32,
     pub finalizer: bool,
     pub script: DialogScript,
-    /// the phrases the other speaker may answer with, in file order
+    /// The phrases the other speaker may answer with, in file order.
     pub next: Vec<String>,
 }
 
@@ -221,28 +226,30 @@ impl Default for Phrase {
 }
 
 impl Phrase {
-    /// CPhrase::IsDummy: nothing to show (the player isn't asked: it is said by itself).
+    /// `CPhrase::IsDummy`: returns whether there is nothing to show (the player
+    /// isn't asked: it is said by itself).
     pub fn is_dummy(&self) -> bool {
         self.text.is_empty() && self.script_text_id.is_empty()
     }
 }
 
-/// SPhraseDialogData: a dialog as its file (or its init function) describes it.
+/// `SPhraseDialogData`: a dialog as its file (or its init function) describes
+/// it.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct DialogData {
     pub id: String,
     pub caption: String,
     pub priority: i32,
-    /// the conditions for the dialog to be offered at all
+    /// The conditions for the dialog to be offered at all.
     pub script: DialogScript,
     phrases: Vec<Phrase>,
     by_id: BTreeMap<String, usize>,
 }
 
 impl DialogData {
-    /// CPhraseDialog::AddPhrase: adds the phrase (`None` if one with this id is there already:
-    /// the first stays) and, either way, the link from the previous phrase to it ("" for no
-    /// previous phrase).
+    /// `CPhraseDialog::AddPhrase`: adds the phrase (`None` if one with this id is
+    /// there already: the first stays) and, either way, the link from the previous
+    /// phrase to it ("" for no previous phrase).
     pub fn add_phrase(
         &mut self,
         text: &str,
@@ -294,14 +301,15 @@ impl DialogData {
     }
 }
 
-/// What a dialog asks of the game and its scripts. Speakers are object ids (NO_SPEAKER: none).
+/// What a dialog asks of the game and its scripts. Speakers are object ids
+/// (`NO_SPEAKER` for none).
 pub trait DialogHost {
-    /// The actor's info portions (CDialogScriptHelper checks and gives the actor's, whoever
-    /// speaks).
+    /// Returns whether the actor has an info portion (`CDialogScriptHelper` checks
+    /// and gives the actor's, whoever speaks).
     fn has_info(&mut self, info: &str) -> bool;
     fn transfer_info(&mut self, info: &str, give: bool);
-    /// A condition function(speaker1, speaker2, dialog, phrase, next). One that can't be found
-    /// holds.
+    /// A condition `function(speaker1, speaker2, dialog, phrase, next)`. One that
+    /// can't be found holds.
     fn precondition(
         &mut self,
         function: &str,
@@ -311,12 +319,13 @@ pub trait DialogHost {
         phrase: &str,
         next: &str,
     ) -> bool;
-    /// An action function(speaker1, speaker2, dialog, phrase).
+    /// An action `function(speaker1, speaker2, dialog, phrase)`.
     fn action(&mut self, function: &str, speaker1: u16, speaker2: u16, dialog: &str, phrase: &str);
-    /// A phrase's <script_text> function(speaker, dialog, phrase): speaker is the one who isn't
-    /// the actor.
+    /// A phrase's <script_text> `function(speaker, dialog, phrase)`, where
+    /// `speaker` is the one who isn't the actor.
     fn phrase_text(&mut self, function: &str, speaker: u16, dialog: &str, phrase: &str) -> String;
-    /// A phrase script's SetScriptText function(speaker1, speaker2, dialog, phrase).
+    /// A phrase script's `SetScriptText` `function(speaker1, speaker2, dialog,
+    /// phrase)`.
     fn script_text(
         &mut self,
         function: &str,
@@ -327,18 +336,19 @@ pub trait DialogHost {
     ) -> String;
     /// A dialog's <init_func>(dialog): the scripts add its phrases.
     fn init_dialog(&mut self, function: &str, dialog: &mut DialogData);
-    /// The dialogs the actor's known info portions open, in the order they became known.
+    /// Returns the dialogs the actor's known info portions open, in the order they
+    /// became known.
     fn actor_info_dialogs(&mut self) -> Vec<String>;
-    /// RELATION_REGISTRY().GetAttitude(from, to).
+    /// `RELATION_REGISTRY().GetAttitude(from, to)`.
     fn attitude(&mut self, from: u16, to: u16) -> i32;
-    /// 0..n-1.
+    /// Returns 0..n-1.
     fn random(&mut self, n: i32) -> i32;
     /// Something X-Ray would stop on (a dialog without phrases, an unknown dialog).
     fn error(&mut self, _message: &str) {}
 }
 
-/// CDialogScriptHelper::Precondition (the two speakers' form): the info portions, then every
-/// function.
+/// `CDialogScriptHelper::Precondition` (the two speakers' form): the info
+/// portions, then every function.
 fn holds(
     script: &DialogScript,
     host: &mut dyn DialogHost,
@@ -369,8 +379,8 @@ fn holds(
     true
 }
 
-/// CDialogScriptHelper::Action (the two speakers' form): the info portions first, then the
-/// functions.
+/// `CDialogScriptHelper::Action` (the two speakers' form): the info portions
+/// first, then the functions.
 fn act(
     script: &DialogScript,
     host: &mut dyn DialogHost,
@@ -392,7 +402,8 @@ fn act(
     }
 }
 
-/// CPhraseDialog::AddPhrase (from the file): the phrase, then the ones linked from it.
+/// `CPhraseDialog::AddPhrase` (from the file): the phrase, then the ones linked
+/// from it.
 fn add_phrase_from_xml(
     data: &mut DialogData,
     nodes: &BTreeMap<&str, &XmlNode>,
@@ -430,15 +441,16 @@ fn add_phrase_from_xml(
 
 struct DialogFile {
     xml: XmlReader,
-    /// which of the root's children are dialogs
+    /// Which of the root's children are dialogs.
     dialogs: Vec<usize>,
 }
 
-/// The dialogs of the files system.ltx's [dialogs] names (gameplay\), each built on first use.
+/// The dialogs of the files system.ltx's [dialogs] names (gameplay\), each
+/// built on first use.
 #[derive(Default)]
 pub struct DialogLibrary {
     files: Vec<DialogFile>,
-    /// id -> (file, dialog of the file)
+    /// Id to (file, dialog of the file).
     index: BTreeMap<String, (usize, usize)>,
     order: Vec<String>,
     built: BTreeMap<String, Rc<RefCell<DialogData>>>,
@@ -493,13 +505,14 @@ impl DialogLibrary {
         self.index.len()
     }
 
-    /// Forgets the built dialogs (a new game: the init functions run again).
+    /// Forgets the built dialogs. In a new game, the init functions run again.
     pub fn reset(&mut self) {
         self.built.clear();
     }
 
-    /// CPhraseDialog::load_shared: the dialog, its phrases read from the file from phrase "0"
-    /// on, or added by its init function; kept from then on. `None` if there is no such dialog.
+    /// `CPhraseDialog::load_shared`: returns the dialog, its phrases read from the
+    /// file from phrase "0" on, or added by its init function, and kept from then
+    /// on. Returns `None` if there is no such dialog.
     pub fn get(&mut self, id: &str, host: &mut dyn DialogHost) -> Option<Rc<RefCell<DialogData>>> {
         if let Some(done) = self.built.get(id) {
             return Some(done.clone());
@@ -521,7 +534,7 @@ impl DialogLibrary {
         self.built.insert(id.to_string(), data.clone());
 
         let Some(list) = node.child("phrase_list", 0) else {
-            // No phrases in the file: the scripts add them.
+            // No phrases in the file, so the scripts add them.
             let function = child_text(node, "init_func");
             if function.is_empty() {
                 host.error(&format!(
@@ -536,7 +549,8 @@ impl DialogLibrary {
         for child in &list.children {
             if child.name == "phrase" {
                 if let Some(phrase_id) = child.attribute("id") {
-                    nodes.entry(phrase_id).or_insert(child); // the first with an id, as NavigateToNodeWithAttribute finds it
+                    // The first with an id, as `NavigateToNodeWithAttribute` finds it.
+                    nodes.entry(phrase_id).or_insert(child);
                 }
             }
         }
@@ -549,13 +563,13 @@ impl DialogLibrary {
     }
 }
 
-/// CPhraseDialog: a dialog between two speakers. The first speaker says phrase "0"; after each
-/// phrase the other one speaks, choosing among the phrases linked from it whose conditions
-/// hold.
+/// `CPhraseDialog`: a dialog between two speakers. The first speaker says
+/// phrase "0", and after each phrase the other one speaks, choosing among the
+/// phrases linked from it whose conditions hold.
 pub struct PhraseDialog {
     data: Rc<RefCell<DialogData>>,
     said_phrase: String,
-    /// which of the data's phrases can be said now
+    /// Which of the data's phrases can be said now.
     phrase_list: Vec<usize>,
     first: u16,
     second: u16,
@@ -588,7 +602,8 @@ impl PhraseDialog {
         self.data.borrow().priority
     }
 
-    /// The dialog's own conditions, for speaker1 offering it to speaker2.
+    /// Returns the dialog's own conditions, for `speaker1` offering it to
+    /// `speaker2`.
     pub fn precondition(&self, host: &mut dyn DialogHost, speaker1: u16, speaker2: u16) -> bool {
         let (script, id) = {
             let data = self.data.borrow();
@@ -613,9 +628,10 @@ impl PhraseDialog {
         self.first != NO_SPEAKER && self.second != NO_SPEAKER
     }
 
-    /// CPhraseDialog::SayPhrase: the current speaker says the phrase: its info portions are
-    /// given, its actions run, and the phrases the other may answer with are found (the highest
-    /// goodwill first). False once the dialog is over.
+    /// `CPhraseDialog::SayPhrase`: the current speaker says the phrase. Its info
+    /// portions are given, its actions run, and the phrases the other may answer
+    /// with are found (the highest goodwill first). Returns false once the dialog
+    /// is over.
     pub fn say_phrase(&mut self, host: &mut dyn DialogHost, phrase_id: &str) -> bool {
         self.said_phrase = phrase_id.to_string();
         let first_was_speaking = self.first_is_speaking;
@@ -670,7 +686,8 @@ impl PhraseDialog {
             }
         }
         if answers.is_empty() {
-            // X-Ray stops the game here ("No available phrase to say"); the dialog just ends.
+            // X-Ray stops the game here ("No available phrase to say"), and the dialog just
+            // ends.
             host.error(&format!(
                 "No available phrase to say, dialog[{dialog}] after phrase {phrase_id}"
             ));
@@ -683,8 +700,8 @@ impl PhraseDialog {
         true
     }
 
-    /// GetPhraseText: the text as written (a string table id usually), or what its function
-    /// gives.
+    /// `GetPhraseText`: returns the text as written (a string table id usually), or
+    /// what its function gives.
     pub fn phrase_text(&self, host: &mut dyn DialogHost, phrase_id: &str, actor: u16) -> String {
         let (dialog, phrase) = {
             let data = self.data.borrow();
@@ -717,7 +734,7 @@ impl PhraseDialog {
         )
     }
 
-    /// The caption, else phrase "0"'s text.
+    /// Returns the caption, or else phrase "0"'s text.
     pub fn caption(&self, host: &mut dyn DialogHost, actor: u16) -> String {
         let caption = self.data.borrow().caption.clone();
         if !caption.is_empty() {
@@ -727,7 +744,7 @@ impl PhraseDialog {
         }
     }
 
-    /// The phrases that can be said now.
+    /// Returns the phrases that can be said now.
     pub fn phrase_list(&self) -> Vec<Phrase> {
         let data = self.data.borrow();
         self.phrase_list
@@ -770,9 +787,9 @@ impl PhraseDialog {
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Question {
-    /// a dialog's id in topic mode, else a phrase's
+    /// A dialog's id in topic mode, or else a phrase's.
     pub id: String,
-    /// a string table id usually: the window translates it
+    /// A string table id usually, which the window translates.
     pub text: String,
     pub number: i32,
     pub finalizer: bool,
@@ -783,13 +800,14 @@ pub struct Answer {
     pub text: String,
     pub speaker: u16,
     pub actor: bool,
-    /// A message the scripts put into the talk (give_talk_message: an item or money changing
-    /// hands), drawn with its icon by the window's template instead of as someone's words.
+    /// A message the scripts put into the talk (`give_talk_message`: an item or
+    /// money changing hands), drawn with its icon by the window's template instead
+    /// of as someone's words.
     pub iconed: bool,
     pub caption: String,
     pub texture: String,
     pub template_name: String,
-    /// left, top, right, bottom; all 0: the texture's own
+    /// Left, top, right and bottom, or all 0 for the texture's own.
     pub texture_rect: [f32; 4],
 }
 
@@ -811,11 +829,11 @@ impl Default for Answer {
 /// What a host asks of the talk from inside one of its own functions.
 #[derive(Clone, Debug, PartialEq)]
 pub enum TalkSignal {
-    /// Talk::stop
+    /// `Talk::stop`.
     Stop,
-    /// Talk::need_update_questions
+    /// `Talk::need_update_questions`.
     NeedUpdateQuestions,
-    /// Talk::add_iconed_message
+    /// `Talk::add_iconed_message`.
     IconedMessage {
         caption: String,
         text: String,
@@ -829,10 +847,11 @@ pub type TalkSignals = Rc<RefCell<Vec<TalkSignal>>>;
 
 type SharedDialog = Rc<RefCell<PhraseDialog>>;
 
-/// A talk between the actor and a person, as CUITalkWnd runs it with the two dialog managers:
-/// the person opens with their start dialog; then the actor picks a topic among the dialogs
-/// open to them (those their info portions open and the person's own actor dialogs) or, inside
-/// a dialog, a phrase; the person answers by themselves.
+/// A talk between the actor and a person, as `CUITalkWnd` runs it with the two
+/// dialog managers. The person opens with their start dialog. Then the actor
+/// picks a topic among the dialogs open to them (those their info portions
+/// open, and the person's own actor dialogs) or, inside a dialog, a phrase, and
+/// the person answers by themselves.
 pub struct Talk {
     signals: TalkSignals,
     active: bool,
@@ -872,12 +891,13 @@ impl Talk {
         Talk::default()
     }
 
-    /// Where a host leaves what it wants of the talk while one of its functions runs.
+    /// Returns where a host leaves what it wants of the talk while one of its
+    /// functions runs.
     pub fn signals(&self) -> TalkSignals {
         self.signals.clone()
     }
 
-    /// What the host asked for meanwhile, in the order it asked.
+    /// Takes what the host asked for meanwhile, in the order it asked.
     fn take_signals(&mut self) {
         let signals: Vec<TalkSignal> = self.signals.borrow_mut().drain(..).collect();
         for signal in signals {
@@ -913,7 +933,8 @@ impl Talk {
         self.partner
     }
 
-    /// The questions are found again at the next update (an info portion changed, a phrase came).
+    /// The questions are found again at the next update (an info portion changed, a
+    /// phrase came).
     pub fn need_update_questions(&mut self) {
         self.need_update = true;
     }
@@ -926,12 +947,12 @@ impl Talk {
         &self.questions
     }
 
-    /// Everything said since the talk started, in order.
+    /// Returns everything said since the talk started, in order.
     pub fn answers(&self) -> &[Answer] {
         &self.answers
     }
 
-    /// The dialog being spoken, `None` in topic mode.
+    /// Returns the dialog being spoken, or `None` in topic mode.
     pub fn current(&self) -> Option<&SharedDialog> {
         self.current.as_ref()
     }
@@ -948,8 +969,8 @@ impl Talk {
         });
     }
 
-    /// CUITalkWnd::AddIconedMessage; nothing when no talk is on. An empty template is
-    /// "iconed_answer_item".
+    /// `CUITalkWnd::AddIconedMessage`, which does nothing when no talk is on. An
+    /// empty template is "iconed_answer_item".
     pub fn add_iconed_message(
         &mut self,
         caption: &str,
@@ -977,7 +998,7 @@ impl Talk {
         });
     }
 
-    /// CPhraseDialogManager::AddAvailableDialog
+    /// `CPhraseDialogManager::AddAvailableDialog`.
     fn add_available(
         library: &mut DialogLibrary,
         host: &mut dyn DialogHost,
@@ -1013,7 +1034,7 @@ impl Talk {
         let mut checked: Vec<String> = Vec::new();
         let mut list: Vec<SharedDialog> = Vec::new();
         if for_actor {
-            // CActor::UpdateAvailableDialogs
+            // `CActor::UpdateAvailableDialogs`.
             for id in host.actor_info_dialogs() {
                 Self::add_available(
                     library,
@@ -1037,7 +1058,7 @@ impl Talk {
                 );
             }
         } else {
-            // CAI_PhraseDialogManager::UpdateAvailableDialogs
+            // `CAI_PhraseDialogManager::UpdateAvailableDialogs`.
             Self::add_available(
                 library,
                 host,
@@ -1059,7 +1080,8 @@ impl Talk {
         }
         list.sort_by(|a, b| b.borrow().priority().cmp(&a.borrow().priority()));
         self.take_signals();
-        // (A talk the host ended meanwhile has its lists emptied, and gets these all the same.)
+        // A talk the host ended meanwhile has its lists emptied, and gets these all the
+        // same.
         if for_actor {
             self.actor_available = list;
         } else {
@@ -1067,9 +1089,9 @@ impl Talk {
         }
     }
 
-    /// CUITalkWnd::InitTalkDialog. start_dialog: the person's (as the scripts set it, else
-    /// their character's; may be empty), tried before "hello_dialog". actor_dialogs: their
-    /// character's.
+    /// `CUITalkWnd::InitTalkDialog`. `start_dialog` is the person's (as the scripts
+    /// set it, or else their character's; it may be empty), tried before
+    /// "hello_dialog". `actor_dialogs` are their character's.
     pub fn start(
         &mut self,
         library: &mut DialogLibrary,
@@ -1087,7 +1109,7 @@ impl Talk {
         self.partner_actor_dialogs = actor_dialogs;
         self.answers.clear();
 
-        // CUITalkWnd::InitOthersStartDialog: the person speaks first.
+        // `CUITalkWnd::InitOthersStartDialog`: the person speaks first.
         self.update_available(library, host, false);
         if self.active && !self.partner_available.is_empty() {
             let dialog = self.partner_available[0].clone();
@@ -1127,7 +1149,7 @@ impl Talk {
         }
     }
 
-    /// CAI_PhraseDialogManager::AnswerPhrase
+    /// `CAI_PhraseDialogManager::AnswerPhrase`.
     fn partner_answers(&mut self, host: &mut dyn DialogHost) {
         let Some(dialog) = self.current.clone() else {
             return;
@@ -1137,9 +1159,9 @@ impl Talk {
             return;
         }
         let attitude = host.attitude(self.actor, self.partner);
-        // (sic) The goodwill compared is always the last phrase's (the rudest): the first phrase
-        // if the attitude reaches it, else the last; then any phrase when the two have the same
-        // goodwill.
+        // Sic: the goodwill compared is always the last phrase's (the rudest). The
+        // first phrase if the attitude reaches it, or else the last, then any phrase
+        // when the two have the same goodwill.
         let mut number = list.len() as i32 - 1;
         let goodwill = list[number as usize].goodwill;
         if attitude >= goodwill {
@@ -1157,7 +1179,8 @@ impl Talk {
         self.take_signals();
     }
 
-    /// CUITalkWnd::SayPhrase: the actor says it, the person answers by themselves.
+    /// `CUITalkWnd::SayPhrase`: the actor says it, and the person answers by
+    /// themselves.
     fn say(&mut self, host: &mut dyn DialogHost, phrase_id: &str) {
         let Some(dialog) = self.current.clone() else {
             return;
@@ -1186,7 +1209,8 @@ impl Talk {
         }
     }
 
-    /// CUITalkWnd::AskQuestion: the actor picks a question by its id. False if it isn't offered.
+    /// `CUITalkWnd::AskQuestion`: the actor picks a question by its id. Returns
+    /// false if it isn't offered.
     pub fn ask(&mut self, host: &mut dyn DialogHost, question_id: &str) -> bool {
         if !self.active || self.need_update {
             return false; // the questions shown are stale (a quick double click)
@@ -1215,7 +1239,7 @@ impl Talk {
         true
     }
 
-    /// CUITalkWnd::UpdateQuestions
+    /// `CUITalkWnd::UpdateQuestions`.
     fn update_questions(
         &mut self,
         library: &mut DialogLibrary,
@@ -1252,7 +1276,7 @@ impl Talk {
                 }
             }
             Some(current) if current.borrow().current_speaker() == self.actor => {
-                // Only phrases with nothing to show: one is said without asking the player.
+                // Only phrases with nothing to show, so one is said without asking the player.
                 let list = current.borrow().phrase_list();
                 if !list.is_empty() && current.borrow().all_is_dummy() {
                     let pick = host
@@ -1396,7 +1420,7 @@ mod tests {
         }
     }
 
-    /// The C++ TestDialogs.
+    /// The C++ `TestDialogs`.
     #[test]
     fn dialogs() {
         let files: BTreeMap<&str, &str> = [

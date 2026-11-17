@@ -1,46 +1,49 @@
-//! Item upgrades (the port of `Converter/NoolithData/src/Game/Upgrades.cpp`; OpenXRay xrGame:
-//! inventory::upgrade::Manager with its Root, Group and Upgrade; CInventoryItem's upgrade list):
-//! the tree of upgrades an item's section names, which of them can be installed on an item
-//! given what it already has, and what the installed ones add to its settings. The scripts'
-//! functors (the precondition, the effect, the text of what's needed) go through the host.
+//! Item upgrades. The port of `Converter/NoolithData/src/Game/Upgrades.cpp`
+//! (OpenXRay xrGame: `inventory::upgrade::Manager` with its `Root`, `Group` and
+//! `Upgrade`, and `CInventoryItem`'s upgrade list).
+//!
+//! It has the tree of upgrades an item's section names, which of them can be
+//! installed on an item given what it already has, and what the installed ones
+//! add to its settings. The scripts' functors (the precondition, the effect,
+//! the text of what's needed) go through the host.
 
 use crate::ini::{get_item, item_count, Ini};
 use crate::text::{atof, strtol};
 use std::collections::BTreeMap;
 use std::rc::Rc;
 
-/// UpgradeStateResult.
+/// `UpgradeStateResult`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum UpgradeResult {
     Ok,
-    /// result_e_unknown: the player hasn't learned of it
+    /// `result_e_unknown`: the player hasn't learned of it.
     Unknown,
-    /// result_e_installed
+    /// `result_e_installed`.
     Installed,
-    /// result_e_parents: what it builds on isn't installed
+    /// `result_e_parents`: what it builds on isn't installed.
     Parents,
-    /// result_e_group: another of its group is installed
+    /// `result_e_group`: another of its group is installed.
     Group,
-    /// result_e_precondition_money
+    /// `result_e_precondition_money`.
     PreconditionMoney,
-    /// result_e_precondition_quest
+    /// `result_e_precondition_quest`.
     PreconditionQuest,
-    /// result_e_cant_do
+    /// `result_e_cant_do`.
     CantDo,
-    /// not an upgrade of this item
+    /// Not an upgrade of this item.
     NoSuch,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Upgrade {
-    /// its section
+    /// Its section.
     pub id: String,
-    /// the group it's an element of
+    /// The group it's an element of.
     pub group: String,
     pub name: String,
     pub description: String,
     pub icon: String,
-    /// the settings it adds
+    /// The settings it adds.
     pub section: String,
     pub precondition_functor: String,
     pub precondition_parameter: String,
@@ -48,26 +51,27 @@ pub struct Upgrade {
     pub effect_parameter: String,
     pub prereq_functor: String,
     pub prereq_parameter: String,
-    /// the groups it opens
+    /// The groups it opens.
     pub effects: Vec<String>,
-    /// what it improves, for its tooltip
+    /// What it improves, for its tooltip.
     pub properties: Vec<String>,
-    // its cell in the upgrade window's scheme
+    // Its cell in the upgrade window's scheme.
     pub scheme_x: i32,
     pub scheme_y: i32,
     pub known: bool,
 }
 
-/// precondition_functor(parameter, section): 0 ok, 1 can't do (no money), 2 the quest isn't
-/// done.
+/// `precondition_functor(parameter, section)`: 0 for ok, 1 for can't do (no
+/// money), and 2 when the quest isn't done.
 pub type UpgradePrecondition = dyn Fn(&str, &str, &str) -> i32;
-/// effect_functor(parameter, section, loading).
+/// `effect_functor(parameter, section, loading)`.
 pub type UpgradeEffect = dyn Fn(&str, &str, &str, bool);
-/// prereq_functor(params, section): the text of what the upgrade needs.
+/// `prereq_functor(params, section)`: the text of what the upgrade needs.
 pub type UpgradePrerequisites = dyn Fn(&str, &str, &str) -> String;
 
-/// The scripts' functors, each called with the functor's name, its parameter and the upgrade's
-/// settings section. Left empty, a precondition answers 0 (allowed) and the others do nothing.
+/// The scripts' functors, each called with the functor's name, its parameter
+/// and the upgrade's settings section. Left empty, a precondition answers 0
+/// (allowed), and the others do nothing.
 #[derive(Default)]
 pub struct UpgradeHost {
     pub precondition: Option<Box<UpgradePrecondition>>,
@@ -77,23 +81,23 @@ pub struct UpgradeHost {
 
 #[derive(Default)]
 struct Group {
-    /// the upgrades in it
+    /// The upgrades in it.
     elements: Vec<String>,
-    /// the upgrades (or roots) that open it
+    /// The upgrades (or roots) that open it.
     parents: Vec<String>,
 }
 
 #[derive(Default)]
 struct Root {
     scheme: String,
-    /// every upgrade under it
+    /// Every upgrade under it.
     upgrades: Vec<String>,
 }
 
 pub struct UpgradeManager {
     pub host: UpgradeHost,
-    /// Clear Sky's rule: an upgrade needs the upgrade it builds on, not just one of that one's
-    /// group.
+    /// Clear Sky's rule: an upgrade needs the upgrade it builds on, not just one of
+    /// that one's group.
     pub clear_sky_rules: bool,
     system: Rc<Ini>,
     roots: BTreeMap<String, Root>,
@@ -128,8 +132,9 @@ impl UpgradeManager {
         }
     }
 
-    /// Root::construct: the item's "upgrades" groups and its scheme, read the first time the
-    /// item is asked about. False if the item can't be upgraded.
+    /// `Root::construct`: the item's "upgrades" groups and its scheme, read the
+    /// first time the item is asked about. Returns false if the item can't be
+    /// upgraded.
     fn root_of(&mut self, item_section: &str) -> bool {
         if self.roots.contains_key(item_section) {
             return true;
@@ -153,7 +158,7 @@ impl UpgradeManager {
     }
 
     fn add_group(&mut self, group_id: &str, parent: &str, root: &mut Root) {
-        // Manager::add_group: a group met again only gains the new parent.
+        // `Manager::add_group`: a group met again only gains the new parent.
         let is_new = !self.groups.contains_key(group_id);
         let elements = if is_new {
             upgrade_list(&upgrade_line(&self.system, group_id, "elements"))
@@ -182,7 +187,7 @@ impl UpgradeManager {
         if !self.system.section_exist(upgrade_id) {
             return;
         }
-        // Upgrade::construct
+        // `Upgrade::construct`.
         let system = Rc::clone(&self.system);
         let line = |name: &str| upgrade_line(&system, upgrade_id, name);
         let known = line("known");
@@ -222,7 +227,8 @@ impl UpgradeManager {
         }
     }
 
-    /// The item's upgrade scheme (the window's layout), empty if the item can't be upgraded.
+    /// Returns the item's upgrade scheme (the window's layout), or empty if the
+    /// item can't be upgraded.
     pub fn scheme(&mut self, item_section: &str) -> String {
         if !self.root_of(item_section) {
             return String::new();
@@ -230,7 +236,7 @@ impl UpgradeManager {
         self.roots[item_section].scheme.clone()
     }
 
-    /// Every upgrade in the item's tree.
+    /// Returns every upgrade in the item's tree.
     pub fn upgrades_of(&mut self, item_section: &str) -> Vec<&Upgrade> {
         if !self.root_of(item_section) {
             return Vec::new();
@@ -252,14 +258,14 @@ impl UpgradeManager {
             .find(|u| u.scheme_x == x && u.scheme_y == y)
     }
 
-    /// CInventoryItem::has_upgrade_group
+    /// `CInventoryItem::has_upgrade_group`.
     fn has_group(&self, installed: &[String], group_id: &str) -> bool {
         installed
             .iter()
             .any(|id| self.find(id).is_some_and(|u| u.group == group_id))
     }
 
-    /// Upgrade::can_install on an item with those upgrades installed.
+    /// `Upgrade::can_install` on an item with those upgrades installed.
     pub fn can_install(
         &mut self,
         item_section: &str,
@@ -279,18 +285,18 @@ impl UpgradeManager {
         if loading {
             return UpgradeResult::Ok;
         }
-        // UpgradeBase::can_install
+        // `UpgradeBase::can_install`.
         if !upgrade.known {
             return UpgradeResult::Unknown;
         }
         if contains(installed, upgrade_id) {
             return UpgradeResult::Installed;
         }
-        // Group::can_install: what the group builds on, then the others of the group.
+        // `Group::can_install`: what the group builds on, then the others of the group.
         let mut result = UpgradeResult::Ok;
         if let Some(group) = self.groups.get(&upgrade.group) {
             for parent in &group.parents {
-                // (What isn't an upgrade is the root.)
+                // What isn't an upgrade is the root.
                 let Some(p) = self.find(parent) else { continue };
                 let missing = if self.clear_sky_rules {
                     !contains(installed, parent)
@@ -311,7 +317,7 @@ impl UpgradeManager {
                 result = UpgradeResult::Group;
             }
         }
-        // Upgrade::can_install: the scripts' precondition.
+        // `Upgrade::can_install`: the scripts' precondition.
         let script = match &self.host.precondition {
             Some(precondition) if !upgrade.precondition_functor.is_empty() => precondition(
                 &upgrade.precondition_functor,
@@ -341,8 +347,8 @@ impl UpgradeManager {
         }
     }
 
-    /// Manager::upgrade_install: on success the upgrade joins the list and its effect functor
-    /// runs.
+    /// `Manager::upgrade_install`: on success, the upgrade joins the list and its
+    /// effect functor runs.
     pub fn install(
         &mut self,
         item_section: &str,
@@ -353,7 +359,7 @@ impl UpgradeManager {
         if self.can_install(item_section, installed, upgrade_id, loading) != UpgradeResult::Ok {
             return false;
         }
-        // (X-Ray stops on an upgrade whose settings section is missing or empty.)
+        // X-Ray stops on an upgrade whose settings section is missing or empty.
         let Some(upgrade) = self
             .find(upgrade_id)
             .filter(|u| !u.section.is_empty() && self.system.section_exist(&u.section))
@@ -379,7 +385,8 @@ impl UpgradeManager {
         true
     }
 
-    /// Manager::init_install: the section's installed_upgrades, as a new item comes with them.
+    /// `Manager::init_install`: the section's `installed_upgrades`, as a new item
+    /// comes with them.
     pub fn init_install(&mut self, item_section: &str, installed: &mut Vec<String>) {
         if !self.root_of(item_section) {
             return;
@@ -393,7 +400,7 @@ impl UpgradeManager {
         }
     }
 
-    /// Manager::make_known_upgrade.
+    /// `Manager::make_known_upgrade`.
     pub fn make_known(&mut self, upgrade_id: &str) -> bool {
         match self.upgrades.get_mut(upgrade_id) {
             Some(upgrade) => {
@@ -404,7 +411,7 @@ impl UpgradeManager {
         }
     }
 
-    /// Manager::is_known_upgrade.
+    /// `Manager::is_known_upgrade`.
     pub fn is_known(&self, upgrade_id: &str) -> bool {
         self.find(upgrade_id).is_some_and(|u| u.known)
     }
@@ -418,8 +425,9 @@ impl UpgradeManager {
         }
     }
 
-    /// A number of the item's settings with its upgrades: the item section's own value and what
-    /// each installed upgrade's section adds (CInventoryItem::process_if_exists adds numbers).
+    /// Returns a number of the item's settings with its upgrades: the item
+    /// section's own value, and what each installed upgrade's section adds
+    /// (`CInventoryItem::process_if_exists` adds numbers).
     pub fn value(
         &self,
         item_section: &str,
@@ -443,8 +451,8 @@ impl UpgradeManager {
         value
     }
 
-    /// A setting the upgrades replace (process_if_exists_set: flags and names); the last
-    /// installed one that has it wins.
+    /// Returns a setting the upgrades replace (`process_if_exists_set`: flags and
+    /// names). The last installed one that has it wins.
     pub fn text(
         &self,
         item_section: &str,
@@ -475,10 +483,11 @@ mod tests {
     use crate::ini::NoFiles;
     use std::cell::{Cell, RefCell};
 
-    /// `TestUpgrades` of the C++ tests.
+    /// The C++ tests' `TestUpgrades`.
     #[test]
     fn upgrades() {
-        // A rifle with two rows: a -> (c or d), and b on its own, as the games lay them out.
+        // A rifle with two rows, a -> (c or d) and b on its own, as the games lay them
+        // out.
         let system = Rc::new(Ini::parse(
             "[wpn]\nupgrades = gr_a, gr_b\nupgrade_scheme = scheme_1\ninstalled_upgrades = up_b\ncam_dispersion = 0.5\ninv_weight = 3\nscope_status = 0\n\
              [gr_a]\nelements = up_a\n[gr_cd]\nelements = up_c, up_d\n[gr_b]\nelements = up_b\n\
@@ -551,7 +560,7 @@ mod tests {
                 && effects.borrow().is_empty()
                 && manager.text("wpn", &installed, "scope_status", "") == "1"
         );
-        // Not before what it builds on, not unknown ones, not twice.
+        // Not before what it builds on, not unknown ones, and not twice.
         money.set(1000);
         assert_eq!(
             manager.can_install("wpn", &installed, "up_c", false),

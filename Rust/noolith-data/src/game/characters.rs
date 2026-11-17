@@ -1,27 +1,30 @@
-//! Characters (the port of `Converter/NoolithData/src/Game/Characters.cpp`; OpenXRay xrGame:
-//! CSpecificCharacter, CCharacterInfo, CSE_ALifeTraderAbstract::specific_character,
-//! CHARACTER_COMMUNITY and the community relations): the specific characters and the character
-//! profiles of configs/gameplay, the choice of a character for a profile, and the communities
-//! with how each stands toward the others.
+//! Characters. The port of `Converter/NoolithData/src/Game/Characters.cpp`
+//! (OpenXRay xrGame: `CSpecificCharacter`, `CCharacterInfo`,
+//! `CSE_ALifeTraderAbstract::specific_character`, `CHARACTER_COMMUNITY` and the
+//! community relations).
+//!
+//! It has the specific characters and the character profiles of
+//! configs/gameplay, the choice of a character for a profile, and the
+//! communities with how each stands toward the others.
 
 use crate::ini::{get_item, item_count, Ini};
 use crate::text::{lower, strtol, trim};
 use crate::ui::xml::{XmlNode, XmlReader};
 use std::collections::BTreeMap;
 
-/// NO_RANK
+/// `NO_RANK`.
 pub const NO_RANK: i32 = -2_147_483_647;
-/// NO_REPUTATION
+/// `NO_REPUTATION`.
 pub const NO_REPUTATION: i32 = -2_147_483_647;
-/// RANK_DELTA
+/// `RANK_DELTA`.
 const RANK_DELTA: i32 = 10;
-/// REPUTATION_DELTA
+/// `REPUTATION_DELTA`.
 const REPUTATION_DELTA: i32 = 10;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct SpecificCharacter {
     pub id: String,
-    /// a string table id ("st_..._name", or GENERATE_NAME_<set>)
+    /// A string table id ("st_..._name", or `GENERATE_NAME_<set>`).
     pub name: String,
     pub icon: String,
     pub bio: String,
@@ -30,7 +33,7 @@ pub struct SpecificCharacter {
     pub rank: i32,
     pub reputation: i32,
     pub visual: String,
-    /// ini text ("[spawn]\n...")
+    /// Ini text ("[spawn]\n...").
     pub supplies: String,
     pub start_dialog: String,
     pub actor_dialogs: Vec<String>,
@@ -74,7 +77,7 @@ impl Default for SpecificCharacter {
 #[derive(Clone, Debug, PartialEq)]
 pub struct CharacterProfile {
     pub id: String,
-    /// a fixed one, else chosen by class, rank and reputation
+    /// A fixed one, or else one chosen by class, rank and reputation.
     pub specific_character: String,
     pub character_class: String,
     pub rank: i32,
@@ -109,7 +112,7 @@ fn attribute_int(node: &XmlNode, name: &str, fallback: i32) -> i32 {
     node.attribute(name).map_or(fallback, |a| strtol(a).0)
 }
 
-/// The files [profiles] names under a line.
+/// Returns the files [profiles] names under a line.
 fn profile_files(system: &Ini, line: &str) -> Vec<String> {
     let mut files = Vec::new();
     if let Some(names) = system.read_string("profiles", line) {
@@ -132,8 +135,9 @@ pub struct CharacterLibrary {
 }
 
 impl CharacterLibrary {
-    /// The files system.ltx's [profiles] names (specific_characters_files, files), from the
-    /// configs folder's gameplay\ (read reads a file there, relative to the configs folder).
+    /// Reads the files system.ltx's [profiles] names (`specific_characters_files`,
+    /// `files`) from the configs folder's gameplay\. `read` reads a file there,
+    /// relative to the configs folder.
     pub fn load(&mut self, system: &Ini, read: &dyn Fn(&str) -> Option<String>) -> bool {
         self.characters.clear();
         self.by_id.clear();
@@ -158,7 +162,7 @@ impl CharacterLibrary {
                 if c.id.is_empty() || self.by_id.contains_key(&c.id) {
                     continue;
                 }
-                // CSpecificCharacter::load_shared
+                // `CSpecificCharacter::load_shared`.
                 c.no_random = attribute_int(node, "no_random", 0) == 1;
                 c.default_for_community = attribute_int(node, "team_default", 0) == 1;
                 c.start_dialog = child_text(node, "start_dialog", "");
@@ -175,7 +179,8 @@ impl CharacterLibrary {
                 c.npc_config = child_text(node, "npc_config", "");
                 c.sound_config = child_text(node, "snd_config", "");
                 c.terrain_section = child_text(node, "terrain_sect", "");
-                // (sic: every class read is the first: CSpecificCharacter reads "class" at index 0)
+                // Sic: every class read is the first, as `CSpecificCharacter` reads "class" at
+                // index 0.
                 for _ in 0..node.child_count("class") {
                     c.classes.push(lower(&child_text(node, "class", "")));
                 }
@@ -210,7 +215,7 @@ impl CharacterLibrary {
                 if p.id.is_empty() {
                     continue;
                 }
-                // CCharacterInfo::load_shared
+                // `CCharacterInfo::load_shared`.
                 p.specific_character = child_text(node, "specific_character", "");
                 if p.specific_character.is_empty() {
                     p.character_class = lower(&child_text(node, "class", ""));
@@ -235,10 +240,10 @@ impl CharacterLibrary {
         self.characters.len()
     }
 
-    /// CSE_ALifeTraderAbstract::specific_character: a profile's own character, else one of the
-    /// characters of its class near its rank and reputation that isn't taken yet (taken:
-    /// already given to someone), else one of its class's community defaults. random(n) gives
-    /// 0..n-1.
+    /// `CSE_ALifeTraderAbstract::specific_character`: picks a profile's own
+    /// character, or else one of the characters of its class near its rank and
+    /// reputation that isn't taken yet (taken: already given to someone), or else
+    /// one of its class's community defaults. `random(n)` gives 0..n-1.
     pub fn pick(
         &self,
         profile_id: &str,
@@ -297,10 +302,10 @@ impl CharacterLibrary {
     }
 }
 
-/// CHARACTER_COMMUNITY and the community relations (game_relations.ltx).
+/// `CHARACTER_COMMUNITY` and the community relations (game_relations.ltx).
 #[derive(Clone, Debug, Default)]
 pub struct Communities {
-    /// name, index
+    /// Name and index.
     list: Vec<(String, i32)>,
     relations: BTreeMap<(i32, i32), i32>,
 }
@@ -321,7 +326,8 @@ impl Communities {
             ));
             i += 2;
         }
-        // [communities_relations]: a line per community, a value per community in the list's order.
+        // [communities_relations]: a line per community, with a value per community in
+        // the list's order.
         for (name, index) in &self.list {
             if let Some(row) = system.read_string("communities_relations", name) {
                 for j in 0..item_count(row, ',').min(self.list.len() as u32) {
@@ -335,7 +341,8 @@ impl Communities {
         true
     }
 
-    /// The community's index (its number in [game_relations] communities); -1 if none.
+    /// Returns the community's index (its number in [game_relations] communities),
+    /// or -1 if there is none.
     pub fn index(&self, name: &str) -> i32 {
         let n = lower(name);
         self.list
@@ -344,7 +351,7 @@ impl Communities {
             .map_or(-1, |(_, index)| *index)
     }
 
-    /// The community of an index; "" if none.
+    /// Returns the community of an index, or "" if there is none.
     pub fn name(&self, index: i32) -> &str {
         self.list
             .iter()
@@ -352,7 +359,7 @@ impl Communities {
             .map_or("", |(community, _)| community.as_str())
     }
 
-    /// [communities_relations]: how a community stands toward another.
+    /// [communities_relations]: returns how a community stands toward another.
     pub fn relation(&self, from: i32, to: i32) -> i32 {
         self.relations.get(&(from, to)).copied().unwrap_or(0)
     }
@@ -367,7 +374,7 @@ mod tests {
     use super::*;
     use crate::ini::NoFiles;
 
-    /// The C++ TestCharacters.
+    /// The C++ `TestCharacters`.
     #[test]
     fn characters() {
         let files: BTreeMap<&str, &str> = [

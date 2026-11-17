@@ -1,11 +1,14 @@
-//! The artefact detectors (the port of `Converter/NoolithData/src/Game/Detector.cpp`; OpenXRay
-//! xrGame: CCustomDetector with its CAfList, CSimpleDetector, CAdvancedDetector,
-//! CEliteDetector; CArtefact's SArtefactDetectorsSupport): what a detector in the hand makes of
-//! the artefacts around it. It beeps faster the nearer the nearest one lies, flashes (the simple
-//! one), points at it (the advanced one) or shows them all on its screen (the elite and
-//! scientific ones), and an artefact that hides shows itself while a detector is within its
-//! visibility radius. The host gives the artefacts lying about and plays the beeps, the lamp,
-//! the arrow and the screen's dots.
+//! The artefact detectors. The port of
+//! `Converter/NoolithData/src/Game/Detector.cpp` (OpenXRay xrGame:
+//! `CCustomDetector` with its `CAfList`, `CSimpleDetector`, `CAdvancedDetector`
+//! and `CEliteDetector`, and `CArtefact`'s `SArtefactDetectorsSupport`).
+//!
+//! It has what a detector in the hand makes of the artefacts around it. It
+//! beeps faster the nearer the nearest one lies, flashes (the simple one),
+//! points at it (the advanced one) or shows them all on its screen (the elite
+//! and scientific ones), and an artefact that hides shows itself while a
+//! detector is within its visibility radius. The host gives the artefacts lying
+//! about, and plays the beeps, the lamp, the arrow and the screen's dots.
 
 use crate::cpp::{max_f32, to_int};
 use crate::ini::{get_item, item_count, Ini};
@@ -14,27 +17,27 @@ use std::collections::BTreeMap;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum DetectorKind {
-    /// DET_SIMP: a beep and a lamp
+    /// `DET_SIMP`: a beep and a lamp.
     #[default]
     Simple,
-    /// DET_ADVA: an arrow towards the nearest artefact
+    /// `DET_ADVA`: an arrow towards the nearest artefact.
     Advanced,
-    /// DET_ELIT: a screen with every artefact around
+    /// `DET_ELIT`: a screen with every artefact around.
     Elite,
-    /// DET_SCIE: the elite's screen, and anomalies on it
+    /// `DET_SCIE`: the elite's screen, with anomalies on it.
     Scientific,
 }
 
 /// How a detector sounds for one kind of artefact.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ArtefactType {
-    /// seconds between beeps right at the artefact (af_freq_N's first)
+    /// The seconds between beeps right at the artefact (`af_freq_N`'s first).
     pub period_near: f32,
-    /// ... and at the edge of its radius
+    /// ... and at the edge of its radius.
     pub period_far: f32,
-    /// af_radius_N, else the detector's af_radius
+    /// `af_radius_N`, or else the detector's `af_radius`.
     pub radius: f32,
-    /// af_sound_N_
+    /// `af_sound_N_`.
     pub sound: String,
 }
 
@@ -49,17 +52,18 @@ impl Default for ArtefactType {
     }
 }
 
-/// A detector section's settings (CCustomDetector::Load, CDetectList::load).
+/// A detector section's settings (`CCustomDetector::Load`,
+/// `CDetectList::load`).
 #[derive(Clone, Debug, PartialEq)]
 pub struct DetectorParams {
     pub kind: DetectorKind,
-    /// the artefacts it finds: those of its rank and below (af_rank)
+    /// The artefacts it finds: those of its rank and below (`af_rank`).
     pub rank: i32,
-    /// af_radius: how far it feels artefacts
+    /// `af_radius`: how far it feels artefacts.
     pub radius: f32,
-    /// af_vis_radius: hidden artefacts this near show themselves
+    /// `af_vis_radius`: hidden artefacts this near show themselves.
     pub vis_radius: f32,
-    /// by artefact section
+    /// By artefact section.
     pub types: BTreeMap<String, ArtefactType>,
 }
 
@@ -81,10 +85,11 @@ fn detector_float(ini: &Ini, section: &str, line: &str, fallback: f32) -> f32 {
 }
 
 impl DetectorParams {
-    /// `None` if the section isn't a detector (its class).
+    /// Reads a detector section. Returns `None` if the section isn't a detector (by
+    /// its class).
     pub fn load(system: &Ini, section: &str) -> Option<DetectorParams> {
-        // The classes' own ranks (CSimpleDetector, CAdvancedDetector, CEliteDetector
-        // constructors).
+        // The classes' own ranks (the `CSimpleDetector`, `CAdvancedDetector` and
+        // `CEliteDetector` constructors).
         let (kind, rank) = match system.read_string(section, "class")? {
             "DET_SIMP" => (DetectorKind::Simple, 1),
             "DET_ADVA" => (DetectorKind::Advanced, 2),
@@ -99,7 +104,7 @@ impl DetectorParams {
         };
         out.radius = detector_float(system, section, "af_radius", 30.0);
         out.vis_radius = detector_float(system, section, "af_vis_radius", 3.0);
-        // CDetectList::load: af_class_1, af_class_2, ... until one is missing.
+        // `CDetectList::load`: `af_class_1`, `af_class_2`, ... until one is missing.
         for i in 1.. {
             let Some(artefact) = system.read_string(section, &format!("af_class_{i}")) else {
                 break;
@@ -111,7 +116,8 @@ impl DetectorParams {
                 radius: out.radius,
                 ..ArtefactType::default()
             };
-            // af_min_freq / af_max_freq in Hz (the oldest form), else af_freq as the two periods.
+            // `af_min_freq` and `af_max_freq` in Hz (the oldest form), or else `af_freq` as
+            // the two periods.
             let line = format!("af_min_freq_{i}");
             if system.line_exist(section, &line) {
                 kind.period_far = 1.0 / max_f32(detector_float(system, section, &line, 1.0), 1e-3);
@@ -142,13 +148,13 @@ pub struct DetectedArtefact {
     pub id: u16,
     pub section: String,
     pub position: [f32; 3],
-    /// af_rank
+    /// `af_rank`.
     pub rank: i32,
-    /// can_be_controlled: unseen until a detector comes near
+    /// `can_be_controlled`: unseen until a detector comes near.
     pub can_hide: bool,
 }
 
-/// af_rank and can_be_controlled of an artefact's section.
+/// Reads `af_rank` and `can_be_controlled` of an artefact's section.
 pub fn read_artefact_detection(system: &Ini, section: &str, out: &mut DetectedArtefact) {
     out.section = section.to_string();
     out.rank = to_int(detector_float(system, section, "af_rank", 0.0));
@@ -157,8 +163,8 @@ pub fn read_artefact_detection(system: &Ini, section: &str, out: &mut DetectedAr
         .is_some_and(Ini::is_bool);
 }
 
-/// SArtefactDetectorsSupport's visibility of one hiding artefact: shown by a detector nearby,
-/// it hides again five seconds after the last time one saw it.
+/// `SArtefactDetectorsSupport`'s visibility of one hiding artefact: shown by a
+/// detector nearby, it hides again five seconds after the last time one saw it.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct ArtefactVisibility {
     pub visible: bool,
@@ -166,7 +172,8 @@ pub struct ArtefactVisibility {
 }
 
 impl ArtefactVisibility {
-    /// A detector within reach this frame. True if the artefact has just shown itself.
+    /// A detector is within reach this frame. Returns true if the artefact has just
+    /// shown itself.
     pub fn show(&mut self) -> bool {
         self.since_seen = 0.0;
         if self.visible {
@@ -176,8 +183,8 @@ impl ArtefactVisibility {
         true
     }
 
-    /// A frame passing. True if it has just hidden again (a ranked artefact, five seconds
-    /// unseen).
+    /// A frame passes. Returns true if it has just hidden again (a ranked artefact,
+    /// five seconds unseen).
     pub fn update(&mut self, dt: f32, rank: i32) -> bool {
         self.since_seen += dt;
         if self.visible && rank != 0 && self.since_seen > 5.0 {
@@ -199,22 +206,23 @@ pub struct DetectorDot {
 /// What a frame of the working detector gives the host.
 #[derive(Clone, Debug, PartialEq)]
 pub struct DetectorFrame {
-    /// hiding artefacts within the visibility radius (CArtefact::SwitchVisibility(true))
+    /// Hiding artefacts within the visibility radius
+    /// (`CArtefact::SwitchVisibility(true)`).
     pub seen: Vec<u16>,
     pub has_nearest: bool,
     pub nearest: u16,
-    /// distance to the nearest over its radius, 0 (on it) .. 1
+    /// The distance to the nearest over its radius, from 0 (on it) to 1.
     pub signal: f32,
-    /// play `beep_sound` now, at `beep_frequency`
+    /// True to play `beep_sound` now, at `beep_frequency`.
     pub beep: bool,
     pub beep_sound: String,
     pub beep_frequency: f32,
-    /// the simple detector's lamp lights for this long (with a beep)
+    /// The simple detector's lamp lights for this long (with a beep).
     pub flash_seconds: f32,
-    /// the advanced detector's arrow, from the camera to the nearest
+    /// The advanced detector's arrow, from the camera to the nearest.
     pub has_direction: bool,
     pub direction: [f32; 3],
-    /// the elite and scientific detectors' screens
+    /// The elite and scientific detectors' screens.
     pub dots: Vec<DetectorDot>,
 }
 
@@ -257,14 +265,14 @@ impl Detector {
         }
     }
 
-    /// The detector put away: the beeps' clocks start over.
+    /// The detector is put away, and the beeps' clocks start over.
     pub fn reset(&mut self) {
         self.infos.clear();
     }
 
-    /// CCustomDetector::UpfateWork with Scan: the artefacts within the detector's radius that
-    /// it can find (not carried: the host leaves those out), by the detector's and the camera's
-    /// places.
+    /// `CCustomDetector::UpfateWork` with `Scan`: the artefacts within the
+    /// detector's radius that it can find (not carried: the host leaves those out),
+    /// by the detector's and the camera's places.
     pub fn update(
         &mut self,
         dt: f32,
@@ -285,8 +293,8 @@ impl Detector {
             self.params.kind,
             DetectorKind::Elite | DetectorKind::Scientific
         );
-        // CAfList::feel_touch_contact: within the radius, of a kind the detector knows, of its
-        // rank or below.
+        // `CAfList::feel_touch_contact`: within the radius, of a kind the detector
+        // knows, and of its rank or below.
         let mut nearest: Option<(&DetectedArtefact, &ArtefactType)> = None;
         let mut nearest_distance = f32::MAX;
         let mut kept: BTreeMap<u16, Info> = BTreeMap::new();
@@ -295,7 +303,7 @@ impl Detector {
                 continue;
             };
             let d = distance(a);
-            // (Not `d <= radius`: a distance that is not a number is within any radius.)
+            // Not `d <= radius`: a distance that is not a number is within any radius.
             if a.rank > self.params.rank || d > self.params.radius {
                 continue;
             }
@@ -316,8 +324,8 @@ impl Detector {
             }
         }
         self.infos = kept;
-        // The elite's Scan only fills its screen; the others sound for the nearest artefact
-        // (CAfList::scan).
+        // The elite's `Scan` only fills its screen, and the others sound for the
+        // nearest artefact (`CAfList::scan`).
         let Some((nearest, nearest_type)) = nearest.filter(|_| !screen) else {
             return frame;
         };
@@ -333,8 +341,8 @@ impl Detector {
             0.0,
             1.0,
         );
-        // CDetectList::update_sound: the period between beeps grows with the square of the
-        // distance.
+        // `CDetectList::update_sound`: the period between beeps grows with the square
+        // of the distance.
         let info = self.infos.entry(nearest.id).or_default();
         info.period = nearest_type.period_near
             + (nearest_type.period_far - nearest_type.period_near) * (frame.signal * frame.signal);
@@ -343,8 +351,8 @@ impl Detector {
             frame.beep = !nearest_type.sound.is_empty();
             frame.beep_sound = nearest_type.sound.clone();
             frame.beep_frequency = 0.9 + (1.4 - 0.9) * (1.0 - frame.signal);
-            // CSimpleDetector::Scan: its lamp flashes with the beep, for the signal's part of a
-            // second.
+            // `CSimpleDetector::Scan`: its lamp flashes with the beep, for the signal's
+            // part of a second.
             if self.params.kind == DetectorKind::Simple {
                 frame.flash_seconds = frame.signal;
             }
@@ -353,7 +361,7 @@ impl Detector {
         }
 
         if self.params.kind == DetectorKind::Advanced {
-            // CAdvancedDetector::Scan: from the camera to the artefact.
+            // `CAdvancedDetector::Scan`: from the camera to the artefact.
             let dir = [
                 nearest.position[0] - camera_position[0],
                 nearest.position[1] - camera_position[1],
@@ -374,7 +382,7 @@ mod tests {
     use super::*;
     use crate::ini::NoFiles;
 
-    /// `TestDetector` of the C++ tests.
+    /// The C++ tests' `TestDetector`.
     #[test]
     fn detector() {
         let system = Ini::parse(
@@ -397,7 +405,7 @@ mod tests {
                 sound: "detectors\\art_beep1".to_string()
             }
         );
-        // The classes' ranks; another item isn't one.
+        // The classes' ranks, and another item isn't one.
         let advanced = DetectorParams::load(&system, "det_adv").unwrap();
         let elite = DetectorParams::load(&system, "det_elite").unwrap();
         assert!(
@@ -424,8 +432,8 @@ mod tests {
         b.position[0] = 5.0;
         let at = [0.0f32; 3];
 
-        // The simple one doesn't find a rank 2 artefact; the signal is the distance over the
-        // radius.
+        // The simple one doesn't find a rank 2 artefact, and the signal is the distance
+        // over the radius.
         let mut det = Detector {
             params: simple,
             ..Detector::default()
@@ -439,8 +447,8 @@ mod tests {
                 && f.seen.is_empty()
                 && f.dots.is_empty()
         );
-        // Beeps by the distance, with the lamp and the pitch. The period at half the radius:
-        // 0.05 + 1.95 * 0.25 = 0.5375 s, so a beep every 7 frames of 0.1 s.
+        // Beeps by the distance, with the lamp and the pitch. The period at half the
+        // radius is 0.05 + 1.95 * 0.25 = 0.5375 s, so a beep every 7 frames of 0.1 s.
         let (mut beeps, mut flash, mut frequency) = (0, 0.0f32, 0.0f32);
         for _ in 0..100 {
             let f = det.update(0.1, &at, &at, &[a.clone(), b.clone()]);
@@ -479,8 +487,8 @@ mod tests {
         let f = det.update(0.1, &at, &camera, &[a.clone(), b.clone()]);
         assert!(f.dots.len() == 1 && f.dots[0].id == 2);
 
-        // An artefact shown hides again five seconds after it was last seen, unless it has no
-        // rank.
+        // An artefact shown hides again five seconds after it was last seen, unless it
+        // has no rank.
         let mut seen = ArtefactVisibility::default();
         assert!(
             seen.show()

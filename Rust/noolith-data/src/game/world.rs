@@ -1,9 +1,12 @@
-//! Items lying in the world, as X-Ray's game keeps them for the player (the port of
-//! `Converter/NoolithData/src/Game/World.cpp`; OpenXRay xrGame: an inventory item without a
-//! parent, CActor::PickupModeUpdate_COD's choice of what to pick up, the take and drop events):
-//! the items of each level (placed by level.spawn, or thrown out of the inventory), the ones the
-//! player has taken (so they don't come back with the level), and which one the player looks
-//! at. The front end shows the items and says which ones it can see.
+//! Items lying in the world, as X-Ray's game keeps them for the player. The
+//! port of `Converter/NoolithData/src/Game/World.cpp` (OpenXRay xrGame: an
+//! inventory item without a parent, `CActor::PickupModeUpdate_COD`'s choice of
+//! what to pick up, and the take and drop events).
+//!
+//! It has the items of each level (placed by level.spawn, or thrown out of the
+//! inventory), the ones the player has taken (so that they don't come back with
+//! the level), and which one the player looks at. The front end shows the
+//! items, and says which ones it can see.
 
 use crate::cpp::f64_to_int;
 use crate::game::actor::Item;
@@ -18,12 +21,13 @@ pub struct WorldItem {
     pub section: String,
     pub position: [f32; 3],
     pub condition: f32,
-    /// an ammo box's rounds, a weapon's magazine (-1: as the section has it)
+    /// An ammo box's rounds, or a weapon's magazine (-1 for as the section has it).
     pub ammo: i32,
     pub ammo_type: i32,
-    /// food and medicine (-1: as the section has it)
+    /// Food and medicine (-1 for as the section has it).
     pub portions: i32,
-    /// "zaton:1234" for one of level.spawn's (taken ones stay taken); "" for dropped ones
+    /// "zaton:1234" for one of level.spawn's (taken ones stay taken), or "" for
+    /// dropped ones.
     pub spawn_key: String,
 }
 
@@ -42,7 +46,7 @@ impl Default for WorldItem {
     }
 }
 
-/// A float as a C++ stream at precision(9) writes it.
+/// Writes a float as a C++ stream at `precision(9)` writes it.
 fn g9(v: f32) -> String {
     format_g(f64::from(v), 9)
 }
@@ -85,14 +89,15 @@ fn read_item(v: &JsonValue) -> WorldItem {
     w
 }
 
-/// The items of the level being played and what the player has done with the level's own.
+/// The items of the level being played, and what the player has done with the
+/// level's own.
 #[derive(Clone, Debug)]
 pub struct World {
     level: String,
     items: Vec<WorldItem>,
-    /// spawn keys taken
+    /// The spawn keys taken.
     taken: BTreeSet<String>,
-    /// level -> items thrown out there
+    /// Level to the items thrown out there.
     dropped: BTreeMap<String, Vec<WorldItem>>,
     next_id: u32,
 }
@@ -116,7 +121,7 @@ impl World {
         id
     }
 
-    /// The level's items into its saved list.
+    /// Stores the level's items into its saved list.
     fn store(&mut self) {
         if self.level.is_empty() {
             return;
@@ -130,7 +135,8 @@ impl World {
         self.dropped.insert(self.level.clone(), keep);
     }
 
-    /// The level being played: its dropped items come back, its taken ones stay taken.
+    /// Sets the level being played: its dropped items come back, and its taken ones
+    /// stay taken.
     pub fn set_level(&mut self, new_level: &str) {
         self.store();
         self.items.clear();
@@ -147,13 +153,13 @@ impl World {
         &self.level
     }
 
-    /// One of the level's own items (level.spawn): added unless the player took it before.
-    /// Returns its id, 0 if taken.
+    /// Adds one of the level's own items (level.spawn), unless the player took it
+    /// before. Returns its id, or 0 if it was taken.
     pub fn add_spawned(&mut self, item: &WorldItem) -> u32 {
         if !item.spawn_key.is_empty() && self.taken.contains(&item.spawn_key) {
             return 0;
         }
-        // The same level item twice (the level built again): keep the one there is.
+        // The same level item twice (the level built again): the one there is kept.
         if !item.spawn_key.is_empty() {
             if let Some(w) = self.items.iter().find(|w| w.spawn_key == item.spawn_key) {
                 return w.id;
@@ -165,7 +171,7 @@ impl World {
         self.items[self.items.len() - 1].id
     }
 
-    /// An item thrown out of the inventory, at a place. Returns its id.
+    /// Adds an item thrown out of the inventory, at a place. Returns its id.
     pub fn add_dropped(&mut self, item: &Item, position: &[f32; 3]) -> u32 {
         let id = self.new_id();
         self.items.push(WorldItem {
@@ -181,8 +187,8 @@ impl World {
         id
     }
 
-    /// A new item of a section (an artefact an anomaly threw out), as its section has it.
-    /// Returns its id.
+    /// Adds a new item of a section (an artefact an anomaly threw out), as its
+    /// section has it. Returns its id.
     pub fn add_new(&mut self, section: &str, position: &[f32; 3]) -> u32 {
         let id = self.new_id();
         self.items.push(WorldItem {
@@ -194,7 +200,7 @@ impl World {
         id
     }
 
-    /// Taken: off the level, and a level item is remembered as taken.
+    /// Takes an item: off the level, and a level item is remembered as taken.
     pub fn take(&mut self, id: u32) -> bool {
         let Some(at) = self.items.iter().position(|w| w.id == id) else {
             return false;
@@ -206,7 +212,7 @@ impl World {
         true
     }
 
-    /// Where an item is now (it fell or rolled).
+    /// Sets where an item is now (it fell or rolled).
     pub fn move_item(&mut self, id: u32, position: &[f32; 3]) {
         for w in &mut self.items {
             if w.id == id {
@@ -219,14 +225,15 @@ impl World {
         self.items.iter().find(|w| w.id == id)
     }
 
-    /// The items on the level being played.
+    /// Returns the items on the level being played.
     pub fn items(&self) -> &[WorldItem] {
         &self.items
     }
 
-    /// CActor::PickupModeUpdate_COD: the item the player can pick up, if any: within 2 m of the
-    /// actor, its centre within a metre of the view's line, the nearest to that line, and one
-    /// the front end can see (visible: nothing in the way). Returns its id, 0 if none.
+    /// `CActor::PickupModeUpdate_COD`: the item the player can pick up, if any. It
+    /// is within 2 m of the actor, with its centre within a metre of the view's
+    /// line, the nearest to that line, and one the front end can see (`visible`:
+    /// nothing in the way). Returns its id, or 0 if there is none.
     pub fn pickup_candidate(
         &self,
         actor: &[f32; 3],
@@ -270,7 +277,7 @@ impl World {
         }
     }
 
-    /// The parts a saved game keeps (JSON object text).
+    /// Returns the parts a saved game keeps (JSON object text).
     pub fn to_json(&self) -> String {
         let mut o = String::from("{\"taken\": [");
         let mut first = true;
@@ -314,7 +321,8 @@ impl World {
         o
     }
 
-    /// Back from a saved game's text. False (and nothing changed) if it isn't an object.
+    /// Reads the items back from a saved game's text. Returns false, with nothing
+    /// changed, if it isn't an object.
     pub fn from_json(&mut self, json: &str) -> bool {
         let Some(root) = parse_json(json).filter(JsonValue::is_object) else {
             return false;

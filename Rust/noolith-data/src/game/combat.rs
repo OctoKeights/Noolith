@@ -1,10 +1,14 @@
-//! Hits and what they do, as X-Ray's game works them out (the port of
-//! `Converter/NoolithData/src/Game/Combat.cpp`; OpenXRay xrGame: Hit.h, hit_immunity.cpp,
-//! damage_manager.cpp, BoneProtections.cpp, CustomOutfit.cpp HitThroughArmor,
-//! EntityCondition.cpp ConditionHit, Wound.cpp): the hit types, immunities, the bones' hit and
-//! wound scales, outfits' and helmets' armour, wounds that bleed and close, and the health of
-//! anything alive (stalkers, monsters; the actor's own condition is in `actor` and uses the same
-//! rules). The front end finds what was hit and which bone, the library works out the rest.
+//! Hits and what they do, as X-Ray's game works them out. The port of
+//! `Converter/NoolithData/src/Game/Combat.cpp` (OpenXRay xrGame: Hit.h,
+//! hit_immunity.cpp, damage_manager.cpp, BoneProtections.cpp,
+//! CustomOutfit.cpp's `HitThroughArmor`, EntityCondition.cpp's `ConditionHit`
+//! and Wound.cpp).
+//!
+//! It has the hit types, immunities, the bones' hit and wound scales, outfits'
+//! and helmets' armour, wounds that bleed and close, and the health of anything
+//! alive (stalkers, monsters; the actor's own condition is in `actor`, and uses
+//! the same rules). The front end finds what was hit and which bone, and the
+//! library works out the rest.
 
 use crate::cpp::{max_f32, Mt19937};
 use crate::ini::{get_item, item_count, Ini};
@@ -13,7 +17,7 @@ use std::collections::BTreeMap;
 use std::rc::Rc;
 use std::sync::Mutex;
 
-/// ALife::EHitType, in X-Ray's order (saves and scripts use the numbers).
+/// `ALife::EHitType`, in X-Ray's order (saves and scripts use the numbers).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 #[repr(i32)]
 pub enum HitType {
@@ -26,7 +30,7 @@ pub enum HitType {
     FireWound,
     Strike,
     Explosion,
-    /// the knife's second attack
+    /// The knife's second attack.
     Wound2,
     LightBurn,
     PhysicStrike,
@@ -65,7 +69,8 @@ const HIT_TYPE_NAMES: [&str; HIT_TYPE_COUNT] = [
 ];
 
 impl HitType {
-    /// The hit type of a number (a save's, a script's); `None` out of range.
+    /// Returns the hit type of a number (a save's, a script's), or `None` out of
+    /// range.
     pub fn from_index(index: i32) -> Option<HitType> {
         usize::try_from(index)
             .ok()
@@ -78,12 +83,12 @@ impl HitType {
     }
 }
 
-/// g_cafHitType2String: "burn", "fire_wound", ...
+/// `g_cafHitType2String`: "burn", "fire_wound", ...
 pub fn hit_type_name(kind: HitType) -> &'static str {
     HIT_TYPE_NAMES[kind.index()]
 }
 
-/// g_tfString2HitType; Wound for a name it doesn't know.
+/// `g_tfString2HitType`, with `Wound` for a name it doesn't know.
 pub fn hit_type_from_name(name: &str) -> HitType {
     let n = lower(name);
     HIT_TYPE_NAMES
@@ -92,8 +97,8 @@ pub fn hit_type_from_name(name: &str) -> HitType {
         .map_or(HitType::Wound, |i| HIT_TYPES[i])
 }
 
-/// The game's difficulty (egdNovice .. egdMaster), for hit powers, immunities and hit
-/// probabilities.
+/// The game's difficulty (`egdNovice` .. `egdMaster`), for hit powers,
+/// immunities and hit probabilities.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 #[repr(i32)]
 pub enum Difficulty {
@@ -127,12 +132,12 @@ impl Difficulty {
     }
 }
 
-/// "gd_novice", "gd_stalker", "gd_veteran", "gd_master".
+/// Returns "gd_novice", "gd_stalker", "gd_veteran" or "gd_master".
 pub fn difficulty_name(d: Difficulty) -> &'static str {
     DIFFICULTY_NAMES[d.index()]
 }
 
-/// Stalker for a name it doesn't know.
+/// Returns the difficulty of a name, or Stalker for a name it doesn't know.
 pub fn difficulty_from_name(name: &str) -> Difficulty {
     let n = lower(name);
     DIFFICULTY_NAMES
@@ -141,7 +146,8 @@ pub fn difficulty_from_name(name: &str) -> Difficulty {
         .map_or(Difficulty::Stalker, |i| DIFFICULTIES[i])
 }
 
-/// The game's random numbers (X-Ray's ::Random): one stream, seedable for tests.
+/// The game's random numbers (X-Ray's `::Random`): one stream, seedable for
+/// tests.
 static GAME_RANDOM: Mutex<Option<Mt19937>> = Mutex::new(None);
 
 fn with_game_random<T>(draw: impl FnOnce(&mut Mt19937) -> T) -> T {
@@ -155,7 +161,7 @@ pub fn seed_game_random(seed: u32) {
     with_game_random(|random| random.seed(seed));
 }
 
-/// Random.randF(from, to).
+/// `Random.randF(from, to)`.
 pub fn random_float(from: f32, to: f32) -> f32 {
     if to <= from {
         return from;
@@ -163,7 +169,7 @@ pub fn random_float(from: f32, to: f32) -> f32 {
     with_game_random(|random| random.uniform_f32(from, to))
 }
 
-/// Random.randI(0, n) (n > 0).
+/// `Random.randI(0, n)` (n > 0).
 pub fn random_int(n: i32) -> i32 {
     if n <= 1 {
         return 0;
@@ -171,21 +177,21 @@ pub fn random_int(n: i32) -> i32 {
     with_game_random(|random| random.uniform_below(n as u32)) as i32
 }
 
-/// SHit: one hit (a bullet, a knife, an anomaly's blow, an explosion).
+/// `SHit`: one hit (a bullet, a knife, an anomaly's blow, an explosion).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Hit {
     pub kind: HitType,
     pub power: f32,
     pub impulse: f32,
-    /// the bullet's k_ap (fire wounds against armour)
+    /// The bullet's `k_ap` (fire wounds against armour).
     pub armor_piercing: f32,
-    /// the bone hit (lower case), "" for none (BI_NONE: the whole body)
+    /// The bone hit (lower case), or "" for none (`BI_NONE`: the whole body).
     pub bone: String,
     pub direction: [f32; 3],
-    /// the hitter's object id (0xFFFF: none)
+    /// The hitter's object id (0xFFFF for none).
     pub who: u32,
     pub weapon: u32,
-    /// the first, aimed bullet (the bones' aim scale)
+    /// True for the first, aimed bullet (the bones' aim scale).
     pub aim_bullet: bool,
     pub add_wound: bool,
 }
@@ -215,7 +221,8 @@ fn read_float(ini: &Ini, section: &str, line: &str, fallback: f32) -> f32 {
     ini.read_string(section, line).map_or(fallback, number)
 }
 
-/// hit_immunity.cpp's table: the line for each hit type (physic strike's is optional).
+/// hit_immunity.cpp's table: the line for each hit type (physic strike's is
+/// optional).
 const IMMUNITY_LINES: [(HitType, &str); 11] = [
     (HitType::Burn, "burn_immunity"),
     (HitType::Strike, "strike_immunity"),
@@ -230,10 +237,10 @@ const IMMUNITY_LINES: [(HitType, &str); 11] = [
     (HitType::PhysicStrike, "physic_strike_wound_immunity"),
 ];
 
-/// WOUND_MAX
+/// `WOUND_MAX`.
 const WOUND_MAX: f32 = 10.0;
 
-/// CHitImmunity: a multiplier per hit type (1 = no immunity).
+/// `CHitImmunity`: a multiplier per hit type (1 for no immunity).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Immunities {
     pub k: [f32; HIT_TYPE_COUNT],
@@ -252,8 +259,9 @@ impl Immunities {
         self.k[kind.index()]
     }
 
-    /// LoadImmunities: burn_immunity, strike_immunity, ... from a section (invert: Shadow of
-    /// Chernobyl's artefacts). (X-Ray asserts on the required ones; a missing line keeps 1.)
+    /// `LoadImmunities`: `burn_immunity`, `strike_immunity`, ... from a section
+    /// (`invert` for Shadow of Chernobyl's artefacts). X-Ray asserts on the
+    /// required ones, and a missing line keeps 1.
     pub fn load(&mut self, ini: &Ini, section: &str, invert: bool) {
         if !ini.section_exist(section) {
             return;
@@ -287,8 +295,8 @@ struct DamageBone {
     anim: i32,
 }
 
-/// CDamageManager: how much a hit on each bone counts (a damage section: bone = hit_scale,
-/// anim, wound_scale[, aim_scale]).
+/// `CDamageManager`: how much a hit on each bone counts (a damage section: bone
+/// = hit_scale, anim, wound_scale[, aim_scale]).
 #[derive(Clone, Debug, PartialEq)]
 pub struct BoneDamage {
     default_hit: f32,
@@ -335,9 +343,9 @@ impl BoneDamage {
         }
     }
 
-    /// HitScale: the hit and wound scales of a bone ("" for none).
+    /// `HitScale`: returns the hit and wound scales of a bone ("" for none).
     pub fn scale(&self, bone: &str, aim_bullet: bool) -> (f32, f32) {
-        // init_bones: a bone the section doesn't list has the defaults.
+        // `init_bones`: a bone the section doesn't list has the defaults.
         let Some(known) = self.bones.get(&lower(bone)).filter(|_| !bone.is_empty()) else {
             return (self.default_hit, self.default_wound);
         };
@@ -348,7 +356,7 @@ impl BoneDamage {
         (scale, known.wound)
     }
 
-    /// The bone's hit animation index (-1: none).
+    /// Returns the bone's hit animation index (-1 for none).
     pub fn anim_index(&self, bone: &str) -> i32 {
         self.bones.get(&lower(bone)).map_or(-1, |known| known.anim)
     }
@@ -357,13 +365,13 @@ impl BoneDamage {
 /// Which of X-Ray's rules a bullet meets the armour by.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ArmorFormula {
-    /// hit_fraction_actor, Call of Pripyat
+    /// `hit_fraction_actor`, Call of Pripyat.
     ActorCop,
-    /// hit_fraction_actor with fire_wound_protection, Clear Sky
+    /// `hit_fraction_actor` with `fire_wound_protection`, Clear Sky.
     ActorCs,
-    /// hit_fraction_npc
+    /// `hit_fraction_npc`.
     Npc,
-    /// hit_fraction
+    /// `hit_fraction`.
     #[default]
     Plain,
 }
@@ -385,7 +393,8 @@ impl Default for ProtectedBone {
     }
 }
 
-/// SBoneProtections: an outfit's or helmet's armour per bone (bones_koeff_protection).
+/// `SBoneProtections`: an outfit's or helmet's armour per bone
+/// (`bones_koeff_protection`).
 #[derive(Clone, Debug, PartialEq)]
 pub struct BoneProtections {
     pub hit_fraction: f32,
@@ -446,7 +455,7 @@ impl BoneProtections {
         self.of(bone).koeff
     }
 
-    /// Under 0: the bone has none.
+    /// Returns a bone's armour. Under 0, the bone has none.
     pub fn armor(&self, bone: &str) -> f32 {
         self.of(bone).armor
     }
@@ -456,9 +465,9 @@ impl BoneProtections {
     }
 }
 
-/// A bullet against a bone's armour where the armour is the body's own (a stalker's visual's
-/// bones_protection_sect, CAI_Stalker::Hit): Call of Pripyat's hit_fraction_npc rule, else
-/// Clear Sky's.
+/// A bullet against a bone's armour, where the armour is the body's own (a
+/// stalker's visual's `bones_protection_sect`, `CAI_Stalker::Hit`): Call of
+/// Pripyat's `hit_fraction_npc` rule, or else Clear Sky's.
 pub fn bone_armor_hit(
     bones: &BoneProtections,
     hit_power: f32,
@@ -468,7 +477,8 @@ pub fn bone_armor_hit(
 ) -> f32 {
     let bone_armor = bones.armor(bone);
     if bones.formula == ArmorFormula::Npc {
-        // Call of Pripyat (CAI_Stalker::Hit): bones without armour take the whole hit.
+        // Call of Pripyat (`CAI_Stalker::Hit`): bones without armour take the whole
+        // hit.
         if bone_armor.abs() <= 1e-6 {
             return hit_power;
         }
@@ -478,7 +488,7 @@ pub fn bone_armor_hit(
         *add_wound = false;
         return hit_power * bones.hit_fraction;
     }
-    // Clear Sky
+    // Clear Sky.
     if ap > 1e-6 && ap > bone_armor {
         return max_f32(hit_power * (ap - bone_armor) / ap, bones.hit_fraction);
     }
@@ -486,7 +496,7 @@ pub fn bone_armor_hit(
     hit_power * bones.hit_fraction
 }
 
-/// CCustomOutfit / CHelmet as armour: its protections and condition.
+/// `CCustomOutfit` or `CHelmet` as armour: its protections and condition.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Armor {
     pub section: String,
@@ -494,7 +504,8 @@ pub struct Armor {
     pub bones: BoneProtections,
     pub condition: f32,
     pub power_loss: f32,
-    /// how the armour itself wears (its immunities: the outfit's condition loss per hit)
+    /// How the armour itself wears (its immunities: the outfit's condition loss per
+    /// hit).
     pub wear: Immunities,
 }
 
@@ -512,7 +523,8 @@ impl Default for Armor {
 }
 
 impl Armor {
-    /// From an outfit or helmet section (CCustomOutfit::Load, ReloadBonesProtection).
+    /// Reads an outfit or helmet section (`CCustomOutfit::Load`,
+    /// `ReloadBonesProtection`).
     pub fn load(&mut self, ini: &Ini, s: &str) {
         self.section = s.to_string();
         self.protection = [0.0; HIT_TYPE_COUNT];
@@ -541,8 +553,8 @@ impl Armor {
         self.bones = BoneProtections::default();
         if let Some(fraction) = ini.read_string(s, "hit_fraction_actor") {
             self.bones.hit_fraction = number(fraction);
-            // Clear Sky's outfits have fire_wound_protection too; Call of Pripyat's don't
-            // (CCustomOutfit::Load).
+            // Clear Sky's outfits have `fire_wound_protection` too, and Call of Pripyat's
+            // don't (`CCustomOutfit::Load`).
             self.bones.formula = if ini.line_exist(s, "fire_wound_protection") {
                 ArmorFormula::ActorCs
             } else {
@@ -559,8 +571,8 @@ impl Armor {
         }
     }
 
-    /// HitThroughArmor: what gets through; wounds stop when a bullet doesn't. The armour wears
-    /// (condition).
+    /// `HitThroughArmor`: returns what gets through, and wounds stop when a bullet
+    /// doesn't. The armour wears (its condition).
     pub fn hit_through(
         &mut self,
         hit_power: f32,
@@ -600,8 +612,8 @@ impl Armor {
             ArmorFormula::ActorCop => {
                 if kind == HitType::FireWound {
                     let bone_armor = self.bones.armor(bone);
-                    // (A bone with armour under 0 has none. Pierced, the whole hit goes through
-                    // in a single-player game: CCustomOutfit::HitThroughArmor.)
+                    // A bone with armour under 0 has none. Pierced, the whole hit goes through in a
+                    // single-player game (`CCustomOutfit::HitThroughArmor`).
                     if !(bone_armor < 0.0) && !(ap > bone_armor * self.condition) {
                         result *= self.bones.hit_fraction;
                         *add_wound = false;
@@ -619,13 +631,13 @@ impl Armor {
                 }
             }
         }
-        // The armour wears with the hit (CCustomOutfit::Hit).
+        // The armour wears with the hit (`CCustomOutfit::Hit`).
         self.condition = clamp_f32(self.condition - hit_power * self.wear.get(kind), 0.0, 1.0);
         result
     }
 }
 
-/// CWound: one bone's wound (its size per hit type).
+/// `CWound`: one bone's wound (its size per hit type).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Wound {
     pub bone: String,
@@ -637,7 +649,7 @@ impl Wound {
         self.size.iter().fold(0.0, |total, s| total + s)
     }
 
-    /// wound + fire wound
+    /// Returns the wound plus the fire wound.
     pub fn blood(&self) -> f32 {
         self.size[HitType::Wound.index()] + self.size[HitType::FireWound.index()]
     }
@@ -650,8 +662,8 @@ pub struct Wounds {
 }
 
 impl Wounds {
-    /// AddWound: a new wound on the bone, or bigger (the size randomised 0.5..1.5 as X-Ray
-    /// does).
+    /// `AddWound`: a new wound on the bone, or a bigger one (the size randomised
+    /// 0.5..1.5, as X-Ray does).
     pub fn add(&mut self, hit_power: f32, kind: HitType, bone: &str) {
         let b = lower(bone);
         let at = match self.list.iter().position(|w| w.bone == b) {
@@ -668,7 +680,7 @@ impl Wounds {
         *s = clamp_f32(*s + hit_power * random_float(0.5, 1.5), 0.0, WOUND_MAX);
     }
 
-    /// BleedingSpeed: the wounds' average size.
+    /// `BleedingSpeed`: returns the wounds' average size.
     pub fn bleeding_speed(&self) -> f32 {
         if self.list.is_empty() {
             return 0.0;
@@ -676,7 +688,8 @@ impl Wounds {
         self.list.iter().fold(0.0, |total, w| total + w.total()) / self.list.len() as f32
     }
 
-    /// ChangeBleeding: every wound closes by the amount; ones smaller than min_size are gone.
+    /// `ChangeBleeding`: every wound closes by the amount, and ones smaller than
+    /// `min_size` are gone.
     pub fn heal(&mut self, amount: f32, min_size: f32) {
         for w in &mut self.list {
             if w.total() <= 0.0 {
@@ -690,7 +703,7 @@ impl Wounds {
                 }
             }
         }
-        // (Not "over 0": a size that is not a number stays.)
+        // Not "over 0": a size that is not a number stays.
         self.list.retain(|w| !(w.total() <= 0.0));
     }
 
@@ -703,18 +716,19 @@ impl Wounds {
     }
 }
 
-/// What one hit does to a condition (CEntityCondition::ConditionHit), before it's applied.
+/// What one hit does to a condition (`CEntityCondition::ConditionHit`), before
+/// it's applied.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct HitEffect {
-    /// health lost
+    /// The health lost.
     pub health: f32,
-    /// stamina lost
+    /// The stamina lost.
     pub power: f32,
-    /// radiation taken
+    /// The radiation taken.
     pub radiation: f32,
-    /// psy health lost
+    /// The psy health lost.
     pub psy_health: f32,
-    /// a wound to add (0: none)
+    /// A wound to add (0 for none).
     pub wound_size: f32,
     pub hit_scale: f32,
     pub wound_scale: f32,
@@ -734,14 +748,16 @@ impl Default for HitEffect {
     }
 }
 
-/// The rules of a condition: parts of a hit that go to health and stamina, wounds.
+/// The rules of a condition: the parts of a hit that go to health and stamina,
+/// and wounds.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ConditionRules {
     pub health_hit_part: f32,
     pub power_hit_part: f32,
     pub min_wound_size: f32,
     pub immunities: Immunities,
-    // Boosters (the actor's): immunities taken off, protections taken off first.
+    // Boosters (the actor's): immunities taken off, with protections taken off
+    // first.
     pub boost_immunity: [f32; HIT_TYPE_COUNT],
     pub boost_protection: [f32; HIT_TYPE_COUNT],
 }
@@ -759,9 +775,10 @@ impl Default for ConditionRules {
     }
 }
 
-/// CEntityAlive::Hit + CEntityCondition::ConditionHit: the bone's scales, the armour (outfit
-/// then helmet, either may be missing), the immunities, what goes to health, stamina,
-/// radiation and psy health, and the wound. `alive`: wounds only open on the living.
+/// `CEntityAlive::Hit` + `CEntityCondition::ConditionHit`: the bone's scales,
+/// the armour (outfit then helmet, either may be missing), the immunities, what
+/// goes to health, stamina, radiation and psy health, and the wound. `alive`:
+/// wounds only open on the living.
 pub fn compute_hit(
     hit: &Hit,
     rules: &ConditionRules,
@@ -845,8 +862,9 @@ pub fn compute_hit(
     e
 }
 
-/// CEntityCondition for something alive that isn't the actor (a stalker, a monster): health,
-/// stamina, radiation, psy health, morale, wounds; hits and the game's time change them.
+/// `CEntityCondition` for something alive that isn't the actor (a stalker, a
+/// monster): health, stamina, radiation, psy health, morale and wounds, which
+/// hits and the game's time change.
 #[derive(Clone, Debug, PartialEq)]
 pub struct EntityCondition {
     pub health: f32,
@@ -857,7 +875,7 @@ pub struct EntityCondition {
     pub wounds: Wounds,
     pub rules: ConditionRules,
     pub bones: BoneDamage,
-    // SConditionChangeV
+    // `SConditionChangeV`.
     pub radiation_v: f32,
     pub radiation_health_v: f32,
     pub morale_v: f32,
@@ -865,14 +883,17 @@ pub struct EntityCondition {
     pub bleeding_v: f32,
     pub wound_incarnation_v: f32,
     pub health_restore_v: f32,
-    // Two hits to die (killing_hit_treshold, last_chance_health, invulnerable_time).
+    // Two hits to die (`killing_hit_treshold`, `last_chance_health`,
+    // `invulnerable_time`).
     pub kill_hit_threshold: f32,
     pub last_chance_health: f32,
     pub invulnerable_time: f32,
     pub last_hitter: u32,
-    /// A stalker's own bone armour (its visual's bones_protection_sect), if it has one.
+    /// A stalker's own bone armour (its visual's `bones_protection_sect`), if it
+    /// has one.
     pub bone_armor: Option<Rc<BoneProtections>>,
-    /// m_fRankImmunity: hits on a stalker scale with its rank (ranks_properties).
+    /// `m_fRankImmunity`: hits on a stalker scale with its rank
+    /// (`ranks_properties`).
     pub rank_immunity: f32,
     invulnerable_left: f32,
 }
@@ -907,8 +928,8 @@ impl Default for EntityCondition {
 }
 
 impl EntityCondition {
-    /// From the entity's section: its condition_sect (rates, hit parts), immunities_sect,
-    /// damage (bone scales).
+    /// Reads the entity's section: its `condition_sect` (rates, hit parts),
+    /// `immunities_sect` and damage (bone scales).
     pub fn load(&mut self, ini: &Ini, entity_section: &str) {
         let section = ini
             .read_string(entity_section, "condition_sect")
@@ -949,7 +970,8 @@ impl EntityCondition {
         self.wounds.bleeding_speed()
     }
 
-    /// A hit (with what it wears, either may be missing). Returns what it did.
+    /// Takes a hit (with what it wears, either may be missing). Returns what it
+    /// did.
     pub fn apply_hit(
         &mut self,
         hit: &Hit,
@@ -988,8 +1010,8 @@ impl EntityCondition {
                 &hit.bone,
             );
         }
-        // UpdateCondition's two-hits death: a killing hit from above the threshold leaves the
-        // last chance.
+        // `UpdateCondition`'s two-hits death: a killing hit from above the threshold
+        // leaves the last chance.
         if self.invulnerable_left <= 0.0 {
             if self.health > self.kill_hit_threshold
                 && self.health - e.health < 0.0
@@ -1011,18 +1033,18 @@ impl EntityCondition {
         e
     }
 
-    /// `dt` seconds of the game's clock go by: bleeding, radiation, restoring.
+    /// `dt` seconds of the game's clock go by: bleeding, radiation and restoring.
     pub fn update(&mut self, dt: f32) {
         if !self.alive() || dt <= 0.0 {
             return;
         }
         self.invulnerable_left = max_f32(0.0, self.invulnerable_left - dt);
-        // UpdateHealth: bleeding, restoring, wounds closing.
+        // `UpdateHealth`: bleeding, restoring, and wounds closing.
         let mut delta_health =
             -self.wounds.bleeding_speed() * dt * self.bleeding_v + dt * self.health_restore_v;
         self.wounds
             .heal(self.wound_incarnation_v * dt, self.rules.min_wound_size);
-        // UpdateRadiation
+        // `UpdateRadiation`.
         if self.radiation > 0.0 {
             self.radiation -= self.radiation_v * dt;
             delta_health -= self.radiation_health_v * self.radiation * dt;
@@ -1043,7 +1065,7 @@ mod tests {
     use super::*;
     use crate::ini::NoFiles;
 
-    /// The part of `TestCombat` of the C++ tests that is this module's.
+    /// The part of the C++ tests' `TestCombat` that is this module's.
     #[test]
     fn combat() {
         let ini = Ini::parse(
@@ -1076,7 +1098,7 @@ mod tests {
                 && difficulty_name(Difficulty::Novice) == "gd_novice"
                 && difficulty_from_name("x") == Difficulty::Stalker
         );
-        // Immunities (light burn as burn; physic strike optional).
+        // Immunities (light burn as burn, and physic strike optional).
         let mut imm = Immunities::default();
         imm.load(&ini, "actor_immunities_gd_stalker", false);
         assert!(
@@ -1085,8 +1107,8 @@ mod tests {
                 && imm.get(HitType::PhysicStrike) == 1.0
         );
 
-        // A head shot counts four times; the aimed first bullet uses the bone's aim scale;
-        // other bones the defaults.
+        // A head shot counts four times, the aimed first bullet uses the bone's aim
+        // scale, and other bones the defaults.
         let mut bones = BoneDamage::default();
         bones.load(&ini, "stalker_damage");
         assert_eq!(bones.scale("bip01_head", false), (4.0, 1.0));
@@ -1108,8 +1130,8 @@ mod tests {
         w.heal(10.0, 0.0256);
         assert!(w.is_empty() && w.bleeding_speed() == 0.0);
 
-        // A stalker hit in the head by a rifle bullet: health hit part 1, head x4. A second one
-        // kills.
+        // A stalker hit in the head by a rifle bullet: health hit part 1, head x4. A
+        // second one kills.
         let mut npc = EntityCondition::default();
         npc.rules
             .immunities
@@ -1129,7 +1151,7 @@ mod tests {
         );
         npc.apply_hit(&head, None, None);
         assert!(!npc.alive() && npc.last_hitter == 0xFFFF);
-        // Bone armour (hit_fraction_npc): no bone armour, the whole hit.
+        // Bone armour (`hit_fraction_npc`): with no bone armour, the whole hit.
         let armour = BoneProtections {
             formula: ArmorFormula::Npc,
             hit_fraction: 0.1,
@@ -1146,7 +1168,7 @@ mod tests {
                 && outfit.bones.hit_fraction == 0.1
                 && outfit.power_loss == 0.5
         );
-        // A bullet the armour stops does a tenth, no wound, the outfit wears.
+        // A bullet the armour stops does a tenth, with no wound, and the outfit wears.
         let mut add = true;
         let stopped = outfit.hit_through(1.0, "bip01_spine", 0.01, &mut add, HitType::FireWound);
         assert!((stopped - 0.1).abs() < 1e-5 && !add && outfit.condition < 1.0);
@@ -1163,7 +1185,8 @@ mod tests {
 
     #[test]
     fn the_games_random_numbers() {
-        // (Other tests draw from the same stream: only what holds whatever came before.)
+        // Other tests draw from the same stream, so only what holds whatever came
+        // before.
         assert_eq!(random_float(2.0, 2.0), 2.0);
         assert_eq!(random_float(3.0, 1.0), 3.0);
         assert_eq!(random_int(1), 0);

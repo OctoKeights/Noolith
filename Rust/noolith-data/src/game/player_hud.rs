@@ -1,11 +1,14 @@
-//! The player's hands and the item in them (the port of
-//! `Converter/NoolithData/src/Game/PlayerHud.cpp`; OpenXRay xrGame: player_hud,
-//! attachable_hud_item, hud_item_measures, CHudItem's states): an item's hud section (its
-//! model, where the hands and the item go on each screen shape, its motions by purpose) and
-//! which motion the hands play: drawing, idling with the walk, reloading, shooting, holstering.
-//! The front end plays `motion()` whenever `motion_serial()` changes and reports the motion's
-//! length with `set_motion_length` (the motion ends when it runs out, and the next state
-//! follows).
+//! The player's hands and the item in them. The port of
+//! `Converter/NoolithData/src/Game/PlayerHud.cpp` (OpenXRay xrGame:
+//! `player_hud`, `attachable_hud_item`, `hud_item_measures` and `CHudItem`'s
+//! states).
+//!
+//! It has an item's hud section (its model, where the hands and the item go on
+//! each screen shape, and its motions by purpose), and which motion the hands
+//! play: drawing, idling with the walk, reloading, shooting or holstering. The
+//! front end plays `motion()` whenever `motion_serial()` changes, and reports
+//! the motion's length with `set_motion_length`. The motion ends when it runs
+//! out, and the next state follows.
 
 use crate::game::actor::Actor;
 use crate::game::items::ItemInfo;
@@ -24,7 +27,8 @@ fn read_vec3(ini: &Ini, section: &str, line: &str, out: &mut [f32; 3]) {
     }
 }
 
-/// The model's game path as the converter names it: no extension.
+/// Returns the model's game path as the converter names it, without an
+/// extension.
 fn model_path(path: &str) -> String {
     match path.rfind('.') {
         Some(dot) if !path[dot..].contains(['\\', '/']) => path[..dot].to_string(),
@@ -32,42 +36,45 @@ fn model_path(path: &str) -> String {
     }
 }
 
-/// hud_item_measures for one screen shape: where the hands go (from the camera) and the item
-/// (from its anchor bone).
+/// `hud_item_measures` for one screen shape: where the hands go (from the
+/// camera) and the item (from its anchor bone).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct HudMeasures {
-    /// X-Ray metres: x right, y up, z forward
+    /// X-Ray metres: x right, y up and z forward.
     pub hands_position: [f32; 3],
-    /// heading, pitch, bank in degrees (Fmatrix::setHPB)
+    /// Heading, pitch and bank in degrees (`Fmatrix::setHPB`).
     pub hands_orientation: [f32; 3],
     pub item_position: [f32; 3],
     pub item_orientation: [f32; 3],
 }
 
-/// An item's hud section (attachable_hud_item): [wpn_ak74_hud].
+/// An item's hud section (`attachable_hud_item`), such as [wpn_ak74_hud].
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct HudItemDesc {
     pub section: String,
-    /// "dynamics\weapons\wpn_ak74\wpn_ak74_hud" (the model's game path, no extension)
+    /// Such as "dynamics\weapons\wpn_ak74\wpn_ak74_hud" (the model's game path,
+    /// without an extension).
     pub visual: String,
-    /// a "visual" rather than "item_visual": Shadow of Chernobyl's models with the hands inside
+    /// True for a "visual" rather than an "item_visual": Shadow of Chernobyl's
+    /// models with the hands inside.
     pub monolithic: bool,
-    /// which of the hands' anchor bones carries it (attach_place_idx)
+    /// Which of the hands' anchor bones carries it (`attach_place_idx`).
     pub attach_place: i32,
-    /// 4:3, 16:9 (the second falls back to the first when the section has none)
+    /// 4:3 and 16:9. The second falls back to the first when the section has none.
     pub measures: [HudMeasures; 2],
     pub fire_bone: String,
-    /// on the fire bone (X-Ray metres)
+    /// On the fire bone (X-Ray metres).
     pub fire_point: [f32; 3],
     pub shell_bone: String,
-    /// where shells fly out, on the shell bone
+    /// Where shells fly out, on the shell bone.
     pub shell_point: [f32; 3],
-    /// "anm_idle" -> "ak74_idle" (the motion's name in the models)
+    /// "anm_idle" to "ak74_idle" (the motion's name in the models).
     pub anims: BTreeMap<String, String>,
 }
 
 impl HudItemDesc {
-    /// The motion for a purpose ("anm_idle"); `None` when the section has none.
+    /// Returns the motion for a purpose ("anm_idle"), or `None` when the section
+    /// has none.
     pub fn anim(&self, key: &str) -> Option<&str> {
         self.anims.get(key).map(String::as_str)
     }
@@ -75,18 +82,18 @@ impl HudItemDesc {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum HudState {
-    /// nothing in the hands: no models shown
+    /// Nothing in the hands, so no models are shown.
     #[default]
     Hidden,
-    /// anm_show plays
+    /// `anm_show` plays.
     Showing,
-    /// anm_idle / anm_idle_moving / anm_idle_sprint loop
+    /// `anm_idle`, `anm_idle_moving` or `anm_idle_sprint` loops.
     Idle,
-    /// anm_reload
+    /// `anm_reload`.
     Reloading,
-    /// anm_shots
+    /// `anm_shots`.
     Shooting,
-    /// anm_hide; then the next item, or nothing
+    /// `anm_hide`, then the next item, or nothing.
     Hiding,
 }
 
@@ -98,35 +105,35 @@ fn same(a: &Option<Rc<HudItemDesc>>, b: &Option<Rc<HudItemDesc>>) -> bool {
     }
 }
 
-/// The hands and the item they hold. set_item/reload/shoot say what happens; update runs the
-/// clock.
+/// The hands and the item they hold. `set_item`, `reload` and `shoot` say what
+/// happens, and `update` runs the clock.
 pub struct PlayerHud {
     ini: Option<Rc<Ini>>,
     hands_visual: String,
     anchors: Vec<String>,
     described: BTreeMap<String, Rc<HudItemDesc>>,
-    /// item section -> hud section ("" when none)
+    /// Item section to hud section ("" when none).
     hud_of_item: BTreeMap<String, String>,
 
     current: Option<Rc<HudItemDesc>>,
-    /// what comes after the holster (`None`: nothing)
+    /// What comes after the holster (`None` for nothing).
     next: Option<Rc<HudItemDesc>>,
-    /// a set_item is pending behind the current motion
+    /// True when a `set_item` is pending behind the current motion.
     switching: bool,
     state: HudState,
     motion: String,
     motion_serial: i32,
     motion_left: f32,
-    /// played here, not yet started by the front end
+    /// Played here, and not yet started by the front end.
     motion_pending: bool,
-    /// the actor's reload has started playing
+    /// True once the actor's reload has started playing.
     reload_seen: bool,
     moving: bool,
     sprinting: bool,
 }
 
 impl PlayerHud {
-    /// The hands' section is "actor_hud" in the games.
+    /// Makes the hands. Their section is "actor_hud" in the games.
     pub fn new(system_ini: Option<Rc<Ini>>, actor_hud_section: &str) -> PlayerHud {
         let mut hud = PlayerHud {
             ini: system_ini,
@@ -161,18 +168,19 @@ impl PlayerHud {
         hud
     }
 
-    /// [actor_hud] visual: the hands model ("dynamics\weapons\wpn_hand\wpn_hand_01"); "" when
-    /// the game has none.
+    /// Returns [actor_hud]'s `visual`: the hands model
+    /// ("dynamics\weapons\wpn_hand\wpn_hand_01"), or "" when the game has none.
     pub fn hands_visual(&self) -> &str {
         &self.hands_visual
     }
 
-    /// ancor_0, ancor_1: the hands' bones items attach to.
+    /// Returns ancor_0 and ancor_1: the hands' bones that items attach to.
     pub fn anchors(&self) -> &[String] {
         &self.anchors
     }
 
-    /// An item's hud section (its "hud" line) described, read once; `None` when it has none.
+    /// Returns an item's hud section (its "hud" line) described, read once, or
+    /// `None` when it has none.
     pub fn describe_item(&mut self, item_section: &str) -> Option<Rc<HudItemDesc>> {
         let ini = self.ini.clone()?;
         let hud = match self.hud_of_item.get(item_section) {
@@ -219,7 +227,8 @@ impl PlayerHud {
 
         let mut normal = HudMeasures::default();
         if d.monolithic {
-            // The whole model sits in front of the camera (hud_item_measures::load_monolithic).
+            // The whole model sits in front of the camera
+            // (`hud_item_measures::load_monolithic`).
             read_vec3(&ini, hud_section, "position", &mut normal.item_position);
             read_vec3(
                 &ini,
@@ -284,12 +293,13 @@ impl PlayerHud {
                 if item.has_value && item.name.starts_with("anm_") {
                     d.anims
                         .insert(item.name.clone(), get_item(&item.value, 0, ','));
-                    // "ak74_draw" (a comment may follow)
+                    // "ak74_draw" (a comment may follow).
                 }
             }
         }
         if d.anims.is_empty() {
-            // Shadow of Chernobyl: the motions in the model have fixed names (CWeapon::animGet).
+            // Shadow of Chernobyl: the motions in the model have fixed names
+            // (`CWeapon::animGet`).
             for (key, name) in [
                 ("anm_show", "draw"),
                 ("anm_hide", "holster"),
@@ -305,8 +315,8 @@ impl PlayerHud {
         Some(d)
     }
 
-    /// The item taken in hand (`None`: hands empty): the one there holsters first, then the new
-    /// one is drawn.
+    /// Takes an item in hand (`None` for empty hands): the one there holsters
+    /// first, then the new one is drawn.
     pub fn set_item(&mut self, item: Option<&ItemInfo>) {
         let target = item.and_then(|item| self.describe_item(&item.section));
         if self.state == HudState::Hidden {
@@ -320,7 +330,7 @@ impl PlayerHud {
             return;
         }
         if same(&target, &self.current) && self.switching && self.state != HudState::Hiding {
-            // Changed back before the holster began: nothing to do after all.
+            // Changed back before the holster began, so there is nothing to do after all.
             self.switching = false;
             self.next = None;
             return;
@@ -345,15 +355,16 @@ impl PlayerHud {
         }
     }
 
-    /// Plays the shot (a knife: its swing, the second attack's when second) when idle or
-    /// shooting.
+    /// Plays the shot (for a knife, its swing, the second attack's when `second`)
+    /// when idle or shooting.
     pub fn shoot(&mut self, second: bool) {
         if (self.state != HudState::Idle && self.state != HudState::Shooting)
             || self.current.is_none()
         {
             return;
         }
-        // Firearms: anm_shots each shot. The knife swings: anm_attack, anm_attack2 (CWeaponKnife::switch2_Attacking).
+        // Firearms play `anm_shots` each shot. The knife swings: `anm_attack` and
+        // `anm_attack2` (`CWeaponKnife::switch2_Attacking`).
         if self.has("anm_shots") {
             self.play(HudState::Shooting, "anm_shots", None);
         } else if second && self.has("anm_attack2") {
@@ -363,15 +374,16 @@ impl PlayerHud {
         }
     }
 
-    /// True while the hands can use the item (not drawing, holstering or reloading).
+    /// Returns true while the hands can use the item (not drawing, holstering or
+    /// reloading).
     pub fn ready(&self) -> bool {
         self.state == HudState::Idle || self.state == HudState::Shooting
     }
 
-    /// The hands following the actor for a frame (before update): the active slot's item drawn
-    /// (a change holsters first), a shot or a swing for each one the weapon made, the reload
-    /// played when the actor starts one, and the actor's reload finished when the hands are
-    /// done with it.
+    /// The hands follow the actor for a frame (before `update`): the active slot's
+    /// item is drawn (a change holsters first), a shot or a swing plays for each
+    /// one the weapon made, the reload plays when the actor starts one, and the
+    /// actor's reload finishes when the hands are done with it.
     pub fn follow(&mut self, actor: &mut Actor, frame: &WeaponFrame) {
         let info = actor
             .active_item()
@@ -386,7 +398,7 @@ impl PlayerHud {
             if self.state == HudState::Reloading {
                 self.reload_seen = true;
             } else if self.reload_seen || !self.visible() || !self.has("anm_reload") {
-                // The hands are done (or have nothing to play): the magazine is in.
+                // The hands are done (or have nothing to play), so the magazine is in.
                 actor.finish_reload();
                 self.reload_seen = false;
             } else if self.state == HudState::Idle {
@@ -397,7 +409,8 @@ impl PlayerHud {
         }
     }
 
-    /// A frame: the current motion's time runs out; the idle follows the player's movement.
+    /// Runs a frame: the current motion's time runs out, and the idle follows the
+    /// player's movement.
     pub fn update(&mut self, seconds: f32, moving: bool, sprinting: bool) {
         if self.state == HudState::Hidden {
             return;
@@ -412,7 +425,9 @@ impl PlayerHud {
             return;
         }
         if self.motion_pending {
-            return; // the front end hasn't started the motion yet: it doesn't run down before it plays
+            // The front end hasn't started the motion yet, so it doesn't run down before it
+            // plays.
+            return;
         }
         self.motion_left -= seconds;
         if self.motion_left <= 0.0 {
@@ -420,14 +435,14 @@ impl PlayerHud {
         }
     }
 
-    /// The front end played motion(): how long it runs (seconds; 0 when it has no such motion:
-    /// it's over at once).
+    /// The front end played `motion()`: how long it runs, in seconds (0 when it has
+    /// no such motion: it's over at once).
     pub fn set_motion_length(&mut self, seconds: f32) {
         self.motion_left = if seconds > 0.0 { seconds } else { 0.0 };
         self.motion_pending = false;
     }
 
-    /// The item being shown (`None` while hidden).
+    /// Returns the item being shown (`None` while hidden).
     pub fn current(&self) -> Option<&Rc<HudItemDesc>> {
         self.current.as_ref()
     }
@@ -440,12 +455,12 @@ impl PlayerHud {
         self.state != HudState::Hidden
     }
 
-    /// The motion playing (a name in the models).
+    /// Returns the motion playing (a name in the models).
     pub fn motion(&self) -> &str {
         &self.motion
     }
 
-    /// A serial that changes with each new motion.
+    /// Returns a serial that changes with each new motion.
     pub fn motion_serial(&self) -> i32 {
         self.motion_serial
     }
@@ -454,7 +469,7 @@ impl PlayerHud {
         self.state == HudState::Idle
     }
 
-    /// The current item's measures for the screen's shape.
+    /// Returns the current item's measures for the screen's shape.
     pub fn measures(&self, wide_screen: bool) -> HudMeasures {
         self.current
             .as_ref()
@@ -463,8 +478,8 @@ impl PlayerHud {
             })
     }
 
-    /// The names a motion may have in a model: the name, then its numbered variants
-    /// (name0..name7), as X-Ray looks them up.
+    /// Returns the names a motion may have in a model: the name, then its numbered
+    /// variants (name0..name7), as X-Ray looks them up.
     pub fn motion_variants(name: &str) -> Vec<String> {
         let mut names = vec![name.to_string()];
         for i in 0..8 {
@@ -530,7 +545,7 @@ mod tests {
     use crate::game::items::ItemCatalogue;
     use crate::ini::NoFiles;
 
-    /// The C++ TestPlayerHud.
+    /// The C++ `TestPlayerHud`.
     #[test]
     fn player_hud() {
         let ini = Rc::new(Ini::parse(
@@ -588,7 +603,7 @@ mod tests {
             "items without a hud"
         );
 
-        // Drawing, idling with the walk, reloading, switching, holstering.
+        // Drawing, idling with the walk, reloading, switching and holstering.
         assert!(
             hud.state() == HudState::Hidden && !hud.visible() && hud.motion().is_empty(),
             "starts hidden"
@@ -689,8 +704,8 @@ mod tests {
         );
     }
 
-    /// The hands' part of the C++ TestCombat: draw, then the reload plays and the magazine goes
-    /// in when it's done.
+    /// The hands' part of the C++ `TestCombat`: draw, then the reload plays, and
+    /// the magazine goes in when it's done.
     #[test]
     fn the_hands_follow_the_actor() {
         let ini = Rc::new(Ini::parse(

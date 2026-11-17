@@ -1,8 +1,10 @@
-//! Grenades (the port of `Converter/NoolithData/src/Game/Grenade.cpp`; OpenXRay xrGame: CMissile,
-//! CGrenade, CExplosive): a grenade section's settings, the throw in the hand (the constant
-//! force, or wound up while the key is held), the grenade's first velocity, and what its blast
-//! and fragments do. The host flies the grenade, tests what stands in the blast's way and
-//! flies the fragments as bullets.
+//! Grenades. The port of `Converter/NoolithData/src/Game/Grenade.cpp` (OpenXRay
+//! xrGame: `CMissile`, `CGrenade` and `CExplosive`).
+//!
+//! It has a grenade section's settings, the throw in the hand (the constant
+//! force, or wound up while the key is held), the grenade's first velocity, and
+//! what its blast and fragments do. The host flies the grenade, tests what
+//! stands in the blast's way, and flies the fragments as bullets.
 
 use crate::cpp::{max_f32, to_int, to_u32};
 use crate::game::combat::{hit_type_from_name, random_float, HitType};
@@ -16,11 +18,13 @@ fn grenade_float(ini: &Ini, section: &str, line: &str, fallback: f32) -> f32 {
         .map_or(fallback, |text| atof(text) as f32)
 }
 
-/// exp_dist_extinction_factor: at the blast radius the wave is this many times weaker.
+/// `exp_dist_extinction_factor`: at the blast radius, the wave is this many
+/// times weaker.
 const BLAST_EXTINCTION: f32 = 3.0;
 
-/// C's `sscanf(text, "%f,%f,%f", ...)`: the numbers there are before the text stops fitting
-/// (white space before a number, none before a comma); the rest of `out` is left as it is.
+/// C's `sscanf(text, "%f,%f,%f", ...)`: the numbers there are before the text
+/// stops fitting (white space before a number, none before a comma). The rest
+/// of `out` is left as it is.
 fn scan_three(text: &str, out: &mut [f32; 3]) {
     let bytes = text.as_bytes();
     let mut pos = 0;
@@ -43,7 +47,7 @@ fn scan_three(text: &str, out: &mut [f32; 3]) {
     }
 }
 
-/// A grenade section's settings (CMissile::Load, CExplosive::Load).
+/// A grenade section's settings (`CMissile::Load`, `CExplosive::Load`).
 #[derive(Clone, Debug, PartialEq)]
 pub struct GrenadeParams {
     // The throw (metres a second).
@@ -51,7 +55,7 @@ pub struct GrenadeParams {
     pub force_const: f32,
     pub force_max: f32,
     pub force_grow_speed: f32,
-    /// the fuse, from the throw
+    /// The fuse, from the throw.
     pub destroy_time_ms: u32,
     // The blast.
     pub blast: f32,
@@ -105,7 +109,8 @@ impl Default for GrenadeParams {
 }
 
 impl GrenadeParams {
-    /// `None` if the section has no throw settings (it isn't a grenade).
+    /// Reads a grenade section. Returns `None` if the section has no throw settings
+    /// (it isn't a grenade).
     pub fn load(system: &Ini, section: &str) -> Option<GrenadeParams> {
         if !system.line_exist(section, "force_min") || !system.line_exist(section, "destroy_time") {
             return None;
@@ -152,9 +157,10 @@ impl GrenadeParams {
     }
 }
 
-/// The throw in the hand (CMissile's states eThrowStart, eReady, eThrow): the fire key throws at
-/// the constant force; the zoom key winds up from the least force to the most while it's held
-/// and throws when it's let go.
+/// The throw in the hand (`CMissile`'s states `eThrowStart`, `eReady` and
+/// `eThrow`). The fire key throws at the constant force. The zoom key winds up
+/// from the least force to the most while it's held, and throws when it's let
+/// go.
 #[derive(Clone, Debug)]
 pub struct GrenadeThrow {
     params: GrenadeParams,
@@ -173,8 +179,8 @@ impl GrenadeThrow {
         }
     }
 
-    /// kWPN_FIRE pressed (constant force) or kWPN_ZOOM pressed (winding up). False if a throw is
-    /// already under way.
+    /// kWPN_FIRE pressed (constant force) or kWPN_ZOOM pressed (winding up).
+    /// Returns false if a throw is already under way.
     pub fn start(&mut self, constant_force: bool) -> bool {
         if self.active {
             return false;
@@ -185,7 +191,8 @@ impl GrenadeThrow {
         true
     }
 
-    /// A frame with the hand ready and the key still held: the force grows (the actor's only).
+    /// A frame with the hand ready and the key still held: the force grows (the
+    /// actor's only).
     pub fn hold(&mut self, dt: f32) {
         if !self.active || self.constant {
             return;
@@ -197,8 +204,8 @@ impl GrenadeThrow {
         );
     }
 
-    /// The key let go, or the fire key's throw: the force the grenade leaves with; the hand is
-    /// free again.
+    /// The key is let go, or the fire key's throw: returns the force the grenade
+    /// leaves with, and the hand is free again.
     pub fn release(&mut self) -> f32 {
         let thrown = if self.constant {
             self.params.force_const
@@ -214,7 +221,7 @@ impl GrenadeThrow {
         self.active
     }
 
-    /// How far the wind-up is, 0..1 (the HUD's throw bar).
+    /// Returns how far the wind-up is, 0..1 (the HUD's throw bar).
     pub fn factor(&self) -> f32 {
         let span = self.params.force_max - self.params.force_min;
         if span > 0.0 {
@@ -225,7 +232,8 @@ impl GrenadeThrow {
     }
 }
 
-/// CMissile::activate_physic_shell: the grenade's first velocity, the thrower's own added.
+/// `CMissile::activate_physic_shell`: returns the grenade's first velocity,
+/// with the thrower's own added.
 pub fn grenade_velocity(
     direction: &[f32; 3],
     force: f32,
@@ -245,12 +253,12 @@ pub fn grenade_velocity(
     out
 }
 
-/// What the blast does to one thing (CExplosive::ExplodeWaveProcessObject).
+/// What the blast does to one thing (`CExplosive::ExplodeWaveProcessObject`).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct BlastHit {
     pub power: f32,
     pub impulse: f32,
-    /// from the explosion, thrown upwards by up_throw_factor
+    /// From the explosion, thrown upwards by `up_throw_factor`.
     pub direction: [f32; 3],
     pub kind: HitType,
 }
@@ -272,10 +280,11 @@ impl BlastHit {
     }
 }
 
-/// The blast on a thing whose middle is at `target`, the explosion at `centre`. cover is the
-/// part of the blast that reaches it past what stands between (1: nothing in the way; the
-/// host's ray test, CExplosive's shoot factor). X-Ray averages five rays to random points of the
-/// thing's box; this takes its middle.
+/// The blast on a thing whose middle is at `target`, with the explosion at
+/// `centre`. `cover` is the part of the blast that reaches it past what stands
+/// between (1 for nothing in the way: the host's ray test, `CExplosive`'s shoot
+/// factor). X-Ray averages five rays to random points of the thing's box, and
+/// this takes its middle.
 pub fn grenade_blast(
     params: &GrenadeParams,
     centre: &[f32; 3],
@@ -292,7 +301,8 @@ pub fn grenade_blast(
         target[2] - centre[2],
     ];
     let range = (dir[0] * dir[0] + dir[1] * dir[1] + dir[2] * dir[2]).sqrt();
-    // CExplosive::TestPassEffect: the wave's falloff with the distance, times what gets past the cover.
+    // `CExplosive::TestPassEffect`: the wave's falloff with the distance, times
+    // what gets past the cover.
     let radius_sq = params.blast_radius * params.blast_radius;
     let mut effect = 1.0f32;
     if range > 1e-4 {
@@ -308,13 +318,14 @@ pub fn grenade_blast(
     } else {
         dir = [0.0, 1.0, 0.0];
     }
-    // (CExplosive only tests the things its blast radius reaches.)
+    // `CExplosive` only tests the things its blast radius reaches.
     if range > params.blast_radius {
         effect = 0.0;
     }
     hit.power = params.blast * effect;
     hit.impulse = params.blast_impulse * effect;
-    // ExplodeWaveProcessObject: the push is lifted by up_throw_factor and made a unit again.
+    // `ExplodeWaveProcessObject`: the push is lifted by `up_throw_factor`, and made
+    // a unit again.
     let lifted = (params.up_throw_factor * params.up_throw_factor
         + 1.0
         + 2.0 * params.up_throw_factor * dir[1])
@@ -332,7 +343,8 @@ pub fn grenade_blast(
     hit
 }
 
-/// CExplosive::Explode's fragments: `frags` bullets in random directions from the explosion.
+/// `CExplosive::Explode`'s fragments: `frags` bullets in random directions from
+/// the explosion.
 pub fn grenade_fragments(
     params: &GrenadeParams,
     centre: &[f32; 3],
@@ -341,7 +353,7 @@ pub fn grenade_fragments(
 ) -> Vec<Shot> {
     let mut out = Vec::new();
     for _ in 0..params.frags {
-        // Fvector::random_dir: even over the sphere.
+        // `Fvector::random_dir`: even over the sphere.
         let z = random_float(-1.0, 1.0);
         let angle = random_float(0.0, 2.0 * PI);
         let r = max_f32(1.0 - z * z, 0.0).sqrt();
@@ -354,7 +366,7 @@ pub fn grenade_fragments(
             max_distance: params.frags_radius,
             kind: params.frag_type,
             tracer: false,
-            // the fragments' cartridge: every factor 1, no tracer
+            // The fragments' cartridge: every factor 1, and no tracer.
             armor_piercing: 1.0,
             pierce: 1.0,
             wallmark_size: params.wallmark_size,
@@ -371,7 +383,7 @@ mod tests {
     use super::*;
     use crate::ini::NoFiles;
 
-    /// The C++ TestGrenade.
+    /// The C++ `TestGrenade`.
     #[test]
     fn grenade() {
         let system = Ini::parse(

@@ -1,4 +1,4 @@
-//! The games' rules (the port of `Converter/NoolithData/src/Game`).
+//! The games' rules. The port of `Converter/NoolithData/src/Game`.
 
 pub mod actor;
 pub mod all_spawn;
