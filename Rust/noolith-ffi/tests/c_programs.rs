@@ -1811,7 +1811,7 @@ fn textures_through_the_interface_are_the_rusts() {
         let mut data = noise(size);
         if *format == PixelFormat::Rgba16F {
             // Halves that are numbers: 0..1 and a few beyond.
-            for half in data.chunks_exact_mut(2) {
+            for half in data.as_chunks_mut::<2>().0 {
                 half[1] &= 0x3F;
             }
         }

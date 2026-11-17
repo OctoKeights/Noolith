@@ -676,7 +676,10 @@ pub fn decode_ntex(ntex: &[u8]) -> Result<DecodedTexture, String> {
         height,
         ..TextureImage::default()
     };
-    for entry in ntex[NTEX_HEADER_SIZE..mip_table].chunks_exact(NTEX_MIP_SIZE) {
+    for entry in ntex[NTEX_HEADER_SIZE..mip_table]
+        .as_chunks::<NTEX_MIP_SIZE>()
+        .0
+    {
         let field = |index: usize| {
             u32::from_le_bytes(entry[index * 4..index * 4 + 4].try_into().expect("4 bytes"))
         };
@@ -693,7 +696,7 @@ pub fn decode_ntex(ntex: &[u8]) -> Result<DecodedTexture, String> {
     let role = TextureRole::from_u32(role).ok_or_else(|| "unknown texture role".to_string())?;
     let q = |v: f32| (clamp_f32(v, 0.0, 1.0) * 255.0 + 0.5) as u8;
     let mut bgra = Vec::with_capacity(rgba.px.len());
-    for p in rgba.px.chunks_exact(4) {
+    for p in rgba.px.as_chunks::<4>().0 {
         bgra.extend_from_slice(&[q(p[2]), q(p[1]), q(p[0]), q(p[3])]);
     }
     Ok(DecodedTexture {
@@ -804,8 +807,10 @@ mod tests {
         assert_eq!(sizes, [(8, 16, 8 * 16 * 4), (4, 8, 4 * 8 * 4)]);
         assert!(image
             .data
-            .chunks_exact(4)
-            .all(|pixel| pixel == [30, 20, 10, 200]));
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .all(|pixel| *pixel == [30, 20, 10, 200]));
         assert!(!image.has_alpha);
     }
 

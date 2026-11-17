@@ -410,8 +410,10 @@ impl RegistryKey {
 #[cfg(any(windows, noolith_check_windows, test))]
 fn parse_reg_export(bytes: &[u8]) -> Vec<RegistryKey> {
     let units: Vec<u16> = bytes
-        .chunks_exact(2)
-        .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|&pair| u16::from_le_bytes(pair))
         .collect();
     let text = String::from_utf16_lossy(units.strip_prefix(&[0xFEFF]).unwrap_or(&units));
     let mut keys: Vec<RegistryKey> = Vec::new();

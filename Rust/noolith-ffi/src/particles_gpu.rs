@@ -396,10 +396,7 @@ pub unsafe extern "C" fn noolith_gpu_particles_set_region(
                     cell_size: r.cell_size,
                     dim_x: r.dim_x,
                     dim_z: r.dim_z,
-                    triangles: floats
-                        .chunks_exact(9)
-                        .map(|t| t.try_into().expect("nine"))
-                        .collect(),
+                    triangles: floats.as_chunks::<9>().0.to_vec(),
                 };
                 match s.regions.iter_mut().find(|(p, _)| *p == player) {
                     Some(entry) => entry.1 = region,

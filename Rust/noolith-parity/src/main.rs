@@ -1991,7 +1991,7 @@ fn dump_enhancer(seed: &str) -> Vec<u8> {
             if opaque && image.format == Bc1 {
                 // No block with see-through pixels: the first colour above the second, or the
                 // two the same and every pixel the first.
-                for block in image.data[at..].chunks_exact_mut(8) {
+                for block in image.data[at..].as_chunks_mut::<8>().0 {
                     let (c0, c1) = (
                         u16::from_le_bytes([block[0], block[1]]),
                         u16::from_le_bytes([block[2], block[3]]),
