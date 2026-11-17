@@ -97,6 +97,154 @@ bool noolith_ini_remove_line(NoolithIni* ini, NoolithStr section, NoolithStr lin
 /* X-Ray's true: on, yes, true or 1. */
 bool noolith_ini_is_bool(NoolithStr value);
 
+/* ---- the converter: the games' installs, converting one, converted data ------------------- */
+
+#define NOOLITH_GAME_SHADOW_OF_CHERNOBYL 0
+#define NOOLITH_GAME_CLEAR_SKY 1
+#define NOOLITH_GAME_CALL_OF_PRIPYAT 2
+#define NOOLITH_GAME_ANOMALY 3
+#define NOOLITH_EDITION_ORIGINAL 0
+#define NOOLITH_EDITION_ENHANCED 1
+#define NOOLITH_STORE_UNKNOWN 0
+#define NOOLITH_STORE_GOG 1
+#define NOOLITH_STORE_STEAM 2
+#define NOOLITH_STORE_EPIC 3
+
+/* The conversion's steps (manifest.json records each). */
+#define NOOLITH_STEP_TEXTURES (1u << 0)
+#define NOOLITH_STEP_MODELS (1u << 1)
+#define NOOLITH_STEP_ANIMATIONS (1u << 2)
+#define NOOLITH_STEP_LEVELS (1u << 3)
+#define NOOLITH_STEP_TEXT (1u << 4)
+#define NOOLITH_STEP_COPY (1u << 5)
+#define NOOLITH_STEP_PHYSICS (1u << 6)
+#define NOOLITH_STEP_ALL 0xFFFFFFFFu
+#define NOOLITH_STEP_REQUIRED 0x7Fu
+
+/* Converted data's state. */
+#define NOOLITH_DATA_MISSING 0
+#define NOOLITH_DATA_OUTDATED 1
+#define NOOLITH_DATA_CURRENT 2
+
+/* Pixel formats (of .ntex and of a texture for the graphics card). */
+#define NOOLITH_PIXEL_UNKNOWN 0u
+#define NOOLITH_PIXEL_BC1 1u
+#define NOOLITH_PIXEL_BC2 2u
+#define NOOLITH_PIXEL_BC3 3u
+#define NOOLITH_PIXEL_BC4 4u
+#define NOOLITH_PIXEL_BC5 5u
+#define NOOLITH_PIXEL_BC7 6u
+#define NOOLITH_PIXEL_BGRA8 7u
+#define NOOLITH_PIXEL_RGBA8 8u
+#define NOOLITH_PIXEL_G8 9u
+#define NOOLITH_PIXEL_RGBA16F 10u
+
+/* An install (lives for the call it is handed to). Its text and paths are UTF-8. */
+typedef struct NoolithGameInstall
+{
+    NoolithStr root;            /* the folder */
+    NoolithStr name;            /* its converted data's folder: "cop_original", "soc_ee", "anomaly" */
+    int32_t game;               /* NOOLITH_GAME_* */
+    int32_t edition;            /* NOOLITH_EDITION_* */
+    int32_t store;              /* NOOLITH_STORE_* */
+    NoolithStr game_name;       /* "Call of Pripyat" */
+    NoolithStr edition_name;    /* "Enhanced Edition" */
+    NoolithStr store_name;      /* "GOG" */
+    NoolithStr patch;           /* "1.6.02" (Anomaly "1.5.3") when the files say, else empty */
+    NoolithStr fsgame;          /* its fsgame.ltx */
+} NoolithGameInstall;
+typedef void (*NoolithEachInstall)(void* user, const NoolithGameInstall* install);
+/* The installs GOG, Steam and Epic know of; how many. */
+size_t noolith_find_installs(NoolithEachInstall each, void* user);
+/* The game in a folder; false if it isn't one Noolith knows. */
+bool noolith_identify_install(NoolithStr folder, NoolithEachInstall each, void* user);
+/* The install converted data was made from, if it is still there. */
+bool noolith_converted_from(NoolithStr data_dir, NoolithEachInstall each, void* user);
+
+typedef struct NoolithDataStatus
+{
+    int32_t state;              /* NOOLITH_DATA_* */
+    uint32_t outdated_steps;    /* the required steps to convert again */
+    NoolithStr converter;       /* the version that made it, when complete (for the call) */
+    bool source_changed;        /* a step came from the install as it was before a change */
+} NoolithDataStatus;
+typedef void (*NoolithEachDataStatus)(void* user, const NoolithDataStatus* status);
+/* Converted data's state (manifest.json): current only when every required step ran
+   completely at a version this build accepts and, with check_source, from the install as it
+   is now. */
+void noolith_data_status(NoolithStr data_dir, bool check_source, NoolithEachDataStatus each, void* user);
+/* A step's name for its bit (empty: none); lives for ever. */
+NoolithStr noolith_step_name(uint32_t step);
+/* A step's bit for its name; 0: none. */
+uint32_t noolith_step_from_name(NoolithStr name);
+/* The converter's version ("0.4.3"); lives for ever. */
+NoolithStr noolith_converter_version(void);
+/* physics.json's version this build writes (older needs converting again). */
+int32_t noolith_physics_version(void);
+
+/* A texture for the graphics card to enhance: its decoded top mip and what to make of it. */
+typedef struct NoolithGpuTextureJob
+{
+    uint32_t width, height;
+    const uint8_t* rgba;        /* width x height RGBA8 as stored (sRGB stays sRGB) */
+    uint32_t scale;             /* integer upscale */
+    bool colour;                /* sharpen and contrast apply */
+    float sharpen, contrast;
+    uint32_t format;            /* NOOLITH_PIXEL_BC1, _BC3, _BC4 or _BC5 */
+    uint32_t mip_count;         /* mips to make, from the upscaled top down */
+} NoolithGpuTextureJob;
+typedef struct NoolithNtexMip
+{
+    uint32_t width, height, depth, reserved;
+    uint64_t data_size;         /* bytes, all faces and slices */
+} NoolithNtexMip;
+typedef struct NoolithGpuTextureResult NoolithGpuTextureResult;
+/* The finished mip chain (copied): the top mip's size, the mips and their blocks, mip-major as
+   in .ntex. */
+void noolith_gpu_texture_result_set(NoolithGpuTextureResult* result, uint32_t width, uint32_t height, const NoolithNtexMip* mips, size_t mip_count, NoolithStr data);
+/* The front end's side of a conversion, called from the converter's threads (progress one at
+   a time, gpu_texture from several at once); a null entry means none. */
+typedef struct NoolithConversionHost
+{
+    void* user;
+    void (*progress)(void* user, NoolithStr step, size_t done, size_t total);
+    /* true with the result set; false for the CPU to do it */
+    bool (*gpu_texture)(void* user, const NoolithGpuTextureJob* job, NoolithGpuTextureResult* result);
+} NoolithConversionHost;
+typedef struct NoolithConversionOptions
+{
+    uint32_t steps;             /* NOOLITH_STEP_* */
+    NoolithStr pattern;         /* models, animations, text and copying limited to these game paths */
+    const NoolithStr* levels;   /* only these levels (none: every one) */
+    size_t level_count;
+    bool write_glb;             /* .glb copies of models and level cells too */
+    bool enhance_textures;      /* upscaled twice, a subtle sharpen and contrast */
+    uint32_t threads;           /* 0: as many as the machine has */
+} NoolithConversionOptions;
+/* Every step, file and level, textures enhanced, no .glb. */
+void noolith_conversion_options_init(NoolithConversionOptions* options);
+/* A conversion's report; its text is UTF-8. */
+typedef struct NoolithConversionReport NoolithConversionReport;
+typedef struct NoolithStepReport
+{
+    NoolithStr name;            /* "textures", "models", ... */
+    size_t converted, failed;
+    uint64_t bytes_out;
+    const NoolithStr* errors;
+    size_t error_count;
+} NoolithStepReport;
+typedef void (*NoolithEachStepReport)(void* user, const NoolithStepReport* step);
+/* Converts the game in a folder into out_dir (options null: the defaults). What can't be
+   converted is counted in its step's report; null (and why) when the whole run stops. */
+NoolithConversionReport* noolith_convert(NoolithStr install_root, NoolithStr out_dir, const NoolithConversionOptions* options, const NoolithConversionHost* host);
+void noolith_conversion_report_free(NoolithConversionReport* report);
+double noolith_conversion_report_seconds(const NoolithConversionReport* report);
+/* The steps that ran, by name (each and its text for the call); how many items failed. */
+size_t noolith_conversion_report_each_step(const NoolithConversionReport* report, NoolithEachStepReport each, void* user);
+/* What the install's files couldn't give, and archived files with a wrong CRC (read anyway, as
+   the game does); how many. */
+size_t noolith_conversion_report_each_warning(const NoolithConversionReport* report, NoolithEachStr each, void* user);
+
 /* ---- the script engine ------------------------------------------------------------------ */
 
 /* The engine belongs to the thread that made it. The host's functions are called while the

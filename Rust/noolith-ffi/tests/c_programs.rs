@@ -1799,6 +1799,174 @@ fn the_headers_gpu_numbers_are_the_data_crates() {
     }
 }
 
+/// What tests/c/convert.c prints, done with the data crate directly.
+fn convert_direct(args: &[&str]) -> String {
+    use noolith_data::conversion::{converted_from, convert_install, read_data_status, step_from_name, step_name, ConversionOptions, DataState, CONVERTER_VERSION, PHYSICS_VERSION};
+    use noolith_data::game_install::{identify_install, GameInstall};
+    use noolith_data::vfs::Vfs;
+    use std::fmt::Write;
+    let install = |i: &GameInstall| {
+        format!(
+            "  {}: game {} edition {} store {} ({}, {}, {}) patch [{}] root {} fsgame {}\n",
+            i.name(),
+            i.game as i32,
+            i.edition as i32,
+            i.store as i32,
+            i.game.as_str(),
+            i.edition.as_str(),
+            i.store.as_str(),
+            i.patch,
+            i.root.to_string_lossy(),
+            i.fsgame.to_string_lossy()
+        )
+    };
+    let mut out = String::new();
+    match args[0] {
+        "identify" => {
+            for folder in &args[1..] {
+                writeln!(out, "{folder}:").unwrap();
+                match identify_install(Path::new(folder)) {
+                    Some(i) => out += &install(&i),
+                    None => out += "  none\n",
+                }
+            }
+        }
+        "status" => {
+            let dir = Path::new(args[1]);
+            let fingerprint = if args[2] == "1" { converted_from(dir).map(|i| Vfs::source_fingerprint(&i)).unwrap_or_default() } else { String::new() };
+            let s = read_data_status(dir, &fingerprint);
+            let state = match s.state {
+                DataState::Missing => 0,
+                DataState::Outdated => 1,
+                DataState::Current => 2,
+            };
+            writeln!(out, "  state {state} outdated {:08x} converter [{}] source changed {}", s.outdated_steps, s.converter, s.source_changed as i32).unwrap();
+            let from = converted_from(dir);
+            if let Some(i) = &from {
+                out += &install(i);
+            }
+            writeln!(out, "converted from {}", from.is_some() as i32).unwrap();
+        }
+        "steps" => {
+            for b in 0..9 {
+                let name = step_name(1 << b).unwrap_or("");
+                writeln!(out, "step {b} [{name}] back {}", step_from_name(name)).unwrap();
+            }
+            writeln!(out, "unknown {}, version [{CONVERTER_VERSION}], physics {PHYSICS_VERSION}", step_from_name("no such step")).unwrap();
+            let o = ConversionOptions::default();
+            writeln!(out, "options steps {:08x} pattern [{}] levels {} glb {} enhance {} threads {}", o.steps, o.pattern, o.levels.len(), o.write_glb as i32, o.enhance_textures as i32, o.threads).unwrap();
+        }
+        _ => {
+            let root = args[1];
+            let Some(i) = identify_install(Path::new(root)) else {
+                return format!("failed: {root} isn't a S.T.A.L.K.E.R. game Noolith knows\ndone\n");
+            };
+            let vfs = match Vfs::new(&i) {
+                Ok(vfs) => vfs,
+                Err(error) => return format!("failed: {error}\ndone\n"),
+            };
+            let calls = std::sync::atomic::AtomicUsize::new(0);
+            let progress = |_: &str, _: usize, _: usize| {
+                calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            };
+            let parsed = args[3].strip_prefix("0x").map_or_else(|| args[3].parse().unwrap(), |hex| u32::from_str_radix(hex, 16).unwrap());
+            let o = ConversionOptions { steps: parsed, pattern: args.get(4).map_or("*".to_string(), |p| p.to_string()), threads: 2, progress: Some(&progress), ..ConversionOptions::default() };
+            match convert_install(&vfs, Path::new(args[2]), &o) {
+                Err(error) => return format!("failed: {error}\ndone\n"),
+                Ok(r) => {
+                    let mut failed = 0;
+                    for (name, step) in &r.steps {
+                        failed += step.failed;
+                        writeln!(out, "  {name}: {} converted, {} failed, {} bytes, {} errors", step.converted, step.failed, step.bytes_out, step.errors.len()).unwrap();
+                        for e in step.errors.iter().take(3) {
+                            writeln!(out, "    {e}").unwrap();
+                        }
+                    }
+                    let warnings = vfs.warnings().len() + r.warnings.len();
+                    writeln!(out, "failed {failed}, warnings {warnings} ({warnings}), seconds 1, progress {}", (calls.load(std::sync::atomic::Ordering::SeqCst) > 0) as i32).unwrap();
+                }
+            }
+        }
+    }
+    out + "done\n"
+}
+
+/// The files of a folder, relative, with their bytes (manifest.json left out: it holds times).
+fn tree(root: &Path) -> std::collections::BTreeMap<String, Vec<u8>> {
+    let mut out = std::collections::BTreeMap::new();
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        for entry in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                stack.push(path);
+            } else if path.file_name().is_some_and(|n| n != "manifest.json") {
+                out.insert(path.strip_prefix(root).unwrap().to_string_lossy().into_owned(), std::fs::read(&path).unwrap());
+            }
+        }
+    }
+    out
+}
+
+/// The converter through the interface is the data crate's: made-up installs identified,
+/// the steps, the state of data that's missing, conversions that stop; and, with
+/// NOOLITH_FFI_INSTALLS (install folders joined with ';'), each one's text converted both ways
+/// into folders that come out the same.
+#[test]
+fn the_converter_through_the_interface_is_the_rusts() {
+    let Some(program) = build("convert") else { return };
+    let dir = folder(&[
+        ("soc/fsgame.ltx", b""),
+        ("soc/gamedata.db0", b""),
+        ("soc/gamedata.dbd", b""),
+        ("steamapps/common/cs/fsgame.ltx", b""),
+        ("steamapps/common/cs/resources/configs.db", b""),
+        ("steamapps/common/cs/patches/xpatch_10.db", b""),
+        ("cop/fsgame.ltx", b""),
+        ("cop/Stalker-COP.exe", b""),
+        ("cop/goggame-1207660573.info", b""),
+        ("ee/xrEngine.exe", b""),
+        ("ee/fsgame_cs.ltx", b""),
+        ("ee/.egstore/x", b""),
+        ("not_a_game/readme.txt", b"no game here"),
+    ]);
+    let d = |p: &str| dir.join(p).to_string_lossy().into_owned();
+    let (soc, cs, cop, ee, none) = (d("soc"), d("steamapps/common/cs"), d("cop"), d("ee"), d("not_a_game"));
+    let out = d("out");
+    let runs: Vec<Vec<&str>> = vec![
+        vec!["identify", &soc, &cs, &cop, &ee, &none],
+        vec!["steps"],
+        vec!["status", &none, "1"],
+        vec!["run", &none, &out, "0x10"],
+        vec!["run", &soc, &out, "0x10"],
+    ];
+    for args in &runs {
+        let through = String::from_utf8_lossy(&run(&program, args)).into_owned();
+        assert_eq!(through, convert_direct(args), "{args:?}");
+    }
+    let Ok(installs) = std::env::var("NOOLITH_FFI_INSTALLS") else {
+        eprintln!("skipped converting: NOOLITH_FFI_INSTALLS names no installs");
+        return;
+    };
+    for install in installs.split(';').filter(|i| !i.is_empty()) {
+        let (a, b) = (dir.join("through"), dir.join("direct"));
+        let _ = std::fs::remove_dir_all(&a);
+        let _ = std::fs::remove_dir_all(&b);
+        let (a_text, b_text) = (a.to_string_lossy().into_owned(), b.to_string_lossy().into_owned());
+        let through = String::from_utf8_lossy(&run(&program, &["run", install, &a_text, "0x10"])).into_owned();
+        assert_eq!(through, convert_direct(&["run", install, &b_text, "0x10"]), "{install}");
+        let (ta, tb) = (tree(&a), tree(&b));
+        assert!(!ta.is_empty() && ta.keys().eq(tb.keys()) && ta == tb, "{install}: the folders differ");
+        for data in [&a_text, &b_text] {
+            let status = String::from_utf8_lossy(&run(&program, &["status", data, "1"])).into_owned();
+            assert_eq!(status, convert_direct(&["status", data, "1"]), "{install}");
+        }
+        eprintln!("{install}: {} files the same\n{through}", ta.len());
+        let _ = std::fs::remove_dir_all(&a);
+        let _ = std::fs::remove_dir_all(&b);
+    }
+}
+
 /// Every function the library exports is declared in the header, and every one the header
 /// declares is exported.
 #[test]

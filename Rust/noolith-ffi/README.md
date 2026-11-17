@@ -20,7 +20,7 @@ modules move onto them; the order is in [docs/RUST_REWRITE.md](../../docs/RUST_R
 (`NoolithEngine`, with the host table it asks the front end through); the player's game
 (`NoolithGame`: the actor, the weapon and its hands, the UI's input and draw list, the items
 lying in the levels); the game materials, bullets and the conditions of people and monsters;
-videos and saved games; sounds and their reverb; a level's details (grass and the like); light animations; textures (an .ntex decoded); a level's spawn and static particles; the game graph; anomalies and other zones; particle effects played on the CPU, and the bookkeeping of those played on the graphics card; and the weather (a game's weathers, ambient sounds and clock, and the
+videos and saved games; sounds and their reverb; a level's details (grass and the like); light animations; textures (an .ntex decoded); a level's spawn and static particles; the game graph; anomalies and other zones; particle effects played on the CPU, and the bookkeeping of those played on the graphics card; the weather; and the converter (the games' installs, converting one, the state of converted data) (a game's weathers, ambient sounds and clock, and the
 weather blended through the day).
 
 ## Building
@@ -44,7 +44,7 @@ library and LuaJIT (`NOOLITH_LUAJIT_LIB_DIR`, as for the script engine's own tes
 that what comes through the interface is what the Rust gives directly. With
 `NOOLITH_FFI_GAMES` set to a folder of converted games (several joined with `:`), every
 config, video and weather in them (and one sound in a hundred) is read both ways and compared too, and so are the games' materials,
-a bullet and a person's condition; with `NOOLITH_FFI_HARNESS` set to
+a bullet and a person's condition; with `NOOLITH_FFI_INSTALLS` set to install folders (joined with `;`), each one's text is converted both ways and the folders compared; with `NOOLITH_FFI_HARNESS` set to
 `<converted game folder>=<level>` pairs (joined with `;`), the script harness written again
 over the interface (`tests/c/harness.cpp`) is run beside the Rust one
 (`cargo build --release -p noolith-script` first) and their outputs compared.
