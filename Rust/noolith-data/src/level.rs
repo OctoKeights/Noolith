@@ -22,7 +22,7 @@
 //!
 //! All positions are in Unreal space (cm, X forward, Y right, Z up).
 
-use crate::chunks::ByteReader;
+use crate::chunks::{ByteReader, ReadError};
 use crate::cpp::to_int;
 use crate::file_io::{message, write_file_atomic};
 use crate::json::json_escape;
@@ -852,7 +852,7 @@ pub fn read_level(
         let mut collision_cells: BTreeMap<(i32, i32), CellBuild> = BTreeMap::new();
         for _ in 0..fcount {
             if r.remaining() < 16 {
-                return Err("unexpected end of data".to_string());
+                return Err(ReadError::UnexpectedEnd.into());
             }
             let tri = [r.u32()?, r.u32()?, r.u32()?, r.u32()?];
             if tri[0] >= vcount || tri[1] >= vcount || tri[2] >= vcount {

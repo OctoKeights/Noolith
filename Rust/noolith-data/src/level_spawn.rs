@@ -195,7 +195,6 @@ pub fn read_level_spawn(data: &[u8]) -> Vec<SpawnObject> {
     // A truncated packet is an error, and skipped.
     ByteReader::new(data)
         .chunks_with_ids()
-        .into_iter()
         .filter_map(|(_, chunk)| read_object(chunk).ok().flatten())
         .collect()
 }

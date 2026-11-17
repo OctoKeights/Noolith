@@ -201,7 +201,7 @@ pub struct AllSpawn {
 /// Returns a packet kept in a chunk: a u16 size, then the packet.
 fn packet_in<'a>(mut chunk: ByteReader<'a>) -> Result<ByteReader<'a>, String> {
     let count = usize::from(chunk.u16()?);
-    chunk.sub(count.min(chunk.remaining()))
+    Ok(chunk.sub(count.min(chunk.remaining()))?)
 }
 
 impl AllSpawn {
