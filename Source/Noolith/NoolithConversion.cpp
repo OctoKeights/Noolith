@@ -15,10 +15,9 @@
 #include "NoolithProgress.h"
 #include "NoolithGpu.h"
 
-#include "NoolithData/Conversion.h"
-#include "NoolithData/GameInstall.h"
-#include "NoolithData/Paths.h"
-#include "NoolithData/VirtualFileSystem.h"
+#include "NoolithText.h"
+
+#include "noolith.h"
 
 #include "Async/Async.h"
 #include "Engine/Engine.h"
@@ -29,43 +28,62 @@
 #include "Misc/ConfigCacheIni.h"
 #include "Misc/Paths.h"
 
-#include <algorithm>
 #include <atomic>
-#include <cstdint>
-#include <exception>
-#include <optional>
-#include <string>
-#include <vector>
+#include <memory>
 
 namespace NoolithConversion
 {
 	static std::atomic<bool> GIsConverting{false};
 	static constexpr int32 MessageKey = 0x4E4F4F4C; // one on-screen line for status messages
 
-	FString ToFString(const std::string& Utf8)
+	/** A game install, copied out of the core's NoolithGameInstall (which lives for its call). */
+	struct FInstall
 	{
-		return FString(UTF8_TO_TCHAR(Utf8.c_str()));
+		FString Root;
+		FString Name; // its converted data's folder: "cop_original", "soc_ee", "anomaly"
+		int32 Game = NOOLITH_GAME_SHADOW_OF_CHERNOBYL;
+		FString GameName, EditionName, StoreName, Patch;
+	};
+
+	void AddInstall(void* User, const NoolithGameInstall* In)
+	{
+		FInstall& Out = static_cast<TArray<FInstall>*>(User)->AddDefaulted_GetRef();
+		Out.Root = NoolithToString(In->root);
+		Out.Name = NoolithToString(In->name);
+		Out.Game = In->game;
+		Out.GameName = NoolithToString(In->game_name);
+		Out.EditionName = NoolithToString(In->edition_name);
+		Out.StoreName = NoolithToString(In->store_name);
+		Out.Patch = NoolithToString(In->patch);
 	}
 
-	std::string ToUtf8(const FString& Text)
+	/** The game in a folder; false if it isn't one Noolith knows. */
+	bool IdentifyInstall(const FString& Folder, FInstall& Out)
 	{
-		return std::string(TCHAR_TO_UTF8(*Text));
-	}
-
-	FString GameName(const noolith::GameInstall& Install)
-	{
-		return ToFString(noolith::InstallName(Install)); // "cop_original", "soc_ee", "anomaly"
-	}
-
-	FString Describe(const noolith::GameInstall& Install)
-	{
-		FString Text = Install.game == noolith::Game::Anomaly ? FString(TEXT("Anomaly")) :
-			FString::Printf(TEXT("%s - %s"), ANSI_TO_TCHAR(noolith::ToString(Install.game)), ANSI_TO_TCHAR(noolith::ToString(Install.edition)));
-		if (!Install.patch.empty())
+		TArray<FInstall> Found;
+		const FNoolithUtf8 FolderText(Folder);
+		if (!noolith_identify_install(FolderText.Str(), &AddInstall, &Found) || Found.Num() == 0)
 		{
-			Text += TEXT(" ") + ToFString(Install.patch);
+			return false;
 		}
-		return Text + FString::Printf(TEXT(" (%s)"), ANSI_TO_TCHAR(noolith::ToString(Install.store)));
+		Out = Found[0];
+		return true;
+	}
+
+	FString GameName(const FInstall& Install)
+	{
+		return Install.Name; // "cop_original", "soc_ee", "anomaly"
+	}
+
+	FString Describe(const FInstall& Install)
+	{
+		FString Text = Install.Game == NOOLITH_GAME_ANOMALY ? FString(TEXT("Anomaly")) :
+			FString::Printf(TEXT("%s - %s"), *Install.GameName, *Install.EditionName);
+		if (!Install.Patch.IsEmpty())
+		{
+			Text += TEXT(" ") + Install.Patch;
+		}
+		return Text + FString::Printf(TEXT(" (%s)"), *Install.StoreName);
 	}
 
 	FString ConvertedDataRoot()
@@ -105,36 +123,18 @@ namespace NoolithConversion
 	static const TCHAR* FoldersSection = TEXT("Noolith.GameFolders");
 
 	/** The stores' installs, then those in the added folders (Folders: from NoolithGameFolders, read on the game thread). */
-	std::vector<noolith::GameInstall> Detect(const TArray<FString>& Folders)
+	TArray<FInstall> Detect(const TArray<FString>& Folders)
 	{
-		std::vector<noolith::GameInstall> Installs;
-		try
-		{
-			Installs = noolith::FindInstalls();
-		}
-		catch (const std::exception& E)
-		{
-			Report(FString::Printf(TEXT("Noolith: looking for installs failed: %s"), *ToFString(E.what())), true);
-		}
+		TArray<FInstall> Installs;
+		noolith_find_installs(&AddInstall, &Installs);
 		for (const FString& Folder : Folders)
 		{
-			try
+			// (an added folder that can't be read, moved or on a drive that's gone, just isn't listed)
+			FInstall Install;
+			if (IdentifyInstall(Folder, Install) &&
+				!Installs.ContainsByPredicate([&Install](const FInstall& I) { return FPaths::IsSamePath(I.Root, Install.Root); }))
 			{
-				if (auto Install = noolith::IdentifyInstall(noolith::PathFromUtf8(ToUtf8(Folder))))
-				{
-					const bool bKnown = std::any_of(Installs.begin(), Installs.end(), [&](const noolith::GameInstall& I)
-					{
-						return FPaths::IsSamePath(ToFString(noolith::PathToUtf8(I.root)), ToFString(noolith::PathToUtf8(Install->root)));
-					});
-					if (!bKnown)
-					{
-						Installs.push_back(*Install);
-					}
-				}
-			}
-			catch (const std::exception&)
-			{
-				// an added folder that can't be read (moved, drive gone) just isn't listed
+				Installs.Add(Install);
 			}
 		}
 		return Installs;
@@ -142,87 +142,122 @@ namespace NoolithConversion
 
 	void DetectGames()
 	{
-		const std::vector<noolith::GameInstall> Installs = Detect(NoolithGameFolders());
-		if (Installs.empty())
+		const TArray<FInstall> Installs = Detect(NoolithGameFolders());
+		if (Installs.Num() == 0)
 		{
 			Report(TEXT("Noolith: no S.T.A.L.K.E.R. installs found through GOG, Steam or Epic. Add one with noolith.AddGame \"<game folder>\"."), true);
 			return;
 		}
-		for (const noolith::GameInstall& Install : Installs)
+		for (const FInstall& Install : Installs)
 		{
-			UE_LOG(LogNoolith, Display, TEXT("  %-14s %s  %s"), *GameName(Install), *Describe(Install), *ToFString(noolith::PathToUtf8(Install.root)));
+			UE_LOG(LogNoolith, Display, TEXT("  %-14s %s  %s"), *GameName(Install), *Describe(Install), *Install.Root);
 		}
-		Report(FString::Printf(TEXT("Noolith: found %d installs (see Output Log). Convert one with: noolith.Convert <name>"), static_cast<int32>(Installs.size())));
+		Report(FString::Printf(TEXT("Noolith: found %d installs (see Output Log). Convert one with: noolith.Convert <name>"), Installs.Num()));
+	}
+
+	/** The options the console gave (the C interface's are made from them for each conversion). */
+	struct FOptions
+	{
+		uint32 Steps = NOOLITH_STEP_ALL;
+		bool bWriteGlb = false;
+		bool bEnhanceTextures = true;
+		TArray<FString> Levels; // only these (none: every one)
+	};
+
+	/** The converter's progress, from its threads one at a time (FNoolithProgress is thread-safe and limits its log). */
+	void ConversionProgress(void* User, NoolithStr Step, size_t Done, size_t Total)
+	{
+		FNoolithProgress::Update(*static_cast<const int32*>(User), NoolithToString(Step), static_cast<int64>(Done), static_cast<int64>(Total));
+	}
+
+	/** A texture upscaled and compressed on the graphics card, from the converter's threads; false: on the CPU. */
+	bool ConversionGpuTexture(void*, const NoolithGpuTextureJob* Job, NoolithGpuTextureResult* Result)
+	{
+		FNoolithGpuTextureResult Done;
+		if (!Job || !Result || !NoolithGpuEnhanceTexture(*Job, Done))
+		{
+			return false;
+		}
+		noolith_gpu_texture_result_set(Result, Done.Width, Done.Height, Done.Mips.GetData(), static_cast<size_t>(Done.Mips.Num()),
+			NoolithStr{reinterpret_cast<const char*>(Done.Data.GetData()), static_cast<size_t>(Done.Data.Num())});
+		return true;
+	}
+
+	void LogConversionStep(void*, const NoolithStepReport* Step)
+	{
+		UE_LOG(LogNoolith, Display, TEXT("  %-11s %6d converted, %4d failed, %8.1f MB"), *NoolithToString(Step->name),
+			static_cast<int32>(Step->converted), static_cast<int32>(Step->failed), static_cast<double>(Step->bytes_out) / 1048576.0);
+		for (size_t i = 0; i < Step->error_count && i < 20; ++i)
+		{
+			UE_LOG(LogNoolith, Warning, TEXT("    %s"), *NoolithToString(Step->errors[i]));
+		}
+		if (Step->error_count > 20)
+		{
+			UE_LOG(LogNoolith, Warning, TEXT("    ... and %d more"), static_cast<int32>(Step->error_count - 20));
+		}
 	}
 
 	/** Converts one install. Runs on a worker thread. Returns true if every step succeeded. */
-	bool ConvertOne(const noolith::GameInstall& Install, const FString& OutDir, const noolith::ConversionOptions& BaseOptions)
+	bool ConvertOne(const FInstall& Install, const FString& OutDir, const FOptions& Base)
 	{
 		const FString Name = GameName(Install);
-		Report(FString::Printf(TEXT("Noolith: converting %s from %s into %s"), *Describe(Install), *ToFString(noolith::PathToUtf8(Install.root)), *OutDir));
+		Report(FString::Printf(TEXT("Noolith: converting %s from %s into %s"), *Describe(Install), *Install.Root, *OutDir));
 
-		noolith::ConversionOptions Options = BaseOptions;
+		NoolithConversionOptions Options;
+		noolith_conversion_options_init(&Options);
+		Options.steps = Base.Steps;
+		Options.write_glb = Base.bWriteGlb;
+		Options.enhance_textures = Base.bEnhanceTextures;
+		// The levels' names, held here while the conversion runs.
+		TArray<TArray<ANSICHAR>> LevelBytes;
+		for (const FString& Level : Base.Levels)
+		{
+			const FTCHARToUTF8 Utf8(*Level);
+			LevelBytes.Emplace(Utf8.Get(), Utf8.Length());
+		}
+		TArray<NoolithStr> LevelNames;
+		for (const TArray<ANSICHAR>& Bytes : LevelBytes)
+		{
+			LevelNames.Add(NoolithStr{Bytes.GetData(), static_cast<size_t>(Bytes.Num())});
+		}
+		Options.levels = LevelNames.GetData();
+		Options.level_count = static_cast<size_t>(LevelNames.Num());
+
 		const int32 Task = FNoolithProgress::Begin(TEXT("Converting ") + Name);
+		NoolithConversionHost Host = {};
+		Host.user = const_cast<int32*>(&Task);
+		Host.progress = &ConversionProgress;
 		// Texture upscaling and compression on the graphics card (falls back to the CPU per texture).
-		if (NoolithGpuTexturesAvailable())
-		{
-			Options.gpuTextures = [](const noolith::GpuTextureJob& Job, noolith::GpuTextureResult& Result)
-			{
-				return NoolithGpuEnhanceTexture(Job, Result);
-			};
-		}
-		Options.progress = [Task](const std::string& Step, std::size_t Done, std::size_t Total)
-		{
-			// Called from worker threads, serialised by the library. FNoolithProgress is thread-safe
-			// and limits how often it logs.
-			FNoolithProgress::Update(Task, ToFString(Step), static_cast<int64>(Done), static_cast<int64>(Total));
-		};
+		Host.gpu_texture = NoolithGpuTexturesAvailable() ? &ConversionGpuTexture : nullptr;
 
-		try
+		const FNoolithUtf8 RootText(Install.Root), OutText(OutDir);
+		const std::unique_ptr<NoolithConversionReport, decltype(&noolith_conversion_report_free)> Result(
+			noolith_convert(RootText.Str(), OutText.Str(), &Options, &Host), &noolith_conversion_report_free);
+		if (!Result)
 		{
-			const noolith::VirtualFileSystem Vfs(Install);
-			for (const std::string& Warning : Vfs.Warnings())
-			{
-				UE_LOG(LogNoolith, Warning, TEXT("  %s"), *ToFString(Warning));
-			}
-			const noolith::ConversionReport Result = noolith::ConvertInstall(Vfs, noolith::PathFromUtf8(ToUtf8(OutDir)), Options);
-
-			std::size_t Failed = 0;
-			for (const auto& [StepName, Step] : Result.steps)
-			{
-				UE_LOG(LogNoolith, Display, TEXT("  %-11s %6d converted, %4d failed, %8.1f MB"), *ToFString(StepName),
-					static_cast<int32>(Step.converted), static_cast<int32>(Step.failed), Step.bytesOut / 1048576.0);
-				for (std::size_t i = 0; i < Step.errors.size() && i < 20; ++i)
-				{
-					UE_LOG(LogNoolith, Warning, TEXT("    %s"), *ToFString(Step.errors[i]));
-				}
-				if (Step.errors.size() > 20)
-				{
-					UE_LOG(LogNoolith, Warning, TEXT("    ... and %d more"), static_cast<int32>(Step.errors.size() - 20));
-				}
-				Failed += Step.failed;
-			}
-			if (!Result.warnings.empty())
-			{
-				// Archive files whose CRC doesn't match: used anyway, as the game does.
-				UE_LOG(LogNoolith, Warning, TEXT("  %d archived files have a wrong CRC (used anyway), e.g. %s"),
-					static_cast<int32>(Result.warnings.size()), *ToFString(Result.warnings.front()));
-			}
-			FNoolithProgress::End(Task, FString::Printf(TEXT("done in %.0fs%s. Use it with: noolith.Game %s"), Result.seconds,
-				Failed ? *FString::Printf(TEXT(" (%d items failed, see Output Log)"), static_cast<int32>(Failed)) : TEXT(""), *Name),
-				Failed == 0);
-			return Failed == 0;
-		}
-		catch (const std::exception& E)
-		{
-			FNoolithProgress::End(Task, TEXT("failed: ") + ToFString(E.what()), false);
+			FNoolithProgress::End(Task, TEXT("failed: ") + NoolithToString(noolith_last_error()), false);
 			return false;
 		}
-		catch (...)
+		const size_t Failed = noolith_conversion_report_each_step(Result.get(), &LogConversionStep, nullptr);
+		// What the install's files couldn't give, and archived files whose CRC doesn't match (used
+		// anyway, as the game does).
+		TArray<FString> Warnings;
+		noolith_conversion_report_each_warning(Result.get(), [](void* User, NoolithStr Text)
 		{
-			FNoolithProgress::End(Task, TEXT("failed"), false);
-			return false;
+			static_cast<TArray<FString>*>(User)->Add(NoolithToString(Text));
+		}, &Warnings);
+		for (int32 i = 0; i < Warnings.Num() && i < 20; ++i)
+		{
+			UE_LOG(LogNoolith, Warning, TEXT("  %s"), *Warnings[i]);
 		}
+		if (Warnings.Num() > 20)
+		{
+			UE_LOG(LogNoolith, Warning, TEXT("  ... and %d more warnings"), Warnings.Num() - 20);
+		}
+		FNoolithProgress::End(Task, FString::Printf(TEXT("done in %.0fs%s. Use it with: noolith.Game %s"), noolith_conversion_report_seconds(Result.get()),
+			Failed ? *FString::Printf(TEXT(" (%d items failed, see Output Log)"), static_cast<int32>(Failed)) : TEXT(""), *Name),
+			Failed == 0);
+		return Failed == 0;
 	}
 
 	void Convert(const TArray<FString>& Args)
@@ -259,32 +294,38 @@ namespace NoolithConversion
 			}
 		}
 
-		noolith::ConversionOptions Options;
+		NoolithConversionOptions Defaults;
+		noolith_conversion_options_init(&Defaults);
+		FOptions Options;
+		Options.Steps = Defaults.steps;
+		Options.bWriteGlb = Defaults.write_glb;
+		Options.bEnhanceTextures = Defaults.enhance_textures;
 		for (int32 i = FirstOption; i < Args.Num(); ++i)
 		{
 			const FString& Arg = Args[i];
 			if (Arg.Equals(TEXT("glb"), ESearchCase::IgnoreCase))
 			{
-				Options.writeGlb = true;
+				Options.bWriteGlb = true;
 			}
 			else if (Arg.Equals(TEXT("enhance=0"), ESearchCase::IgnoreCase))
 			{
-				Options.enhanceTextures = false; // keep textures at their original size
+				Options.bEnhanceTextures = false; // keep textures at their original size
 			}
 			else if (Arg.StartsWith(TEXT("level="), ESearchCase::IgnoreCase))
 			{
-				Options.levels.push_back(ToUtf8(Arg.Mid(6)));
+				Options.Levels.Add(Arg.Mid(6));
 			}
 			else if (Arg.StartsWith(TEXT("steps="), ESearchCase::IgnoreCase))
 			{
-				Options.steps = 0;
+				Options.Steps = 0;
 				TArray<FString> Steps;
 				Arg.Mid(6).ParseIntoArray(Steps, TEXT(","), true);
 				for (const FString& Step : Steps)
 				{
-					if (const std::uint32_t Bit = noolith::StepFromName(ToUtf8(Step.ToLower())))
+					const FNoolithUtf8 StepText(Step.ToLower());
+					if (const uint32 Bit = noolith_step_from_name(StepText.Str()))
 					{
-						Options.steps |= Bit;
+						Options.Steps |= Bit;
 					}
 					else
 					{
@@ -302,12 +343,13 @@ namespace NoolithConversion
 		const TArray<FString> Folders = NoolithGameFolders();
 		Async(EAsyncExecution::Thread, [Target, Root, Options, Folders]()
 		{
-			std::vector<noolith::GameInstall> Selected;
+			TArray<FInstall> Selected;
 			if (FPaths::DirectoryExists(Target))
 			{
-				if (auto Install = noolith::IdentifyInstall(noolith::PathFromUtf8(ToUtf8(Target))))
+				FInstall Install;
+				if (IdentifyInstall(Target, Install))
 				{
-					Selected.push_back(*Install);
+					Selected.Add(Install);
 				}
 				else
 				{
@@ -316,27 +358,26 @@ namespace NoolithConversion
 			}
 			else
 			{
-				for (const noolith::GameInstall& Install : Detect(Folders))
+				for (const FInstall& Install : Detect(Folders))
 				{
 					const FString Name = GameName(Install);
 					if (Target.Equals(TEXT("all"), ESearchCase::IgnoreCase) || Target.Equals(Name, ESearchCase::IgnoreCase))
 					{
 						// One install per name (e.g. GOG and Steam copies of the same game)
-						if (!Selected.empty() && std::any_of(Selected.begin(), Selected.end(),
-							[&](const noolith::GameInstall& S) { return GameName(S) == Name; }))
+						if (Selected.ContainsByPredicate([&Name](const FInstall& S) { return GameName(S) == Name; }))
 						{
 							continue;
 						}
-						Selected.push_back(Install);
+						Selected.Add(Install);
 					}
 				}
-				if (Selected.empty())
+				if (Selected.Num() == 0)
 				{
 					Report(FString::Printf(TEXT("Noolith: no install called '%s'. Run noolith.DetectGames to see names, or pass a game folder."), *Target), true);
 				}
 			}
 
-			for (const noolith::GameInstall& Install : Selected)
+			for (const FInstall& Install : Selected)
 			{
 				ConvertOne(Install, FPaths::Combine(Root, GameName(Install)), Options);
 			}
@@ -348,7 +389,7 @@ namespace NoolithConversion
 TArray<FString> NoolithDetectGameNames()
 {
 	TArray<FString> Names;
-	for (const noolith::GameInstall& Install : NoolithConversion::Detect(NoolithGameFolders()))
+	for (const NoolithConversion::FInstall& Install : NoolithConversion::Detect(NoolithGameFolders()))
 	{
 		Names.AddUnique(NoolithConversion::GameName(Install));
 	}
@@ -374,22 +415,13 @@ bool NoolithAddGameFolder(const FString& FolderIn, FString& OutName, FString& Ou
 		OutError = FString::Printf(TEXT("there is no folder %s"), *Folder);
 		return false;
 	}
-	std::optional<noolith::GameInstall> Install;
-	try
-	{
-		Install = noolith::IdentifyInstall(noolith::PathFromUtf8(ToUtf8(Folder)));
-	}
-	catch (const std::exception& E)
-	{
-		OutError = ToFString(E.what());
-		return false;
-	}
-	if (!Install)
+	FInstall Install;
+	if (!IdentifyInstall(Folder, Install))
 	{
 		OutError = FString::Printf(TEXT("%s isn't a S.T.A.L.K.E.R. game Noolith knows (Shadow of Chernobyl, Clear Sky, Call of Pripyat or Anomaly)"), *Folder);
 		return false;
 	}
-	OutName = GameName(*Install);
+	OutName = GameName(Install);
 	TArray<FString> Folders = NoolithGameFolders();
 	if (GConfig && !Folders.ContainsByPredicate([&Folder](const FString& F) { return FPaths::IsSamePath(F, Folder); }))
 	{
@@ -428,60 +460,71 @@ FString NoolithDefaultDataRoot()
 
 FString NoolithConverterVersion()
 {
-	return FString(UTF8_TO_TCHAR(noolith::kConverterVersion));
-}
-
-FString NoolithGetDataVersion(const FString& GameDataDir)
-{
-	return NoolithConversion::ToFString(noolith::ReadDataStatus(noolith::PathFromUtf8(NoolithConversion::ToUtf8(GameDataDir))).converter);
+	return NoolithToString(noolith_converter_version());
 }
 
 namespace NoolithConversion
 {
-	/**
-	 * manifest.json, read by the converter library: current only when every step ran completely at a
-	 * version this build accepts (older manifests are read too) and, with bCheckSource, from the
-	 * install as it is now (the install the manifest names, if it's still there).
-	 */
-	noolith::DataStatus ReadGameDataStatus(const FString& GameDataDir, bool bCheckSource)
+	/** Converted data's state, copied out of the core's NoolithDataStatus. */
+	struct FDataStatus
 	{
-		const std::filesystem::path Dir = noolith::PathFromUtf8(ToUtf8(GameDataDir));
-		std::string Fingerprint;
-		if (bCheckSource)
+		int32 State = NOOLITH_DATA_MISSING;
+		uint32 OutdatedSteps = 0;
+		FString Converter; // the version that made it, when complete
+		bool bSourceChanged = false;
+	};
+
+	/**
+	 * manifest.json, read by the core: current only when every step ran completely at a version
+	 * this build accepts (older manifests are read too) and, with bCheckSource, from the install as
+	 * it is now (the install the manifest names, if it's still there).
+	 */
+	FDataStatus ReadGameDataStatus(const FString& GameDataDir, bool bCheckSource)
+	{
+		FDataStatus Out;
+		const FNoolithUtf8 DirText(GameDataDir);
+		noolith_data_status(DirText.Str(), bCheckSource, [](void* User, const NoolithDataStatus* Status)
 		{
-			if (const std::optional<noolith::GameInstall> Install = noolith::ConvertedFrom(Dir))
-			{
-				Fingerprint = noolith::VirtualFileSystem::SourceFingerprint(*Install);
-			}
-		}
-		return noolith::ReadDataStatus(Dir, Fingerprint);
+			FDataStatus& To = *static_cast<FDataStatus*>(User);
+			To.State = Status->state;
+			To.OutdatedSteps = Status->outdated_steps;
+			To.Converter = NoolithToString(Status->converter);
+			To.bSourceChanged = Status->source_changed;
+		}, &Out);
+		return Out;
 	}
+}
+
+FString NoolithGetDataVersion(const FString& GameDataDir)
+{
+	return NoolithConversion::ReadGameDataStatus(GameDataDir, false).Converter;
 }
 
 ENoolithDataState NoolithGetDataState(const FString& GameDataDir, bool bCheckSource, bool* bOutSourceChanged)
 {
-	const noolith::DataStatus Status = NoolithConversion::ReadGameDataStatus(GameDataDir, bCheckSource);
+	const NoolithConversion::FDataStatus Status = NoolithConversion::ReadGameDataStatus(GameDataDir, bCheckSource);
 	if (bOutSourceChanged)
 	{
-		*bOutSourceChanged = Status.sourceChanged;
+		*bOutSourceChanged = Status.bSourceChanged;
 	}
-	switch (Status.state)
+	switch (Status.State)
 	{
-	case noolith::DataState::Missing: return ENoolithDataState::Missing;
-	case noolith::DataState::Current: return ENoolithDataState::Current;
+	case NOOLITH_DATA_MISSING: return ENoolithDataState::Missing;
+	case NOOLITH_DATA_CURRENT: return ENoolithDataState::Current;
 	default: return ENoolithDataState::Outdated;
 	}
 }
 
 FString NoolithGetOutdatedSteps(const FString& GameDataDir, bool bCheckSource)
 {
-	const std::uint32_t Outdated = NoolithConversion::ReadGameDataStatus(GameDataDir, bCheckSource).outdatedSteps;
+	const uint32 Outdated = NoolithConversion::ReadGameDataStatus(GameDataDir, bCheckSource).OutdatedSteps;
 	FString Steps;
-	for (std::uint32_t Bit = 1; Bit != 0 && Bit <= noolith::StepRequired; Bit <<= 1)
+	for (uint32 Bit = 1; Bit != 0 && Bit <= NOOLITH_STEP_REQUIRED; Bit <<= 1)
 	{
-		if ((Outdated & Bit) && noolith::StepName(Bit))
+		const NoolithStr Name = (Outdated & Bit) ? noolith_step_name(Bit) : NoolithStr{};
+		if (Name.size > 0)
 		{
-			Steps += (Steps.IsEmpty() ? TEXT("") : TEXT(",")) + FString(ANSI_TO_TCHAR(noolith::StepName(Bit)));
+			Steps += (Steps.IsEmpty() ? TEXT("") : TEXT(",")) + NoolithToString(Name);
 		}
 	}
 	return Steps;
