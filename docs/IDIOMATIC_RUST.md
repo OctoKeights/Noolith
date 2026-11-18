@@ -103,4 +103,7 @@ Notes for the next session:
 - A rewrite that keeps behaviour is easiest to trust when the old and new code are run side by
   side: copy the module from `git show HEAD:...` into a scratch crate next to the new one and
   compare them on random inputs (that is how `text` and `cpp` were checked, on 3 million cases).
+- A function is long when Clippy's `too_many_lines` says so (over 100 lines):
+  `cargo clippy -p noolith-data --lib -- -W clippy::too_many_lines` lists them. None is left in
+  the foundations or the formats.
 
