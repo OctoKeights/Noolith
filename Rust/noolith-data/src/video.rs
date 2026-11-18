@@ -14,14 +14,102 @@
 
 use crate::cpp::{f64_to_i32, f64_to_u32};
 use ogg_rs::{Packet, StreamState, SyncState};
+use std::fmt;
 use theora_rs::{Comment, DecCtx, Info, PixelFmt, SetupInfo, decode_headerin};
 
-fn next_pow2(v: i32) -> i32 {
-    let mut p = 1;
-    while p < v {
-        p <<= 1;
+/// Why a video could not be opened. The messages are the C++'s.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VideoError {
+    NoTheoraStream,
+    BadHeaders,
+    NoFrames,
+    /// The decoder could not be made from the headers. The C++ gives no reason,
+    /// so the message is empty.
+    NoDecoder,
+}
+
+impl fmt::Display for VideoError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            VideoError::NoTheoraStream => "no Theora video stream",
+            VideoError::BadHeaders => "bad Theora headers",
+            VideoError::NoFrames => "no frames",
+            VideoError::NoDecoder => "",
+        })
     }
-    p
+}
+
+impl std::error::Error for VideoError {}
+
+/// For the callers that still report errors as text.
+impl From<VideoError> for String {
+    fn from(error: VideoError) -> String {
+        error.to_string()
+    }
+}
+
+/// The smallest power of two that is at least `v` (1 for anything below).
+fn next_pow2(v: i32) -> i32 {
+    u32::try_from(v)
+        .map_or(1, u32::next_power_of_two)
+        .try_into()
+        .unwrap_or(i32::MIN)
+}
+
+/// Returns true for the first header of a Theora stream.
+fn is_theora_header(packet: &[u8]) -> bool {
+    packet.len() >= 7 && packet[0] == 0x80 && &packet[1..7] == b"theora"
+}
+
+/// Demuxes every page of a file, and returns the packets of the first stream
+/// whose first packet is a Theora header: its (up to three) headers, and its
+/// frames.
+fn demux_theora(bytes: &[u8]) -> (Vec<Vec<u8>>, Vec<Vec<u8>>) {
+    let mut headers: Vec<Vec<u8>> = Vec::new();
+    let mut frames: Vec<Vec<u8>> = Vec::new();
+    let mut sync = SyncState::new();
+    sync.write(bytes);
+    let mut stream: Option<StreamState> = None;
+    loop {
+        let (got, page) = sync.pageout();
+        if got == 0 {
+            break;
+        }
+        // Otherwise bytes were skipped to the next page.
+        let Some(page) = page else { continue };
+        match &mut stream {
+            None => {
+                if !page.bos() {
+                    continue;
+                }
+                let mut probe = StreamState::new(page.serialno());
+                probe.pagein(&page);
+                if !matches!(probe.packetpeek(), (1, Some(first)) if is_theora_header(first.packet))
+                {
+                    continue;
+                }
+                stream = Some(probe);
+            }
+            Some(stream) => {
+                if i64::from(page.serialno()) != stream.serialno() {
+                    continue;
+                }
+                stream.pagein(&page);
+            }
+        }
+        let Some(stream) = stream.as_mut() else {
+            continue;
+        };
+        while let (1, Some(packet)) = stream.packetout() {
+            let data = packet.packet.to_vec();
+            if headers.len() < 3 && data.first().is_some_and(|byte| byte & 0x80 != 0) {
+                headers.push(data);
+            } else {
+                frames.push(data);
+            }
+        }
+    }
+    (headers, frames)
 }
 
 /// One Theora stream: its packets (the file demuxed once), the decoder and the
@@ -48,57 +136,10 @@ fn packet(bytes: &[u8], number: i64, first: bool) -> Packet<'_> {
 }
 
 impl Stream {
-    fn open(bytes: &[u8]) -> Result<Stream, String> {
-        // The three header packets.
-        let mut headers: Vec<Vec<u8>> = Vec::new();
-        let mut frames: Vec<Vec<u8>> = Vec::new();
-        // Demux every page of the file, and take the first stream whose first packet is
-        // a Theora header.
-        let mut sync = SyncState::new();
-        sync.write(bytes);
-        let mut stream: Option<StreamState> = None;
-        loop {
-            let (got, page) = sync.pageout();
-            if got == 0 {
-                break;
-            }
-            // Otherwise bytes were skipped to the next page.
-            let Some(page) = page else { continue };
-            match &mut stream {
-                None => {
-                    if !page.bos() {
-                        continue;
-                    }
-                    let mut probe = StreamState::new(page.serialno());
-                    probe.pagein(&page);
-                    let theora = matches!(probe.packetpeek(),
-                        (1, Some(first)) if first.packet.len() >= 7 && first.packet[0] == 0x80 && &first.packet[1..7] == b"theora");
-                    if !theora {
-                        continue;
-                    }
-                    stream = Some(probe);
-                }
-                Some(stream) => {
-                    if i64::from(page.serialno()) != stream.serialno() {
-                        continue;
-                    }
-                    stream.pagein(&page);
-                }
-            }
-            let Some(stream) = stream.as_mut() else {
-                continue;
-            };
-            while let (1, Some(packet)) = stream.packetout() {
-                let data = packet.packet.to_vec();
-                if headers.len() < 3 && !data.is_empty() && data[0] & 0x80 != 0 {
-                    headers.push(data);
-                } else {
-                    frames.push(data);
-                }
-            }
-        }
+    fn open(bytes: &[u8]) -> Result<Stream, VideoError> {
+        let (headers, frames) = demux_theora(bytes);
         if headers.len() < 3 {
-            return Err("no Theora video stream".to_string());
+            return Err(VideoError::NoTheoraStream);
         }
 
         let mut info = Info::new();
@@ -112,11 +153,11 @@ impl Stream {
                 &packet(header, i as i64, i == 0),
             ) < 0
             {
-                return Err("bad Theora headers".to_string());
+                return Err(VideoError::BadHeaders);
             }
         }
         if frames.is_empty() || info.fps_numerator == 0 || info.fps_denominator == 0 {
-            return Err("no frames".to_string());
+            return Err(VideoError::NoFrames);
         }
         let mut stream = Stream {
             frames,
@@ -126,9 +167,8 @@ impl Stream {
             current: -1,
             has_picture: false,
         };
-        // Where no decoder can be made, the C++ fails without a reason given.
         if !stream.restart() {
-            return Err(String::new());
+            return Err(VideoError::NoDecoder);
         }
         Ok(stream)
     }
@@ -199,7 +239,7 @@ impl TheoraVideo {
 
     /// Opens a video from the file's bytes. Returns an error, with the reason, if
     /// it has no Theora stream.
-    pub fn open(&mut self, bytes: &[u8]) -> Result<(), String> {
+    pub fn open(&mut self, bytes: &[u8]) -> Result<(), VideoError> {
         let stream = Stream::open(bytes)?;
         self.color = Some(stream);
         self.alpha = None;
@@ -304,16 +344,9 @@ impl TheoraVideo {
         // YCbCr (BT.601, video range) to BGRA, the picture region only, as
         // `CTheoraSurface` does it.
         let info = &color.info;
-        let x_shift = if info.pixel_fmt == PixelFmt::Pf444 {
-            0
-        } else {
-            1
-        };
-        let y_shift = if info.pixel_fmt == PixelFmt::Pf420 {
-            1
-        } else {
-            0
-        };
+        // Chroma is half as wide unless 4:4:4, and half as high in 4:2:0.
+        let x_shift = usize::from(info.pixel_fmt != PixelFmt::Pf444);
+        let y_shift = usize::from(info.pixel_fmt == PixelFmt::Pf420);
         let p = decoder.ycbcr_out();
         let width = info.pic_width as usize;
         let height = info.pic_height as usize;
@@ -325,15 +358,17 @@ impl TheoraVideo {
             let luma = &p[0].data[(py + y) * p[0].stride as usize..];
             let cb = &p[1].data[((py + y) >> y_shift) * p[1].stride as usize..];
             let cr = &p[2].data[((py + y) >> y_shift) * p[2].stride as usize..];
-            let out = &mut self.pixels[y * surface_width * 4..];
-            for x in 0..width {
+            let row = self.pixels[y * surface_width * 4..].as_chunks_mut::<4>().0;
+            for (x, out) in row.iter_mut().take(width).enumerate() {
                 let c = i32::from(luma[px + x]) - 16;
                 let d = i32::from(cb[(px + x) >> x_shift]) - 128;
                 let e = i32::from(cr[(px + x) >> x_shift]) - 128;
-                out[x * 4 + 2] = clamp((298 * c + 409 * e + 128) >> 8);
-                out[x * 4 + 1] = clamp((298 * c - 100 * d - 208 * e + 128) >> 8);
-                out[x * 4] = clamp((298 * c + 516 * d + 128) >> 8);
-                out[x * 4 + 3] = 255;
+                *out = [
+                    clamp((298 * c + 516 * d + 128) >> 8),
+                    clamp((298 * c - 100 * d - 208 * e + 128) >> 8),
+                    clamp((298 * c + 409 * e + 128) >> 8),
+                    255,
+                ];
             }
         }
         let Some(alpha) = &self.alpha else { return };
@@ -348,9 +383,9 @@ impl TheoraVideo {
         let ay = alpha.info.pic_y as usize;
         for y in 0..height {
             let luma = &a[0].data[(ay + y) * a[0].stride as usize..];
-            let out = &mut self.pixels[y * surface_width * 4..];
-            for x in 0..width {
-                out[x * 4 + 3] = clamp((i32::from(luma[ax + x]) - 16) * 255 / 219);
+            let row = self.pixels[y * surface_width * 4..].as_chunks_mut::<4>().0;
+            for (x, out) in row.iter_mut().take(width).enumerate() {
+                out[3] = clamp((i32::from(luma[ax + x]) - 16) * 255 / 219);
             }
         }
     }
@@ -364,10 +399,14 @@ mod tests {
     fn not_a_video() {
         let mut video = TheoraVideo::new();
         assert_eq!(
-            video.open(b"not an Ogg file at all").unwrap_err(),
+            video.open(b"not an Ogg file at all"),
+            Err(VideoError::NoTheoraStream)
+        );
+        assert_eq!(video.open(&[]), Err(VideoError::NoTheoraStream));
+        assert_eq!(
+            VideoError::NoTheoraStream.to_string(),
             "no Theora video stream"
         );
-        assert_eq!(video.open(&[]).unwrap_err(), "no Theora video stream");
         assert_eq!(
             (
                 video.width(),
