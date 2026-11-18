@@ -117,7 +117,7 @@ namespace NoolithGpuParticlesRender
 	}
 
 	/** What one frame sends to the render thread. */
-	struct FFrame
+	struct FParticleFrame
 	{
 		TArray<FUint4> Writes;
 		TArray<FUint4> Commands;
@@ -158,7 +158,7 @@ namespace NoolithGpuParticlesRender
 		TArray<uint8> Status;
 		uint64 StatusFrame = 0;
 
-		void Run(FRHICommandListImmediate& RHICmdList, FFrame& F, FTextureRenderTargetResource* Target);
+		void Run(FRHICommandListImmediate& RHICmdList, FParticleFrame& F, FTextureRenderTargetResource* Target);
 		void Poll();
 	};
 
@@ -188,7 +188,7 @@ namespace NoolithGpuParticlesRender
 		}
 	}
 
-	void FState::Run(FRHICommandListImmediate& RHICmdList, FFrame& F, FTextureRenderTargetResource* Target)
+	void FState::Run(FRHICommandListImmediate& RHICmdList, FParticleFrame& F, FTextureRenderTargetResource* Target)
 	{
 		Poll();
 		if (!F.Defs && !bHasTables)
@@ -362,7 +362,7 @@ namespace NoolithGpuParticlesRender
 void FNoolithGpuParticles::Run(const NoolithGpuParticleFrame& In, FTextureRenderTargetResource* Target)
 {
 	using namespace NoolithGpuParticlesRender;
-	TSharedPtr<FFrame, ESPMode::ThreadSafe> F = MakeShared<FFrame, ESPMode::ThreadSafe>();
+	TSharedPtr<FParticleFrame, ESPMode::ThreadSafe> F = MakeShared<FParticleFrame, ESPMode::ThreadSafe>();
 	F->Frame = In.frame;
 	F->bForceRender = In.force_render;
 	if (In.has_tables)

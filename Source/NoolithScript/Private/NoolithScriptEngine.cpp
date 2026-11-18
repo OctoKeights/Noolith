@@ -13,9 +13,9 @@ DEFINE_LOG_CATEGORY(LogNoolithScript);
 namespace NoolithScriptEngineDetail
 {
 	/** Text for the core: UTF-8 bytes, kept while the call that takes them runs. */
-	struct FText
+	struct FUtf8Text
 	{
-		explicit FText(const FString& Text)
+		explicit FUtf8Text(const FString& Text)
 		{
 			const FTCHARToUTF8 Utf8(*Text);
 			Bytes.assign(Utf8.Get(), static_cast<size_t>(Utf8.Length()));
@@ -185,7 +185,7 @@ struct FNoolithScriptHostCalls
 
 	static bool SavesDir(void* User, NoolithBuffer* Out)
 	{
-		const NoolithScriptEngineDetail::FText Dir(Owner(User).GetSavesDir());
+		const NoolithScriptEngineDetail::FUtf8Text Dir(Owner(User).GetSavesDir());
 		noolith_buffer_set(Out, Dir.Str());
 		return true;
 	}
@@ -218,7 +218,7 @@ struct FNoolithScriptHostCalls
 		{
 			return false;
 		}
-		const NoolithScriptEngineDetail::FText Name(Engine.WeatherNameGetter());
+		const NoolithScriptEngineDetail::FUtf8Text Name(Engine.WeatherNameGetter());
 		noolith_buffer_set(Out, Name.Str());
 		return true;
 	}
@@ -368,7 +368,7 @@ FNoolithScriptEngine::FNoolithScriptEngine(const FString& GameDataDir)
 	: DataDir(GameDataDir)
 {
 	const NoolithScriptHost Host = FNoolithScriptHostCalls::Table(*this);
-	const NoolithScriptEngineDetail::FText Dir(GameDataDir);
+	const NoolithScriptEngineDetail::FUtf8Text Dir(GameDataDir);
 	Engine = noolith_engine_new(Dir.Str(), &Host, 0u);
 	if (!Engine)
 	{
@@ -397,7 +397,7 @@ NoolithGame* FNoolithScriptEngine::Game() const
 	if (!Store.Game || Store.DataDir != Dir)
 	{
 		noolith_game_free(Store.Game);
-		const FText Text(Dir);
+		const FUtf8Text Text(Dir);
 		Store.Game = noolith_game_open(Text.Str());
 		Store.DataDir = Dir;
 		if (!Store.Game)
@@ -569,7 +569,7 @@ TArray<FString> FNoolithScriptEngine::GetScriptNames() const
 
 bool FNoolithScriptEngine::CompileScript(const FString& Name, FString& OutError)
 {
-	const NoolithScriptEngineDetail::FText Text(Name);
+	const NoolithScriptEngineDetail::FUtf8Text Text(Name);
 	const bool bOk = Engine && noolith_engine_compile_script(Engine, Text.Str());
 	OutError = bOk ? FString() : Engine ? NoolithScriptEngineDetail::LastError() : FString(TEXT("no script engine"));
 	return bOk;
@@ -577,7 +577,7 @@ bool FNoolithScriptEngine::CompileScript(const FString& Name, FString& OutError)
 
 bool FNoolithScriptEngine::RunScript(const FString& Name, FString& OutError)
 {
-	const NoolithScriptEngineDetail::FText Text(Name);
+	const NoolithScriptEngineDetail::FUtf8Text Text(Name);
 	const bool bOk = Engine && noolith_engine_run_script(Engine, Text.Str());
 	OutError = bOk ? FString() : Engine ? NoolithScriptEngineDetail::LastError() : FString(TEXT("no script engine"));
 	return bOk;
@@ -590,7 +590,7 @@ bool FNoolithScriptEngine::RunString(const FString& Code, FString& OutError, TAr
 		OutError = TEXT("no script engine");
 		return false;
 	}
-	const NoolithScriptEngineDetail::FText Text(Code);
+	const NoolithScriptEngineDetail::FUtf8Text Text(Code);
 	TArray<FString> Results;
 	const bool bOk = noolith_engine_run_string(Engine, Text.Str(), &NoolithScriptEngineDetail::AddText, &Results);
 	OutError = bOk ? FString() : NoolithScriptEngineDetail::LastError();
@@ -603,7 +603,7 @@ bool FNoolithScriptEngine::RunString(const FString& Code, FString& OutError, TAr
 
 bool FNoolithScriptEngine::CallFunction(const FString& Name, FString& OutError)
 {
-	const NoolithScriptEngineDetail::FText Text(Name);
+	const NoolithScriptEngineDetail::FUtf8Text Text(Name);
 	const bool bOk = Engine && noolith_engine_call_function(Engine, Text.Str());
 	OutError = bOk ? FString() : Engine ? NoolithScriptEngineDetail::LastError() : FString(TEXT("no script engine"));
 	return bOk;
@@ -633,7 +633,7 @@ void FNoolithScriptEngine::ExecuteConsole(const FString& Command)
 {
 	if (Engine)
 	{
-		const NoolithScriptEngineDetail::FText Text(Command);
+		const NoolithScriptEngineDetail::FUtf8Text Text(Command);
 		noolith_engine_execute_console(Engine, Text.Str());
 	}
 }
@@ -688,7 +688,7 @@ void FNoolithScriptEngine::NewGameActor()
 
 bool FNoolithScriptEngine::SetActorJson(const FString& Json)
 {
-	const NoolithScriptEngineDetail::FText Text(Json);
+	const NoolithScriptEngineDetail::FUtf8Text Text(Json);
 	return Game() && noolith_game_set_actor_json(Game(), Engine, Text.Str());
 }
 
@@ -956,13 +956,13 @@ bool FNoolithScriptEngine::FindWorldItem(uint32 Id, FNoolithWorldItem& Out) cons
 
 uint32 FNoolithScriptEngine::AddSpawnedWorldItem(const FString& Section, const FString& SpawnKey, const float Position[3])
 {
-	const NoolithScriptEngineDetail::FText SectionText(Section), KeyText(SpawnKey);
+	const NoolithScriptEngineDetail::FUtf8Text SectionText(Section), KeyText(SpawnKey);
 	return Game() ? noolith_game_world_add_spawned(Game(), SectionText.Str(), KeyText.Str(), Position) : 0u;
 }
 
 uint32 FNoolithScriptEngine::AddNewWorldItem(const FString& Section, const float Position[3])
 {
-	const NoolithScriptEngineDetail::FText SectionText(Section);
+	const NoolithScriptEngineDetail::FUtf8Text SectionText(Section);
 	return Game() ? noolith_game_world_add_new(Game(), SectionText.Str(), Position) : 0u;
 }
 
@@ -986,7 +986,7 @@ void FNoolithScriptEngine::SetWorldLevel(const FString& Level)
 {
 	if (Game())
 	{
-		const NoolithScriptEngineDetail::FText Text(Level.ToLower());
+		const NoolithScriptEngineDetail::FUtf8Text Text(Level.ToLower());
 		noolith_game_set_world_level(Game(), Text.Str());
 	}
 }
@@ -1049,7 +1049,7 @@ FString FNoolithScriptEngine::GetWorldJson() const
 
 bool FNoolithScriptEngine::SetWorldJson(const FString& Json)
 {
-	const NoolithScriptEngineDetail::FText Text(Json);
+	const NoolithScriptEngineDetail::FUtf8Text Text(Json);
 	return Game() && noolith_game_set_world_json(Game(), Text.Str());
 }
 
@@ -1080,7 +1080,7 @@ bool FNoolithScriptEngine::UiKeyHold(int32 Dik)
 
 bool FNoolithScriptEngine::UiTextInput(const FString& Text)
 {
-	const NoolithScriptEngineDetail::FText Utf8(Text);
+	const NoolithScriptEngineDetail::FUtf8Text Utf8(Text);
 	return Engine && noolith_engine_ui_text_input(Engine, Utf8.Str());
 }
 
@@ -1096,7 +1096,7 @@ uint64 FNoolithScriptEngine::GetGameTime() const
 
 int32 FNoolithScriptEngine::DikFromKeyName(const FString& Name)
 {
-	const NoolithScriptEngineDetail::FText Text(Name);
+	const NoolithScriptEngineDetail::FUtf8Text Text(Name);
 	return noolith_key_from_name(Text.Str());
 }
 
@@ -1104,7 +1104,7 @@ void FNoolithScriptEngine::SetLevelName(const FString& Level)
 {
 	if (Engine)
 	{
-		const NoolithScriptEngineDetail::FText Text(Level.ToLower());
+		const NoolithScriptEngineDetail::FUtf8Text Text(Level.ToLower());
 		noolith_engine_set_level_name(Engine, Text.Str());
 	}
 }
@@ -1126,7 +1126,7 @@ bool FNoolithScriptEngine::SpawnObject(uint16 Id, const FString& Name, const FSt
 	{
 		return false;
 	}
-	const NoolithScriptEngineDetail::FText NameText(Name), SectionText(Section);
+	const NoolithScriptEngineDetail::FUtf8Text NameText(Name), SectionText(Section);
 	NoolithObjectSpawn Spawn = {};
 	Spawn.id = Id;
 	Spawn.name = NameText.Str();
