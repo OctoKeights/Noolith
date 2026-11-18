@@ -13,7 +13,7 @@
 //!
 //! Everything here is in Unreal space (cm, X forward, Y right, Z up).
 
-use crate::chunks::ByteReader;
+use crate::chunks::{ByteReader, ReadError};
 use crate::mesh::{
     BlendMode, MATERIAL_TWO_SIDED, Mesh, MeshMaterial, NmeshSection, NmeshVertex, to_unreal,
     write_nmesh,
@@ -191,16 +191,114 @@ pub struct DetailData {
     dither: [[i32; 16]; 16],
 }
 
+/// Why level.details could not be read. The messages are the C++'s.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DetailsError {
+    /// The data ends early, or a chunk it needs is missing.
+    Read(ReadError),
+    UnsupportedVersion(u32),
+    /// The slot grid's size overflows.
+    BadSlotGrid,
+}
+
+impl std::fmt::Display for DetailsError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            DetailsError::Read(error) => error.fmt(f),
+            DetailsError::UnsupportedVersion(version) => {
+                write!(f, "unsupported level.details version {version}")
+            }
+            DetailsError::BadSlotGrid => f.write_str("level.details: bad slot grid"),
+        }
+    }
+}
+
+impl std::error::Error for DetailsError {}
+
+impl From<ReadError> for DetailsError {
+    fn from(error: ReadError) -> DetailsError {
+        DetailsError::Read(error)
+    }
+}
+
+/// For the callers that still report errors as text.
+impl From<DetailsError> for String {
+    fn from(error: DetailsError) -> String {
+        error.to_string()
+    }
+}
+
+/// Reads a detail object: its shader, texture, flags, scales, vertices
+/// (`fvfVertexIn`: Fvector P, float u, v) and indices, of which one past the
+/// vertices becomes 0.
+fn read_object(mut c: ByteReader) -> Result<DetailObject, ReadError> {
+    let mut o = DetailObject {
+        shader: c.string_z(),
+        texture: c.string_z(),
+        flags: c.u32()?,
+        min_scale: c.f32()?,
+        max_scale: c.f32()?,
+        ..DetailObject::default()
+    };
+    let vertex_count = c.u32()? as usize;
+    let index_count = c.u32()? as usize;
+    c.need_items(vertex_count, 20)?;
+    o.vertices.reserve(vertex_count);
+    for _ in 0..vertex_count {
+        let p: [f32; 5] = c.get()?;
+        let u = to_unreal(p[0], p[1], p[2]);
+        o.vertices.push([u.x, u.y, u.z, p[3], p[4]]);
+    }
+    o.indices = c.array(index_count)?;
+    for index in &mut o.indices {
+        if usize::from(*index) >= vertex_count {
+            *index = 0;
+        }
+    }
+    Ok(o)
+}
+
+/// Reads a slot (`DetailSlot`: its height, the objects of its four parts,
+/// its light and each part's density palette). A part with no density, or
+/// with an object past the `object_count` there are, is empty.
+fn read_slot(slots: &mut ByteReader, object_count: usize) -> Result<Slot, ReadError> {
+    let (lo, hi) = (slots.u32()?, slots.u32()?);
+    let palette: [u16; 4] = slots.get()?;
+    let mut s = Slot {
+        y_base: (lo & 0xFFF) as f32 * 0.2 - 200.0,
+        y_height: ((lo >> 12) & 0xFF) as f32 * 0.1,
+        id: [
+            ((lo >> 20) & 0x3F) as u8,
+            ((lo >> 26) & 0x3F) as u8,
+            (hi & 0x3F) as u8,
+            ((hi >> 6) & 0x3F) as u8,
+        ],
+        sun: ((hi >> 12) & 0xF) as f32 / 15.0,
+        hemi: ((hi >> 16) & 0xF) as f32 / 15.0,
+        alpha: [[0.0; 4]; 4],
+    };
+    for ((alpha, id), &density) in s.alpha.iter_mut().zip(&mut s.id).zip(&palette) {
+        for (k, value) in alpha.iter_mut().enumerate() {
+            *value = 255.0 * f32::from((density >> (4 * k)) & 0xF) / 15.0;
+        }
+        // `process_pallete`: an all-zero density map empties the part.
+        if density == 0 || usize::from(*id) >= object_count {
+            *id = EMPTY;
+        }
+    }
+    Ok(s)
+}
+
 impl DetailData {
     /// Parses level.details (version 3). Returns an error on bad data.
-    pub fn load(&mut self, data: &[u8]) -> Result<(), String> {
+    pub fn load(&mut self, data: &[u8]) -> Result<(), DetailsError> {
         self.objects.clear();
         self.slots.clear();
         let root = ByteReader::new(data);
         let mut header = root.require_chunk(0, "details header")?;
         let version = header.u32()?;
         if version != 3 {
-            return Err(format!("unsupported level.details version {version}"));
+            return Err(DetailsError::UnsupportedVersion(version));
         }
         let object_count = header.u32()?;
         self.offs_x = header.u32()? as i32;
@@ -212,72 +310,21 @@ impl DetailData {
         // Slots name objects with 6 bits, 0x3F meaning none, so only the first 63 can
         // be used.
         for i in 0..object_count.min(u32::from(EMPTY)) {
-            let Some(mut c) = objects.chunk(i) else {
-                self.objects.push(DetailObject::default());
-                continue;
+            let object = match objects.chunk(i) {
+                Some(c) => read_object(c)?,
+                None => DetailObject::default(),
             };
-            let mut o = DetailObject {
-                shader: c.string_z(),
-                texture: c.string_z(),
-                flags: c.u32()?,
-                min_scale: c.f32()?,
-                max_scale: c.f32()?,
-                ..DetailObject::default()
-            };
-            let vertex_count = c.u32()? as usize;
-            let index_count = c.u32()? as usize;
-            c.need_items(vertex_count, 20)?; // fvfVertexIn
-            o.vertices.reserve(vertex_count);
-            for _ in 0..vertex_count {
-                let p: [f32; 5] = c.get()?; // fvfVertexIn: Fvector P, float u, v
-                let u = to_unreal(p[0], p[1], p[2]);
-                o.vertices.push([u.x, u.y, u.z, p[3], p[4]]);
-            }
-            o.indices = c.array(index_count)?;
-            for index in &mut o.indices {
-                if usize::from(*index) >= vertex_count {
-                    *index = 0;
-                }
-            }
-            self.objects.push(o);
+            self.objects.push(object);
         }
 
         let mut slots = root.require_chunk(2, "details slots")?;
-        let Some(count) = (self.size_x as usize).checked_mul(self.size_z as usize) else {
-            return Err("level.details: bad slot grid".to_string());
-        };
+        let count = (self.size_x as usize)
+            .checked_mul(self.size_z as usize)
+            .ok_or(DetailsError::BadSlotGrid)?;
         slots.need_items(count, 16)?; // DetailSlot
-        self.slots.reserve(count);
-        for _ in 0..count {
-            let (lo, hi) = (slots.u32()?, slots.u32()?);
-            let palette: [u16; 4] = slots.get()?;
-            let mut s = Slot {
-                y_base: (lo & 0xFFF) as f32 * 0.2 - 200.0,
-                y_height: ((lo >> 12) & 0xFF) as f32 * 0.1,
-                id: [
-                    ((lo >> 20) & 0x3F) as u8,
-                    ((lo >> 26) & 0x3F) as u8,
-                    (hi & 0x3F) as u8,
-                    ((hi >> 6) & 0x3F) as u8,
-                ],
-                sun: ((hi >> 12) & 0xF) as f32 / 15.0,
-                hemi: ((hi >> 16) & 0xF) as f32 / 15.0,
-                alpha: [[0.0; 4]; 4],
-            };
-            for (p, &density) in palette.iter().enumerate() {
-                for k in 0..4 {
-                    s.alpha[p][k] = 255.0 * f32::from((density >> (4 * k)) & 0xF) / 15.0;
-                }
-                // `process_pallete`: an all-zero density map empties the part.
-                if density == 0 {
-                    s.id[p] = EMPTY;
-                }
-                if s.id[p] != EMPTY && usize::from(s.id[p]) >= self.objects.len() {
-                    s.id[p] = EMPTY;
-                }
-            }
-            self.slots.push(s);
-        }
+        self.slots = (0..count)
+            .map(|_| read_slot(&mut slots, self.objects.len()))
+            .collect::<Result<_, _>>()?;
         self.dither = bw_dither_map();
         Ok(())
     }
@@ -604,7 +651,7 @@ mod tests {
 
         assert_eq!(
             DetailData::default().load(&chunk(0, &2u32.to_le_bytes())),
-            Err("unsupported level.details version 2".to_string())
+            Err(DetailsError::UnsupportedVersion(2))
         );
         assert!(
             DetailData::default().load(b"").is_err()

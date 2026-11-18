@@ -9,7 +9,7 @@
 //! (`CSE_Abstract::Spawn_Read`, then `STATE_Read` and `UPDATE_Read` of the
 //! object's class).
 
-use crate::chunks::ByteReader;
+use crate::chunks::{ByteReader, ReadError};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// `M_SPAWN`.
@@ -72,7 +72,7 @@ impl Default for SpawnEntity {
     }
 }
 
-fn read_entity(data: &[u8]) -> Result<Option<SpawnEntity>, String> {
+fn read_entity(data: &[u8]) -> Result<Option<SpawnEntity>, ReadError> {
     let mut r = ByteReader::new(data);
     if r.u16()? != SPAWN_MESSAGE {
         return Ok(None);
@@ -199,9 +199,82 @@ pub struct AllSpawn {
 }
 
 /// Returns a packet kept in a chunk: a u16 size, then the packet.
-fn packet_in<'a>(mut chunk: ByteReader<'a>) -> Result<ByteReader<'a>, String> {
+fn packet_in(mut chunk: ByteReader<'_>) -> Result<ByteReader<'_>, ReadError> {
     let count = usize::from(chunk.u16()?);
-    Ok(chunk.sub(count.min(chunk.remaining()))?)
+    chunk.sub(count.min(chunk.remaining()))
+}
+
+/// Reads a spawn graph vertex (`CServerEntityWrapper::load`: chunk 0 is the
+/// spawn packet, and chunk 1 the update packet). Returns `None` for one that
+/// isn't a spawn.
+fn read_spawn(vertex: ByteReader) -> Result<Option<Spawn>, ReadError> {
+    let (Some(mut id_chunk), Some(wrapper)) = (vertex.chunk(0), vertex.chunk(1)) else {
+        return Ok(None);
+    };
+    let id = id_chunk.u16()?;
+    let Some(spawn_chunk) = wrapper.chunk(0) else {
+        return Ok(None);
+    };
+    let Some(mut entity) = read_spawn_entity(packet_in(spawn_chunk)?.data()) else {
+        return Ok(None);
+    };
+    if let Some(update_chunk) = wrapper.chunk(1) {
+        let mut update = packet_in(update_chunk)?;
+        if update.remaining() >= 2 && update.u16()? == UPDATE_MESSAGE {
+            entity.update = update.rest().to_vec();
+        }
+    }
+    Ok(Some(Spawn {
+        id,
+        entity,
+        children: Vec::new(),
+    }))
+}
+
+/// Reads a patrol path: its name (chunk 0) and its graph of points (chunk 1:
+/// 1 = vertices, 2 = links). Returns `None` for one without both.
+fn read_patrol_path(path: ByteReader) -> Result<Option<PatrolPath>, ReadError> {
+    let (Some(mut name_chunk), Some(points)) = (path.chunk(0), path.chunk(1)) else {
+        return Ok(None);
+    };
+    let mut p = PatrolPath {
+        name: name_chunk.string_z(),
+        ..PatrolPath::default()
+    };
+    let mut index_of: BTreeMap<u32, u32> = BTreeMap::new();
+    if let Some(vertices) = points.chunk(1) {
+        for vertex in vertices.sub_chunks() {
+            let (Some(mut id_chunk), Some(mut point_chunk)) = (vertex.chunk(0), vertex.chunk(1))
+            else {
+                continue;
+            };
+            let id = id_chunk.u32()?;
+            let point = PatrolPoint {
+                name: point_chunk.string_z(),
+                position: point_chunk.get()?,
+                flags: point_chunk.u32()?,
+                level_vertex: point_chunk.u32()?,
+                game_vertex: point_chunk.u16()?,
+            };
+            index_of.insert(id, p.points.len() as u32);
+            p.points.push(point);
+        }
+    }
+    if let Some(mut l) = points.chunk(2) {
+        while l.remaining() >= 8 {
+            let from = l.u32()?;
+            let count = l.u32()? as usize;
+            l.need_items(count, 8)?;
+            for _ in 0..count {
+                let to = l.u32()?;
+                let weight = l.f32()?;
+                if let (Some(&from), Some(&to)) = (index_of.get(&from), index_of.get(&to)) {
+                    p.links.push(PatrolLink { from, to, weight });
+                }
+            }
+        }
+    }
+    Ok(Some(p))
 }
 
 impl AllSpawn {
@@ -215,7 +288,7 @@ impl AllSpawn {
         self.read_chunks(data).unwrap_or(false)
     }
 
-    fn read_chunks(&mut self, data: &[u8]) -> Result<bool, String> {
+    fn read_chunks(&mut self, data: &[u8]) -> Result<bool, ReadError> {
         let file = ByteReader::new(data);
         // Chunk 0: `CALifeSpawnHeader`.
         let Some(mut h) = file.chunk(0) else {
@@ -233,30 +306,10 @@ impl AllSpawn {
         };
         if let Some(vertices) = graph.chunk(1) {
             for vertex in vertices.sub_chunks() {
-                let (Some(mut id_chunk), Some(wrapper)) = (vertex.chunk(0), vertex.chunk(1)) else {
-                    continue;
-                };
-                let id = id_chunk.u16()?;
-                // `CServerEntityWrapper::load`: chunk 0 is the spawn packet, and chunk 1 the
-                // update packet.
-                let Some(spawn_chunk) = wrapper.chunk(0) else {
-                    continue;
-                };
-                let Some(mut entity) = read_spawn_entity(packet_in(spawn_chunk)?.data()) else {
-                    continue;
-                };
-                if let Some(update_chunk) = wrapper.chunk(1) {
-                    let mut update = packet_in(update_chunk)?;
-                    if update.remaining() >= 2 && update.u16()? == UPDATE_MESSAGE {
-                        entity.update = update.rest().to_vec();
-                    }
+                if let Some(spawn) = read_spawn(vertex)? {
+                    self.by_id.insert(spawn.id, self.spawns.len());
+                    self.spawns.push(spawn);
                 }
-                self.by_id.insert(id, self.spawns.len());
-                self.spawns.push(Spawn {
-                    id,
-                    entity,
-                    children: Vec::new(),
-                });
             }
         }
         if let Some(mut e) = graph.chunk(2) {
@@ -283,50 +336,9 @@ impl AllSpawn {
         // vertices, 2 = links).
         if let Some(paths) = file.chunk(3).and_then(|storage| storage.chunk(1)) {
             for path in paths.sub_chunks() {
-                let (Some(mut name_chunk), Some(points)) = (path.chunk(0), path.chunk(1)) else {
-                    continue;
-                };
-                let mut p = PatrolPath {
-                    name: name_chunk.string_z(),
-                    ..PatrolPath::default()
-                };
-                let mut index_of: BTreeMap<u32, u32> = BTreeMap::new();
-                if let Some(vertices) = points.chunk(1) {
-                    for vertex in vertices.sub_chunks() {
-                        let (Some(mut id_chunk), Some(mut point_chunk)) =
-                            (vertex.chunk(0), vertex.chunk(1))
-                        else {
-                            continue;
-                        };
-                        let id = id_chunk.u32()?;
-                        let point = PatrolPoint {
-                            name: point_chunk.string_z(),
-                            position: point_chunk.get()?,
-                            flags: point_chunk.u32()?,
-                            level_vertex: point_chunk.u32()?,
-                            game_vertex: point_chunk.u16()?,
-                        };
-                        index_of.insert(id, p.points.len() as u32);
-                        p.points.push(point);
-                    }
+                if let Some(p) = read_patrol_path(path)? {
+                    self.patrols.insert(p.name.clone(), p);
                 }
-                if let Some(mut l) = points.chunk(2) {
-                    while l.remaining() >= 8 {
-                        let from = l.u32()?;
-                        let count = l.u32()? as usize;
-                        l.need_items(count, 8)?;
-                        for _ in 0..count {
-                            let to = l.u32()?;
-                            let weight = l.f32()?;
-                            let (Some(&from), Some(&to)) = (index_of.get(&from), index_of.get(&to))
-                            else {
-                                continue;
-                            };
-                            p.links.push(PatrolLink { from, to, weight });
-                        }
-                    }
-                }
-                self.patrols.insert(p.name.clone(), p);
             }
         }
         // Chunk 4: Call of Pripyat's game graph.

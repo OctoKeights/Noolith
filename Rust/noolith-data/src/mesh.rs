@@ -25,6 +25,7 @@
 
 use crate::text::{format_g, lower, to_game_bytes};
 use std::collections::BTreeMap;
+use std::fmt::Write;
 
 /// "NMSH".
 pub const NMESH_MAGIC: u32 = 0x4853_4D4E;
@@ -242,12 +243,28 @@ impl Mesh {
     }
 }
 
+fn sub(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
+    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+}
+
+fn dot(a: [f32; 3], b: [f32; 3]) -> f32 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+
+fn cross(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
+    [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ]
+}
+
 fn normalize(v: &mut [f32; 3]) {
-    let length = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+    let length = dot(*v, *v).sqrt();
     if length > 1e-12 {
-        v[0] /= length;
-        v[1] /= length;
-        v[2] /= length;
+        for component in v {
+            *component /= length;
+        }
     }
 }
 
@@ -255,34 +272,17 @@ fn normalize(v: &mut [f32; 3]) {
 /// without tangents.
 pub fn compute_tangents(mesh: &mut Mesh) {
     let count = mesh.vertices.len();
-    let mut tan = vec![0.0f32; count * 3];
-    let mut bit = vec![0.0f32; count * 3];
-    let mut t = 0usize;
-    while t + 2 < mesh.indices.len() {
-        let i = [
-            mesh.indices[t] as usize,
-            mesh.indices[t + 1] as usize,
-            mesh.indices[t + 2] as usize,
-        ];
-        t += 3;
+    // The tangents and bitangents of the triangles each vertex is in, summed.
+    let mut tangents = vec![[0.0f32; 3]; count];
+    let mut bitangents = vec![[0.0f32; 3]; count];
+    for triangle in mesh.indices.chunks_exact(3) {
+        let i = [0, 1, 2].map(|corner| triangle[corner] as usize);
         if i.iter().any(|&index| index >= count) {
             continue;
         }
-        let (a, b, c) = (
-            mesh.vertices[i[0]],
-            mesh.vertices[i[1]],
-            mesh.vertices[i[2]],
-        );
-        let e1 = [
-            b.position[0] - a.position[0],
-            b.position[1] - a.position[1],
-            b.position[2] - a.position[2],
-        ];
-        let e2 = [
-            c.position[0] - a.position[0],
-            c.position[1] - a.position[1],
-            c.position[2] - a.position[2],
-        ];
+        let [a, b, c] = i.map(|index| mesh.vertices[index]);
+        let e1 = sub(b.position, a.position);
+        let e2 = sub(c.position, a.position);
         let (du1, dv1) = (b.uv0[0] - a.uv0[0], b.uv0[1] - a.uv0[1]);
         let (du2, dv2) = (c.uv0[0] - a.uv0[0], c.uv0[1] - a.uv0[1]);
         let det = du1 * dv2 - du2 * dv1;
@@ -294,20 +294,19 @@ pub fn compute_tangents(mesh: &mut Mesh) {
             let tk = (e1[k] * dv2 - e2[k] * dv1) * r;
             let bk = (e2[k] * du1 - e1[k] * du2) * r;
             for v in i {
-                tan[v * 3 + k] += tk;
-                bit[v * 3 + k] += bk;
+                tangents[v][k] += tk;
+                bitangents[v][k] += bk;
             }
         }
     }
-    for (v, vertex) in mesh.vertices.iter_mut().enumerate() {
+    for ((vertex, mut t), bitangent) in mesh.vertices.iter_mut().zip(tangents).zip(bitangents) {
         let n = vertex.normal;
-        let mut t = [tan[v * 3], tan[v * 3 + 1], tan[v * 3 + 2]];
         // Gram-Schmidt against the normal.
-        let d = n[0] * t[0] + n[1] * t[1] + n[2] * t[2];
+        let d = dot(n, t);
         for k in 0..3 {
             t[k] -= n[k] * d;
         }
-        if t[0] * t[0] + t[1] * t[1] + t[2] * t[2] < 1e-12 {
+        if dot(t, t) < 1e-12 {
             // Any vector perpendicular to the normal.
             let flat = n[2].abs() < 0.9;
             let up = [
@@ -315,17 +314,10 @@ pub fn compute_tangents(mesh: &mut Mesh) {
                 0.0,
                 if flat { 1.0 } else { 0.0 },
             ];
-            t[0] = up[1] * n[2] - up[2] * n[1];
-            t[1] = up[2] * n[0] - up[0] * n[2];
-            t[2] = up[0] * n[1] - up[1] * n[0];
+            t = cross(up, n);
         }
         normalize(&mut t);
-        let c = [
-            n[1] * t[2] - n[2] * t[1],
-            n[2] * t[0] - n[0] * t[2],
-            n[0] * t[1] - n[1] * t[0],
-        ];
-        let sign = if (c[0] * bit[v * 3] + c[1] * bit[v * 3 + 1] + c[2] * bit[v * 3 + 2]) < 0.0 {
+        let sign = if dot(cross(n, t), bitangent) < 0.0 {
             -1.0
         } else {
             1.0
@@ -606,107 +598,158 @@ pub fn blend_mode_from_shader(shader: &str) -> BlendMode {
 /// and no skinning. Converts Unreal space back to glTF conventions (metres, Y
 /// up, right-handed).
 pub fn write_glb(mesh: &Mesh) -> Vec<u8> {
-    // The buffer: positions, normals and uv0, then indices per section.
-    let mut bin: Vec<u8> = Vec::new();
-    let count = mesh.vertices.len();
-    let mut min = [f32::MAX; 3];
-    let mut max = [f32::MIN; 3];
-    for v in &mesh.vertices {
-        // Unreal (cm, X forward, Y right, Z up, left-handed) to X-Ray to glTF (m, Y up,
-        // right-handed: z negated).
-        let p = [
-            v.position[1] / 100.0,
-            v.position[2] / 100.0,
-            -v.position[0] / 100.0,
-        ];
-        put_floats(&mut bin, &p);
-        for k in 0..3 {
-            if p[k] < min[k] {
-                min[k] = p[k];
-            }
-            if max[k] < p[k] {
-                max[k] = p[k];
-            }
-        }
+    let buffer = GlbBuffer::new(mesh);
+    let mut json = to_game_bytes(&glb_json(mesh, &buffer));
+    while !json.len().is_multiple_of(4) {
+        json.push(b' ');
     }
-    let normal_offset = bin.len();
-    for v in &mesh.vertices {
-        put_floats(&mut bin, &[v.normal[1], v.normal[2], -v.normal[0]]);
-    }
-    let uv_offset = bin.len();
-    for v in &mesh.vertices {
-        put_floats(&mut bin, &v.uv0);
-    }
-    let mut index_offsets = Vec::new();
-    for s in &mesh.sections {
-        index_offsets.push(bin.len());
-        let index = |at: u32| {
-            mesh.indices
-                .get(s.first_index as usize + at as usize)
-                .copied()
-                .unwrap_or(0)
-        };
-        let mut t = 0u32;
-        while t + 2 < s.index_count {
-            // Mirroring z flips handedness, so the winding is reversed.
-            for corner in [index(t), index(t + 2), index(t + 1)] {
-                put_u32(&mut bin, corner);
-            }
-            t += 3;
-        }
-    }
-    while !bin.len().is_multiple_of(4) {
-        bin.push(0);
-    }
+    let bin = buffer.bytes;
+    let mut glb = Vec::new();
+    put_u32(&mut glb, 0x4654_6C67); // "glTF"
+    put_u32(&mut glb, 2);
+    put_u32(&mut glb, (12 + 8 + json.len() + 8 + bin.len()) as u32);
+    put_u32(&mut glb, json.len() as u32);
+    put_u32(&mut glb, 0x4E4F_534A); // JSON
+    glb.extend_from_slice(&json);
+    put_u32(&mut glb, bin.len() as u32);
+    put_u32(&mut glb, 0x004E_4942); // BIN
+    glb.extend_from_slice(&bin);
+    glb
+}
 
-    let escape = |text: &str| {
-        let mut out = String::new();
-        for c in text.chars() {
-            if c == '"' || c == '\\' {
-                out.push('\\');
+/// A .glb's binary chunk: positions, normals and uv0, then indices per
+/// section, with where each part starts and the positions' bounds.
+struct GlbBuffer {
+    bytes: Vec<u8>,
+    normal_offset: usize,
+    uv_offset: usize,
+    index_offsets: Vec<usize>,
+    min: [f32; 3],
+    max: [f32; 3],
+}
+
+impl GlbBuffer {
+    fn new(mesh: &Mesh) -> GlbBuffer {
+        let mut bytes: Vec<u8> = Vec::new();
+        let mut min = [f32::MAX; 3];
+        let mut max = [f32::MIN; 3];
+        for v in &mesh.vertices {
+            // Unreal (cm, X forward, Y right, Z up, left-handed) to X-Ray to glTF (m, Y
+            // up, right-handed: z negated).
+            let p = [
+                v.position[1] / 100.0,
+                v.position[2] / 100.0,
+                -v.position[0] / 100.0,
+            ];
+            put_floats(&mut bytes, &p);
+            for k in 0..3 {
+                if p[k] < min[k] {
+                    min[k] = p[k];
+                }
+                if max[k] < p[k] {
+                    max[k] = p[k];
+                }
             }
-            out.push(c);
         }
-        out
-    };
+        let normal_offset = bytes.len();
+        for v in &mesh.vertices {
+            put_floats(&mut bytes, &[v.normal[1], v.normal[2], -v.normal[0]]);
+        }
+        let uv_offset = bytes.len();
+        for v in &mesh.vertices {
+            put_floats(&mut bytes, &v.uv0);
+        }
+        let mut index_offsets = Vec::new();
+        for s in &mesh.sections {
+            index_offsets.push(bytes.len());
+            let index = |at: u32| {
+                mesh.indices
+                    .get(s.first_index as usize + at as usize)
+                    .copied()
+                    .unwrap_or(0)
+            };
+            for t in (0..s.index_count / 3).map(|triangle| triangle * 3) {
+                // Mirroring z flips handedness, so the winding is reversed.
+                for corner in [index(t), index(t + 2), index(t + 1)] {
+                    put_u32(&mut bytes, corner);
+                }
+            }
+        }
+        while !bytes.len().is_multiple_of(4) {
+            bytes.push(0);
+        }
+        GlbBuffer {
+            bytes,
+            normal_offset,
+            uv_offset,
+            index_offsets,
+            min,
+            max,
+        }
+    }
+}
+
+/// Escapes a name for a JSON string.
+fn glb_escape(text: &str) -> String {
+    let mut out = String::new();
+    for c in text.chars() {
+        if c == '"' || c == '\\' {
+            out.push('\\');
+        }
+        out.push(c);
+    }
+    out
+}
+
+/// A .glb's JSON chunk: the scene, buffer views, accessors, materials and one
+/// primitive per section.
+fn glb_json(mesh: &Mesh, buffer: &GlbBuffer) -> String {
+    let count = mesh.vertices.len();
+    let separator = |i: usize| if i != 0 { "," } else { "" };
+    // Writing to a String can't fail.
     let mut json = String::from(
         "{\"asset\":{\"version\":\"2.0\",\"generator\":\"NoolithConverter\"},\"scene\":0,\"scenes\":[{\"nodes\":[0]}],\"nodes\":[{\"mesh\":0}],",
     );
-    json += &format!("\"buffers\":[{{\"byteLength\":{}}}],", bin.len());
-    json += &format!(
+    let _ = write!(
+        json,
+        "\"buffers\":[{{\"byteLength\":{}}}],",
+        buffer.bytes.len()
+    );
+    let _ = write!(
+        json,
         "\"bufferViews\":[{{\"buffer\":0,\"byteOffset\":0,\"byteLength\":{},\"target\":34962}},{{\"buffer\":0,\"byteOffset\":{},\"byteLength\":{},\"target\":34962}},{{\"buffer\":0,\"byteOffset\":{},\"byteLength\":{},\"target\":34962}}",
         count * 12,
-        normal_offset,
+        buffer.normal_offset,
         count * 12,
-        uv_offset,
+        buffer.uv_offset,
         count * 8
     );
-    for (i, s) in mesh.sections.iter().enumerate() {
-        json += &format!(
-            ",{{\"buffer\":0,\"byteOffset\":{},\"byteLength\":{},\"target\":34963}}",
-            index_offsets[i],
+    for (s, offset) in mesh.sections.iter().zip(&buffer.index_offsets) {
+        let _ = write!(
+            json,
+            ",{{\"buffer\":0,\"byteOffset\":{offset},\"byteLength\":{},\"target\":34963}}",
             (s.index_count / 3) as usize * 12
         );
     }
     json += "],\"accessors\":[";
     let g = |value: f32| format_g(f64::from(if count != 0 { value } else { 0.0 }), 6);
-    json += &format!(
-        "{{\"bufferView\":0,\"componentType\":5126,\"count\":{},\"type\":\"VEC3\",\"min\":[{},{},{}],\"max\":[{},{},{}]}},",
-        count,
-        g(min[0]),
-        g(min[1]),
-        g(min[2]),
-        g(max[0]),
-        g(max[1]),
-        g(max[2])
+    let [min, max] = [buffer.min, buffer.max].map(|bound| bound.map(g));
+    let _ = write!(
+        json,
+        "{{\"bufferView\":0,\"componentType\":5126,\"count\":{count},\"type\":\"VEC3\",\"min\":[{},{},{}],\"max\":[{},{},{}]}},",
+        min[0], min[1], min[2], max[0], max[1], max[2]
     );
-    json += &format!(
+    let _ = write!(
+        json,
         "{{\"bufferView\":1,\"componentType\":5126,\"count\":{count},\"type\":\"VEC3\"}},"
     );
-    json +=
-        &format!("{{\"bufferView\":2,\"componentType\":5126,\"count\":{count},\"type\":\"VEC2\"}}");
+    let _ = write!(
+        json,
+        "{{\"bufferView\":2,\"componentType\":5126,\"count\":{count},\"type\":\"VEC2\"}}"
+    );
     for (i, s) in mesh.sections.iter().enumerate() {
-        json += &format!(
+        let _ = write!(
+            json,
             ",{{\"bufferView\":{},\"componentType\":5125,\"count\":{},\"type\":\"SCALAR\"}}",
             3 + i,
             (s.index_count / 3) * 3
@@ -720,12 +763,12 @@ pub fn write_glb(mesh: &Mesh) -> Vec<u8> {
             BlendMode::Translucent => ",\"alphaMode\":\"BLEND\"",
             BlendMode::Opaque => "",
         };
-        json += &format!(
-            "{}{{\"name\":\"{}\",\"doubleSided\":{}{}}}",
-            if i != 0 { "," } else { "" },
-            escape(&format!("{texture} | {}", m.shader)),
+        let _ = write!(
+            json,
+            "{}{{\"name\":\"{}\",\"doubleSided\":{}{alpha}}}",
+            separator(i),
+            glb_escape(&format!("{texture} | {}", m.shader)),
             m.flags & MATERIAL_TWO_SIDED != 0,
-            alpha
         );
     }
     if mesh.materials.is_empty() {
@@ -733,34 +776,20 @@ pub fn write_glb(mesh: &Mesh) -> Vec<u8> {
     }
     json += "],\"meshes\":[{\"primitives\":[";
     for (i, s) in mesh.sections.iter().enumerate() {
-        json += &format!(
-            "{}{{\"attributes\":{{\"POSITION\":0,\"NORMAL\":1,\"TEXCOORD_0\":2}},\"indices\":{},\"material\":{}}}",
-            if i != 0 { "," } else { "" },
+        let material = if mesh.materials.is_empty() {
+            0
+        } else {
+            s.material_index
+        };
+        let _ = write!(
+            json,
+            "{}{{\"attributes\":{{\"POSITION\":0,\"NORMAL\":1,\"TEXCOORD_0\":2}},\"indices\":{},\"material\":{material}}}",
+            separator(i),
             3 + i,
-            if mesh.materials.is_empty() {
-                0
-            } else {
-                s.material_index
-            }
         );
     }
     json += "]}]}";
-    let mut json = to_game_bytes(&json);
-    while !json.len().is_multiple_of(4) {
-        json.push(b' ');
-    }
-
-    let mut glb = Vec::new();
-    put_u32(&mut glb, 0x4654_6C67); // "glTF"
-    put_u32(&mut glb, 2);
-    put_u32(&mut glb, (12 + 8 + json.len() + 8 + bin.len()) as u32);
-    put_u32(&mut glb, json.len() as u32);
-    put_u32(&mut glb, 0x4E4F_534A); // JSON
-    glb.extend_from_slice(&json);
-    put_u32(&mut glb, bin.len() as u32);
-    put_u32(&mut glb, 0x004E_4942); // BIN
-    glb.extend_from_slice(&bin);
-    glb
+    json
 }
 
 #[cfg(test)]

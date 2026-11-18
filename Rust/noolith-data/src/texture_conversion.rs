@@ -17,7 +17,7 @@ use crate::file_io::write_file_atomic;
 use crate::game_install::Edition;
 use crate::json::{json_escape, merge_index_entries};
 use crate::ltx::Ltx;
-use crate::parallel::parallel_for;
+use crate::parallel::parallel_each;
 use crate::paths::{normalize_game_path, path_from_utf8, wildcard_match};
 use crate::text::{format_g, from_game_bytes, strtof, to_game_bytes, to_utf8};
 use crate::texture::{
@@ -284,7 +284,7 @@ pub fn convert_textures(
             params: found,
         })
     };
-    parallel_for(work.len(), options.threads, |i| {
+    parallel_each(work.len(), options.threads, |i| {
         let file = work[i];
         let result = convert(file).map_err(|error| format!("{}: {error}", file.path));
         *results[i]
@@ -297,8 +297,7 @@ pub fn convert_textures(
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
             progress(n, work.len());
         }
-        Ok(())
-    })?;
+    });
 
     // 3. Index.
     let results: Vec<Result<Converted, String>> = results

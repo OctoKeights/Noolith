@@ -1323,7 +1323,7 @@ fn dump_texture_image(file: &[u8], game_path: &str, out: &mut Vec<u8>) {
         Ok(image) => image,
         Err(error) => {
             out.extend_from_slice(b"error ");
-            escape(&error, out);
+            escape(&error.to_string(), out);
             out.push(b'\n');
             return;
         }
@@ -1841,7 +1841,7 @@ fn dump_decoded(ntex: &[u8], out: &mut Vec<u8>) {
         ),
         Err(error) => {
             out.extend_from_slice(b" not decoded: ");
-            escape(&error, out);
+            escape(&error.to_string(), out);
             out.push(b'\n');
         }
     }
@@ -1883,7 +1883,7 @@ fn dump_enhanced(
         }
         Err(error) => {
             out.extend_from_slice(b"error ");
-            escape(&error, out);
+            escape(&error.to_string(), out);
             out.push(b'\n');
         }
     }
@@ -1896,7 +1896,7 @@ fn dump_enhance(path: &str) -> Vec<u8> {
         Ok(image) => image,
         Err(error) => {
             out.extend_from_slice(b"error ");
-            escape(&error, &mut out);
+            escape(&error.to_string(), &mut out);
             out.push(b'\n');
             return out;
         }

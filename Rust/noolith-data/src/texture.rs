@@ -13,6 +13,7 @@
 //! ```
 
 use crate::text::{from_game_bytes, lower};
+use std::fmt;
 
 /// "NTEX".
 pub const NTEX_MAGIC: u32 = 0x5845_544E;
@@ -172,6 +173,52 @@ fn u32_at(data: &[u8], at: usize) -> u32 {
     u32::from_le_bytes([data[at], data[at + 1], data[at + 2], data[at + 3]])
 }
 
+/// Why a DDS file could not be read. The messages are the C++'s.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DdsError {
+    NotDds,
+    BadHeaderSize,
+    /// A side of 0, or of more than 16384.
+    BadDimensions,
+    TruncatedDx10Header,
+    TextureArray,
+    UnsupportedDxgiFormat(u32),
+    /// The FourCC as C reads it (or its number, if it is under 256).
+    UnsupportedFourCc(String),
+    /// An uncompressed layout of this many bits a pixel that isn't one of the
+    /// known ones.
+    UnsupportedLayout(u32),
+    /// Not even the first mip level is all there.
+    NoCompleteMip,
+}
+
+impl fmt::Display for DdsError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            DdsError::NotDds => f.write_str("not a DDS file"),
+            DdsError::BadHeaderSize => f.write_str("bad DDS header size"),
+            DdsError::BadDimensions => f.write_str("bad DDS dimensions"),
+            DdsError::TruncatedDx10Header => f.write_str("truncated DX10 header"),
+            DdsError::TextureArray => f.write_str("texture arrays are not supported"),
+            DdsError::UnsupportedDxgiFormat(dxgi) => write!(f, "unsupported DXGI format {dxgi}"),
+            DdsError::UnsupportedFourCc(name) => write!(f, "unsupported FourCC {name}"),
+            DdsError::UnsupportedLayout(bits) => {
+                write!(f, "unsupported uncompressed DDS layout ({bits} bpp)")
+            }
+            DdsError::NoCompleteMip => f.write_str("DDS has no complete mip level"),
+        }
+    }
+}
+
+impl std::error::Error for DdsError {}
+
+/// For the callers that still report errors as text.
+impl From<DdsError> for String {
+    fn from(error: DdsError) -> String {
+        error.to_string()
+    }
+}
+
 /// Legacy uncompressed layouts that are expanded to BGRA8 (or passed through as
 /// G8).
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -192,15 +239,64 @@ enum Legacy {
     A8L8,
 }
 
-fn bytes_per_pixel_of_source(legacy: Legacy) -> u32 {
-    match legacy {
-        Legacy::Rgb8 => 3,
-        Legacy::R5G6B5 | Legacy::A1R5G5B5 | Legacy::A4R4G4B4 | Legacy::A8L8 => 2,
-        Legacy::L8 | Legacy::A8 => 1,
-        _ => 4,
+impl Legacy {
+    /// Returns true for the layouts that are expanded to BGRA8. L8 stays one byte
+    /// a pixel, as G8.
+    fn expands(self) -> bool {
+        !matches!(self, Legacy::None | Legacy::Rgba8Masks | Legacy::L8)
+    }
+
+    /// The bytes of one pixel in the file.
+    fn source_bytes_per_pixel(self) -> u32 {
+        match self {
+            Legacy::Rgb8 => 3,
+            Legacy::R5G6B5 | Legacy::A1R5G5B5 | Legacy::A4R4G4B4 | Legacy::A8L8 => 2,
+            Legacy::L8 | Legacy::A8 => 1,
+            Legacy::None | Legacy::Bgrx8 | Legacy::Rgba8Masks => 4,
+        }
+    }
+
+    /// Returns one pixel of the layout as BGRA8.
+    fn to_bgra(self, pixel: &[u8]) -> [u8; 4] {
+        let packed = || u32::from(pixel[0]) | (u32::from(pixel[1]) << 8);
+        match self {
+            Legacy::Bgrx8 | Legacy::Rgb8 => [pixel[0], pixel[1], pixel[2], 255],
+            Legacy::R5G6B5 => {
+                let v = packed();
+                [
+                    expand(v & 31, 5),
+                    expand((v >> 5) & 63, 6),
+                    expand((v >> 11) & 31, 5),
+                    255,
+                ]
+            }
+            Legacy::A1R5G5B5 => {
+                let v = packed();
+                let alpha = if v & 0x8000 != 0 { 255 } else { 0 };
+                [
+                    expand(v & 31, 5),
+                    expand((v >> 5) & 31, 5),
+                    expand((v >> 10) & 31, 5),
+                    alpha,
+                ]
+            }
+            Legacy::A4R4G4B4 => {
+                let v = packed();
+                [
+                    expand(v & 15, 4),
+                    expand((v >> 4) & 15, 4),
+                    expand((v >> 8) & 15, 4),
+                    expand((v >> 12) & 15, 4),
+                ]
+            }
+            Legacy::A8 => [255, 255, 255, pixel[0]],
+            Legacy::A8L8 => [pixel[0], pixel[0], pixel[0], pixel[1]],
+            Legacy::None | Legacy::Rgba8Masks | Legacy::L8 => [0, 0, 0, 255],
+        }
     }
 }
 
+/// Scales a value of `bits` bits to a byte, rounding.
 fn expand(v: u32, bits: u32) -> u8 {
     let max = (1u32 << bits) - 1;
     ((v * 255 + max / 2) / max) as u8
@@ -209,54 +305,9 @@ fn expand(v: u32, bits: u32) -> u8 {
 /// Converts one level of a legacy layout into BGRA8 (`dst` has four bytes for
 /// each pixel).
 fn expand_to_bgra(legacy: Legacy, src: &[u8], dst: &mut [u8]) {
-    for (i, out) in dst.as_chunks_mut::<4>().0.iter_mut().enumerate() {
-        let (mut b, mut g, mut r, mut a) = (0u8, 0u8, 0u8, 255u8);
-        match legacy {
-            Legacy::Bgrx8 => {
-                b = src[i * 4];
-                g = src[i * 4 + 1];
-                r = src[i * 4 + 2];
-            }
-            Legacy::Rgb8 => {
-                b = src[i * 3];
-                g = src[i * 3 + 1];
-                r = src[i * 3 + 2];
-            }
-            Legacy::R5G6B5 => {
-                let v = u32::from(src[i * 2]) | (u32::from(src[i * 2 + 1]) << 8);
-                r = expand((v >> 11) & 31, 5);
-                g = expand((v >> 5) & 63, 6);
-                b = expand(v & 31, 5);
-            }
-            Legacy::A1R5G5B5 => {
-                let v = u32::from(src[i * 2]) | (u32::from(src[i * 2 + 1]) << 8);
-                a = if v & 0x8000 != 0 { 255 } else { 0 };
-                r = expand((v >> 10) & 31, 5);
-                g = expand((v >> 5) & 31, 5);
-                b = expand(v & 31, 5);
-            }
-            Legacy::A4R4G4B4 => {
-                let v = u32::from(src[i * 2]) | (u32::from(src[i * 2 + 1]) << 8);
-                a = expand((v >> 12) & 15, 4);
-                r = expand((v >> 8) & 15, 4);
-                g = expand((v >> 4) & 15, 4);
-                b = expand(v & 15, 4);
-            }
-            Legacy::A8 => {
-                a = src[i];
-                r = 255;
-                g = 255;
-                b = 255;
-            }
-            Legacy::A8L8 => {
-                r = src[i * 2];
-                g = r;
-                b = r;
-                a = src[i * 2 + 1];
-            }
-            _ => {}
-        }
-        out.copy_from_slice(&[b, g, r, a]);
+    let source = src.chunks_exact(legacy.source_bytes_per_pixel() as usize);
+    for (out, pixel) in dst.as_chunks_mut::<4>().0.iter_mut().zip(source) {
+        *out = legacy.to_bgra(pixel);
     }
 }
 
@@ -276,6 +327,189 @@ pub fn mip_data_size(format: PixelFormat, width: u32, height: u32) -> u64 {
     }
 }
 
+/// What a DDS file's header says, as far as Noolith needs it.
+struct DdsHeader {
+    flags: u32,
+    width: u32,
+    height: u32,
+    depth: u32,
+    mip_count: u32,
+    /// The pixel format's flags, FourCC, bit count and red, green, blue and
+    /// alpha masks.
+    pf_flags: u32,
+    four_cc: u32,
+    bits: u32,
+    masks: [u32; 4],
+    caps2: u32,
+}
+
+impl DdsHeader {
+    fn read(file: &[u8]) -> Result<DdsHeader, DdsError> {
+        if file.len() < 128 || u32_at(file, 0) != four_cc(b"DDS ") {
+            return Err(DdsError::NotDds);
+        }
+        let header = &file[4..];
+        if u32_at(header, 0) != 124 {
+            return Err(DdsError::BadHeaderSize);
+        }
+        let pf = &header[72..];
+        Ok(DdsHeader {
+            flags: u32_at(header, 4),
+            height: u32_at(header, 8),
+            width: u32_at(header, 12),
+            depth: u32_at(header, 20),
+            mip_count: u32_at(header, 24),
+            pf_flags: u32_at(pf, 4),
+            four_cc: u32_at(pf, 8),
+            bits: u32_at(pf, 12),
+            masks: [16, 20, 24, 28].map(|at| u32_at(pf, at)),
+            caps2: u32_at(header, 108),
+        })
+    }
+}
+
+/// A pixel format as a DDS file stores it: what it becomes, its name for
+/// reports, whether it has alpha and how it is laid out.
+struct SourceFormat {
+    format: PixelFormat,
+    name: String,
+    has_alpha: bool,
+    legacy: Legacy,
+}
+
+impl SourceFormat {
+    fn new(format: PixelFormat, name: &str, has_alpha: bool, legacy: Legacy) -> SourceFormat {
+        SourceFormat {
+            format,
+            name: name.to_string(),
+            has_alpha,
+            legacy,
+        }
+    }
+}
+
+/// Reads a FourCC format. A DX10 header can also make the texture a cube map,
+/// which goes into `kind` and `faces`.
+fn four_cc_format(
+    code: u32,
+    file: &[u8],
+    kind: &mut TextureKind,
+    faces: &mut u32,
+) -> Result<SourceFormat, DdsError> {
+    const DXT1: u32 = four_cc(b"DXT1");
+    const DXT2: u32 = four_cc(b"DXT2");
+    const DXT3: u32 = four_cc(b"DXT3");
+    const DXT4: u32 = four_cc(b"DXT4");
+    const DXT5: u32 = four_cc(b"DXT5");
+    const ATI1: u32 = four_cc(b"ATI1");
+    const BC4U: u32 = four_cc(b"BC4U");
+    const ATI2: u32 = four_cc(b"ATI2");
+    const BC5U: u32 = four_cc(b"BC5U");
+    const DX10: u32 = four_cc(b"DX10");
+    /// `D3DFMT_A16B16G16R16F`.
+    const A16B16G16R16F: u32 = 113;
+    let plain =
+        |format: PixelFormat, name: &str, has_alpha: bool| -> Result<SourceFormat, DdsError> {
+            Ok(SourceFormat::new(format, name, has_alpha, Legacy::None))
+        };
+    match code {
+        DXT1 => plain(PixelFormat::Bc1, "DXT1", false),
+        DXT2 | DXT3 => plain(PixelFormat::Bc2, "DXT3", true),
+        DXT4 | DXT5 => plain(PixelFormat::Bc3, "DXT5", true),
+        ATI1 | BC4U => plain(PixelFormat::Bc4, "BC4", false),
+        ATI2 | BC5U => plain(PixelFormat::Bc5, "BC5", false),
+        A16B16G16R16F => plain(PixelFormat::Rgba16F, "A16B16G16R16F", true),
+        DX10 => {
+            if file.len() < 148 {
+                return Err(DdsError::TruncatedDx10Header);
+            }
+            let dx10 = &file[128..];
+            let dxgi = u32_at(dx10, 0);
+            let misc_flag = u32_at(dx10, 8);
+            let array_size = u32_at(dx10, 12);
+            // `D3D11_RESOURCE_MISC_TEXTURECUBE`.
+            if misc_flag & 0x4 != 0 {
+                *kind = TextureKind::Cube;
+                *faces = 6;
+            }
+            if array_size > 1 && *kind != TextureKind::Cube {
+                return Err(DdsError::TextureArray);
+            }
+            let (format, has_alpha) = match dxgi {
+                71 | 72 => (PixelFormat::Bc1, false),
+                74 | 75 => (PixelFormat::Bc2, true),
+                77 | 78 => (PixelFormat::Bc3, true),
+                80 | 81 => (PixelFormat::Bc4, false),
+                83 | 84 => (PixelFormat::Bc5, false),
+                98 | 99 => (PixelFormat::Bc7, true),
+                28 | 29 => (PixelFormat::Rgba8, true),
+                87 | 91 => (PixelFormat::Bgra8, true),
+                61 => (PixelFormat::G8, false),
+                10 => (PixelFormat::Rgba16F, true),
+                _ => return Err(DdsError::UnsupportedDxgiFormat(dxgi)),
+            };
+            plain(format, &format!("DXGI_{dxgi}"), has_alpha)
+        }
+        _ => {
+            // The four characters, up to the first that is zero, as C reads them.
+            let name = if code < 256 {
+                code.to_string()
+            } else {
+                from_game_bytes(
+                    code.to_le_bytes()
+                        .split(|&c| c == 0)
+                        .next()
+                        .unwrap_or_default(),
+                )
+            };
+            Err(DdsError::UnsupportedFourCc(name))
+        }
+    }
+}
+
+/// Reads an uncompressed format from its flags, bit count and masks.
+fn uncompressed_format(header: &DdsHeader) -> Result<SourceFormat, DdsError> {
+    let flag = |wanted: u32| header.pf_flags & wanted != 0;
+    let [r_mask, g_mask, b_mask, a_mask] = header.masks;
+    let format = match header.bits {
+        32 if r_mask == 0x00FF_0000 && g_mask == 0x0000_FF00 && b_mask == 0x0000_00FF => {
+            if flag(DDPF_ALPHAPIXELS) && a_mask == 0xFF00_0000 {
+                SourceFormat::new(PixelFormat::Bgra8, "A8R8G8B8", true, Legacy::None)
+            } else {
+                SourceFormat::new(PixelFormat::Bgra8, "X8R8G8B8", false, Legacy::Bgrx8)
+            }
+        }
+        32 if r_mask == 0x0000_00FF && g_mask == 0x0000_FF00 && b_mask == 0x00FF_0000 => {
+            let has_alpha = flag(DDPF_ALPHAPIXELS);
+            SourceFormat::new(
+                PixelFormat::Rgba8,
+                "A8B8G8R8",
+                has_alpha,
+                Legacy::Rgba8Masks,
+            )
+        }
+        24 if flag(DDPF_RGB) => {
+            SourceFormat::new(PixelFormat::Bgra8, "R8G8B8", false, Legacy::Rgb8)
+        }
+        16 if flag(DDPF_RGB) && r_mask == 0xF800 => {
+            SourceFormat::new(PixelFormat::Bgra8, "R5G6B5", false, Legacy::R5G6B5)
+        }
+        16 if flag(DDPF_RGB) && r_mask == 0x7C00 => {
+            SourceFormat::new(PixelFormat::Bgra8, "A1R5G5B5", true, Legacy::A1R5G5B5)
+        }
+        16 if flag(DDPF_RGB) && r_mask == 0x0F00 => {
+            SourceFormat::new(PixelFormat::Bgra8, "A4R4G4B4", true, Legacy::A4R4G4B4)
+        }
+        16 if flag(DDPF_LUMINANCE) => {
+            SourceFormat::new(PixelFormat::Bgra8, "A8L8", true, Legacy::A8L8)
+        }
+        8 if flag(DDPF_LUMINANCE) => SourceFormat::new(PixelFormat::G8, "L8", false, Legacy::L8),
+        8 if flag(DDPF_ALPHA) => SourceFormat::new(PixelFormat::Bgra8, "A8", true, Legacy::A8),
+        bits => return Err(DdsError::UnsupportedLayout(bits)),
+    };
+    Ok(format)
+}
+
 /// One mip level while a DDS file is read.
 struct Level {
     w: u32,
@@ -287,208 +521,45 @@ struct Level {
     target_size: u64,
 }
 
-/// Parses a DDS file. Uncompressed legacy formats (24-bit, 16-bit, A8, A8L8)
-/// are expanded to BGRA8, and L8 becomes G8. Truncated mip chains are cut at
-/// the last complete mip.
-pub fn read_dds(file: &[u8]) -> Result<TextureImage, String> {
-    if file.len() < 128 || u32_at(file, 0) != four_cc(b"DDS ") {
-        return Err("not a DDS file".to_string());
-    }
-    let header = &file[4..];
-    if u32_at(header, 0) != 124 {
-        return Err("bad DDS header size".to_string());
-    }
-
-    let flags = u32_at(header, 4);
-    let mut img = TextureImage {
-        height: u32_at(header, 8),
-        width: u32_at(header, 12),
-        ..TextureImage::default()
-    };
-    let header_depth = u32_at(header, 20);
-    let header_mips = u32_at(header, 24);
-    let pf = &header[72..];
-    let pf_flags = u32_at(pf, 4);
-    let code = u32_at(pf, 8);
-    let bits = u32_at(pf, 12);
-    let (r_mask, g_mask, b_mask, a_mask) = (
-        u32_at(pf, 16),
-        u32_at(pf, 20),
-        u32_at(pf, 24),
-        u32_at(pf, 28),
-    );
-    let caps2 = u32_at(header, 108);
-    let mut data_offset = 128usize;
-
-    if img.width == 0 || img.height == 0 || img.width > 16384 || img.height > 16384 {
-        return Err("bad DDS dimensions".to_string());
-    }
-
-    if caps2 & DDSCAPS2_CUBEMAP != 0 {
-        img.kind = TextureKind::Cube;
-        img.faces = 6;
-    } else if caps2 & DDSCAPS2_VOLUME != 0 && header_depth > 1 {
-        img.kind = TextureKind::Volume;
-        img.depth = header_depth;
-    }
-
-    let mut legacy = Legacy::None;
-    let set = |img: &mut TextureImage, format: PixelFormat, source: &str, alpha: bool| {
-        img.format = format;
-        img.source_format = source.to_string();
-        img.has_alpha = alpha;
-    };
-    if pf_flags & DDPF_FOURCC != 0 {
-        const DXT1: u32 = four_cc(b"DXT1");
-        const DXT2: u32 = four_cc(b"DXT2");
-        const DXT3: u32 = four_cc(b"DXT3");
-        const DXT4: u32 = four_cc(b"DXT4");
-        const DXT5: u32 = four_cc(b"DXT5");
-        const ATI1: u32 = four_cc(b"ATI1");
-        const BC4U: u32 = four_cc(b"BC4U");
-        const ATI2: u32 = four_cc(b"ATI2");
-        const BC5U: u32 = four_cc(b"BC5U");
-        const DX10: u32 = four_cc(b"DX10");
-        match code {
-            DXT1 => set(&mut img, PixelFormat::Bc1, "DXT1", false),
-            DXT2 | DXT3 => set(&mut img, PixelFormat::Bc2, "DXT3", true),
-            DXT4 | DXT5 => set(&mut img, PixelFormat::Bc3, "DXT5", true),
-            ATI1 | BC4U => set(&mut img, PixelFormat::Bc4, "BC4", false),
-            ATI2 | BC5U => set(&mut img, PixelFormat::Bc5, "BC5", false),
-            113 => set(&mut img, PixelFormat::Rgba16F, "A16B16G16R16F", true),
-            DX10 => {
-                if file.len() < 148 {
-                    return Err("truncated DX10 header".to_string());
-                }
-                let dx10 = &file[128..];
-                let dxgi = u32_at(dx10, 0);
-                let misc_flag = u32_at(dx10, 8);
-                let array_size = u32_at(dx10, 12);
-                data_offset = 148;
-                // `D3D11_RESOURCE_MISC_TEXTURECUBE`.
-                if misc_flag & 0x4 != 0 {
-                    img.kind = TextureKind::Cube;
-                    img.faces = 6;
-                }
-                if array_size > 1 && img.kind != TextureKind::Cube {
-                    return Err("texture arrays are not supported".to_string());
-                }
-                let (format, alpha) = match dxgi {
-                    71 | 72 => (PixelFormat::Bc1, false),
-                    74 | 75 => (PixelFormat::Bc2, true),
-                    77 | 78 => (PixelFormat::Bc3, true),
-                    80 | 81 => (PixelFormat::Bc4, false),
-                    83 | 84 => (PixelFormat::Bc5, false),
-                    98 | 99 => (PixelFormat::Bc7, true),
-                    28 | 29 => (PixelFormat::Rgba8, true),
-                    87 | 91 => (PixelFormat::Bgra8, true),
-                    61 => (PixelFormat::G8, false),
-                    10 => (PixelFormat::Rgba16F, true),
-                    _ => return Err(format!("unsupported DXGI format {dxgi}")),
-                };
-                set(&mut img, format, &format!("DXGI_{dxgi}"), alpha);
-            }
-            _ => {
-                // The four characters, up to the first that is zero, as C reads them.
-                let name = if code < 256 {
-                    code.to_string()
-                } else {
-                    from_game_bytes(
-                        code.to_le_bytes()
-                            .split(|&c| c == 0)
-                            .next()
-                            .unwrap_or_default(),
-                    )
-                };
-                return Err(format!("unsupported FourCC {name}"));
-            }
-        }
-    } else if bits == 32 && r_mask == 0x00FF_0000 && g_mask == 0x0000_FF00 && b_mask == 0x0000_00FF
-    {
-        let alpha = pf_flags & DDPF_ALPHAPIXELS != 0 && a_mask == 0xFF00_0000;
-        set(
-            &mut img,
-            PixelFormat::Bgra8,
-            if alpha { "A8R8G8B8" } else { "X8R8G8B8" },
-            alpha,
-        );
-        legacy = if alpha { Legacy::None } else { Legacy::Bgrx8 };
-    } else if bits == 32 && r_mask == 0x0000_00FF && g_mask == 0x0000_FF00 && b_mask == 0x00FF_0000
-    {
-        set(
-            &mut img,
-            PixelFormat::Rgba8,
-            "A8B8G8R8",
-            pf_flags & DDPF_ALPHAPIXELS != 0,
-        );
-        legacy = Legacy::Rgba8Masks;
-    } else if pf_flags & DDPF_RGB != 0 && bits == 24 {
-        set(&mut img, PixelFormat::Bgra8, "R8G8B8", false);
-        legacy = Legacy::Rgb8;
-    } else if pf_flags & DDPF_RGB != 0 && bits == 16 && r_mask == 0xF800 {
-        set(&mut img, PixelFormat::Bgra8, "R5G6B5", false);
-        legacy = Legacy::R5G6B5;
-    } else if pf_flags & DDPF_RGB != 0 && bits == 16 && r_mask == 0x7C00 {
-        set(&mut img, PixelFormat::Bgra8, "A1R5G5B5", true);
-        legacy = Legacy::A1R5G5B5;
-    } else if pf_flags & DDPF_RGB != 0 && bits == 16 && r_mask == 0x0F00 {
-        set(&mut img, PixelFormat::Bgra8, "A4R4G4B4", true);
-        legacy = Legacy::A4R4G4B4;
-    } else if pf_flags & DDPF_LUMINANCE != 0 && bits == 16 {
-        set(&mut img, PixelFormat::Bgra8, "A8L8", true);
-        legacy = Legacy::A8L8;
-    } else if pf_flags & DDPF_LUMINANCE != 0 && bits == 8 {
-        set(&mut img, PixelFormat::G8, "L8", false);
-        legacy = Legacy::L8;
-    } else if pf_flags & DDPF_ALPHA != 0 && bits == 8 {
-        set(&mut img, PixelFormat::Bgra8, "A8", true);
-        legacy = Legacy::A8;
-    } else {
-        return Err(format!("unsupported uncompressed DDS layout ({bits} bpp)"));
-    }
-
-    // The mip chain, also capped at the full chain length for the largest
-    // dimension.
-    let mut mip_count = if flags & DDSD_MIPMAPCOUNT != 0 && header_mips > 0 {
-        header_mips
+/// Returns the mip levels that are all in the file: as many as the header
+/// says, at most the full chain for the largest side, and cut at the first
+/// that runs past the end. Also returns the size of one face's levels in the
+/// file.
+fn complete_levels(
+    image: &TextureImage,
+    header: &DdsHeader,
+    legacy: Legacy,
+    data_offset: usize,
+    file_size: usize,
+) -> (Vec<Level>, u64) {
+    let wanted = if header.flags & DDSD_MIPMAPCOUNT != 0 && header.mip_count > 0 {
+        header.mip_count
     } else {
         1
     };
-    let mut full_chain = 1u32;
-    let mut d = img.width.max(img.height).max(img.depth);
-    while d > 1 {
-        full_chain += 1;
-        d >>= 1;
-    }
-    mip_count = mip_count.min(full_chain);
-
-    // DDS stores cube maps face-major (all mips of face 0, then face 1, ...).
-    // Noolith stores them mip-major, so the per-mip offsets are gathered first.
-    let mut levels: Vec<Level> = Vec::new();
-    // L8 stays one byte a pixel, as G8: only the layouts that become BGRA8 are
-    // expanded.
-    let expands = legacy != Legacy::None && legacy != Legacy::Rgba8Masks && legacy != Legacy::L8;
-    let faces = u64::from(img.faces);
+    let full_chain = image.width.max(image.height).max(image.depth).ilog2() + 1;
+    let faces = u64::from(image.faces);
+    let mut levels = Vec::new();
     let mut per_face = 0u64;
-    for m in 0..mip_count {
-        let w = (img.width >> m).max(1);
-        let h = (img.height >> m).max(1);
-        let d = if img.kind == TextureKind::Volume {
-            (img.depth >> m).max(1)
+    for m in 0..wanted.min(full_chain) {
+        let w = (image.width >> m).max(1);
+        let h = (image.height >> m).max(1);
+        let d = if image.kind == TextureKind::Volume {
+            (image.depth >> m).max(1)
         } else {
             1
         };
-        let target_size = mip_data_size(img.format, w, h).wrapping_mul(u64::from(d));
-        let source_size = if expands {
+        let target_size = mip_data_size(image.format, w, h).wrapping_mul(u64::from(d));
+        let source_size = if legacy.expands() {
             (u64::from(w) * u64::from(h))
                 .wrapping_mul(u64::from(d))
-                .wrapping_mul(u64::from(bytes_per_pixel_of_source(legacy)))
+                .wrapping_mul(u64::from(legacy.source_bytes_per_pixel()))
         } else {
             target_size
         };
-        if (data_offset as u64).wrapping_add(per_face.wrapping_add(source_size).wrapping_mul(faces))
-            > file.len() as u64
-        {
+        let end = (data_offset as u64)
+            .wrapping_add(per_face.wrapping_add(source_size).wrapping_mul(faces));
+        if end > file_size as u64 {
             break; // truncated chain: keep the complete mips
         }
         per_face += source_size;
@@ -500,13 +571,56 @@ pub fn read_dds(file: &[u8]) -> Result<TextureImage, String> {
             target_size,
         });
     }
-    if levels.is_empty() {
-        return Err("DDS has no complete mip level".to_string());
+    (levels, per_face)
+}
+
+/// Parses a DDS file. Uncompressed legacy formats (24-bit, 16-bit, A8, A8L8)
+/// are expanded to BGRA8, and L8 becomes G8. Truncated mip chains are cut at
+/// the last complete mip.
+pub fn read_dds(file: &[u8]) -> Result<TextureImage, DdsError> {
+    let header = DdsHeader::read(file)?;
+    let mut img = TextureImage {
+        height: header.height,
+        width: header.width,
+        ..TextureImage::default()
+    };
+    if img.width == 0 || img.height == 0 || img.width > 16384 || img.height > 16384 {
+        return Err(DdsError::BadDimensions);
+    }
+    if header.caps2 & DDSCAPS2_CUBEMAP != 0 {
+        img.kind = TextureKind::Cube;
+        img.faces = 6;
+    } else if header.caps2 & DDSCAPS2_VOLUME != 0 && header.depth > 1 {
+        img.kind = TextureKind::Volume;
+        img.depth = header.depth;
     }
 
+    let (source, data_offset) = if header.pf_flags & DDPF_FOURCC != 0 {
+        let source = four_cc_format(header.four_cc, file, &mut img.kind, &mut img.faces)?;
+        let offset = if header.four_cc == four_cc(b"DX10") {
+            148
+        } else {
+            128
+        };
+        (source, offset)
+    } else {
+        (uncompressed_format(&header)?, 128)
+    };
+    img.format = source.format;
+    img.source_format = source.name;
+    img.has_alpha = source.has_alpha;
+    let legacy = source.legacy;
+
+    // DDS stores cube maps face-major (all mips of face 0, then face 1, ...).
+    // Noolith stores them mip-major, so the per-mip offsets are gathered first.
+    let (levels, per_face) = complete_levels(&img, &header, legacy, data_offset, file.len());
+    if levels.is_empty() {
+        return Err(DdsError::NoCompleteMip);
+    }
+
+    let faces = u64::from(img.faces);
     let total: u64 = levels.iter().map(|l| l.target_size * faces).sum();
     img.data = vec![0u8; total as usize];
-
     let mut out = 0usize;
     let mut mip_source_offset = 0usize;
     for l in &levels {
@@ -521,7 +635,7 @@ pub fn read_dds(file: &[u8]) -> Result<TextureImage, String> {
         for face in 0..img.faces as usize {
             let from = data_offset + face * per_face as usize + mip_source_offset;
             let dst = &mut img.data[out..out + target_size];
-            if expands {
+            if legacy.expands() {
                 expand_to_bgra(legacy, &file[from..from + l.source_size as usize], dst);
             } else {
                 dst.copy_from_slice(&file[from..from + target_size]);
@@ -552,21 +666,14 @@ pub fn read_thm(file: &[u8]) -> Option<TextureParams> {
     const BUMP: u32 = 0x0817;
     let mut params = TextureParams::default();
     let mut saw_params = false;
-    let mut o = 0usize;
-    while o + 8 <= file.len() {
-        let id = u32_at(file, o) & 0x7FFF_FFFF;
-        let size = u32_at(file, o + 4) as usize;
-        if o + 8 + size > file.len() {
-            return None;
-        }
-        let p = &file[o + 8..o + 8 + size];
+    let mut rest = file;
+    while let Some((head, after)) = rest.split_first_chunk::<8>() {
+        let id = u32_at(head, 0) & 0x7FFF_FFFF;
+        let size = u32_at(head, 4) as usize;
+        let (p, after) = after.split_at_checked(size)?;
         match id {
             PARAMS => saw_params = size >= 32,
-            TYPE => {
-                if size >= 4 {
-                    params.thm_type = Some(u32_at(p, 0));
-                }
-            }
+            TYPE if size >= 4 => params.thm_type = Some(u32_at(p, 0)),
             DETAIL => {
                 let (name, used) = read_string(p, size);
                 params.detail_name = name;
@@ -574,19 +681,16 @@ pub fn read_thm(file: &[u8]) -> Option<TextureParams> {
                     params.detail_scale = f32::from_bits(u32_at(p, used));
                 }
             }
-            MATERIAL => {
-                if size >= 8 {
-                    params.material = Some(u32_at(p, 0) as f32 + f32::from_bits(u32_at(p, 4)));
-                }
+            MATERIAL if size >= 8 => {
+                params.material = Some(u32_at(p, 0) as f32 + f32::from_bits(u32_at(p, 4)));
             }
-            BUMP
-                // float virtual height, u32 mode (2 = use, 3 = use parallax) and name.
-                if size >= 8 && (u32_at(p, 4) == 2 || u32_at(p, 4) == 3) => {
-                    params.bump_name = read_string(&p[8..], size - 8).0;
-                }
+            // float virtual height, u32 mode (2 = use, 3 = use parallax) and name.
+            BUMP if size >= 8 && matches!(u32_at(p, 4), 2 | 3) => {
+                params.bump_name = read_string(&p[8..], size - 8).0;
+            }
             _ => {}
         }
-        o += 8 + size;
+        rest = after;
     }
     saw_params.then_some(params)
 }
@@ -648,15 +752,17 @@ pub fn is_srgb_role(role: TextureRole) -> bool {
 
 /// Returns the image as a `.ntex` file.
 pub fn write_ntex(image: &TextureImage, role: TextureRole) -> Vec<u8> {
-    let flags = if is_srgb_role(role) {
+    let srgb = if is_srgb_role(role) {
         NTEX_FLAG_SRGB
     } else {
         0
-    } | if image.has_alpha {
+    };
+    let alpha = if image.has_alpha {
         NTEX_FLAG_HAS_ALPHA
     } else {
         0
     };
+    let flags = srgb | alpha;
     let mut out =
         Vec::with_capacity(NTEX_HEADER_SIZE + image.mips.len() * NTEX_MIP_SIZE + image.data.len());
     let header = [
@@ -693,13 +799,25 @@ pub fn write_ntex(image: &TextureImage, role: TextureRole) -> Vec<u8> {
 impl PixelFormat {
     /// Returns the format a `.ntex` file's number stands for, if it is one.
     pub fn from_u32(value: u32) -> Option<PixelFormat> {
-        use PixelFormat::*;
-        [
-            Unknown, Bc1, Bc2, Bc3, Bc4, Bc5, Bc7, Bgra8, Rgba8, G8, Rgba16F,
-        ]
-        .into_iter()
-        .find(|format| *format as u32 == value)
+        PixelFormat::ALL
+            .into_iter()
+            .find(|format| *format as u32 == value)
     }
+
+    /// Every format, in the order of their numbers.
+    const ALL: [PixelFormat; 11] = [
+        PixelFormat::Unknown,
+        PixelFormat::Bc1,
+        PixelFormat::Bc2,
+        PixelFormat::Bc3,
+        PixelFormat::Bc4,
+        PixelFormat::Bc5,
+        PixelFormat::Bc7,
+        PixelFormat::Bgra8,
+        PixelFormat::Rgba8,
+        PixelFormat::G8,
+        PixelFormat::Rgba16F,
+    ];
 
     /// `ToString(PixelFormat)`.
     pub fn name(self) -> &'static str {
@@ -733,13 +851,23 @@ impl TextureKind {
 impl TextureRole {
     /// Returns the role a `.ntex` file's number stands for, if it is one.
     pub fn from_u32(value: u32) -> Option<TextureRole> {
-        use TextureRole::*;
-        [
-            Diffuse, Bump, BumpError, Lightmap, Mask, Detail, Sky, Ui, Normal,
-        ]
-        .into_iter()
-        .find(|role| *role as u32 == value)
+        TextureRole::ALL
+            .into_iter()
+            .find(|role| *role as u32 == value)
     }
+
+    /// Every role, in the order of their numbers.
+    const ALL: [TextureRole; 9] = [
+        TextureRole::Diffuse,
+        TextureRole::Bump,
+        TextureRole::BumpError,
+        TextureRole::Lightmap,
+        TextureRole::Mask,
+        TextureRole::Detail,
+        TextureRole::Sky,
+        TextureRole::Ui,
+        TextureRole::Normal,
+    ];
 
     /// `ToString(TextureRole)`.
     pub fn name(self) -> &'static str {
@@ -889,33 +1017,33 @@ mod tests {
 
     #[test]
     fn dds_errors() {
-        assert_eq!(read_dds(b"DDS "), Err("not a DDS file".to_string()));
+        assert_eq!(read_dds(b"DDS "), Err(DdsError::NotDds));
         let mut bad = make_dds(4, 4, 1, b"DXT1", 0, 8);
         bad[4] = 100;
-        assert_eq!(read_dds(&bad), Err("bad DDS header size".to_string()));
+        assert_eq!(read_dds(&bad), Err(DdsError::BadHeaderSize));
         assert_eq!(
             read_dds(&make_dds(0, 4, 1, b"DXT1", 0, 8)),
-            Err("bad DDS dimensions".to_string())
+            Err(DdsError::BadDimensions)
         );
         assert_eq!(
             read_dds(&make_dds(4, 4, 1, b"DXT1", 0, 7)),
-            Err("DDS has no complete mip level".to_string())
+            Err(DdsError::NoCompleteMip)
         );
         assert_eq!(
             read_dds(&make_dds(4, 4, 1, b"XYZW", 0, 8)),
-            Err("unsupported FourCC XYZW".to_string())
+            Err(DdsError::UnsupportedFourCc("XYZW".to_string()))
         );
         assert_eq!(
             read_dds(&make_dds(4, 4, 1, &[36, 0, 0, 0], 0, 8)),
-            Err("unsupported FourCC 36".to_string())
+            Err(DdsError::UnsupportedFourCc("36".to_string()))
         );
         assert_eq!(
             read_dds(&make_dds(4, 4, 1, b"DX10", 0, 8)),
-            Err("truncated DX10 header".to_string())
+            Err(DdsError::TruncatedDx10Header)
         );
         assert_eq!(
             read_dds(&make_legacy(4, 4, 0x40, 8, [0; 4], 64)),
-            Err("unsupported uncompressed DDS layout (8 bpp)".to_string())
+            Err(DdsError::UnsupportedLayout(8))
         );
     }
 

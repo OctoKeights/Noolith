@@ -151,28 +151,32 @@ fn init_action_states(d: &ParticleEffectDef, first: u32, w: &mut Vec<ParticleWri
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn init_emitter(
-    e: u32,
+/// What a new emitter starts with.
+struct EmitterInit {
     def: u32,
     flags: u32,
     seed: u32,
+    /// Its first particle slot.
     slot: u32,
+    /// Its first action state.
     action_state: u32,
     player: u32,
+    /// Its group item, or `NONE`.
     item: u32,
     elapsed: f32,
-    w: &mut Vec<ParticleWrite>,
-) {
+}
+
+/// Writes emitter `e` as it starts.
+fn init_emitter(e: u32, init: &EmitterInit, w: &mut Vec<ParticleWrite>) {
     let mut r = [0u32; EMITTER_DWORDS as usize];
-    r[E_DEF as usize] = def;
-    r[E_FLAGS as usize] = flags;
-    r[E_ELAPSED as usize] = bits(elapsed);
-    r[E_SEED as usize] = seed;
-    r[E_SLOT as usize] = slot;
-    r[E_ACTIONSTATE as usize] = action_state;
-    r[E_PLAYER as usize] = player;
-    r[E_ITEM as usize] = item;
+    r[E_DEF as usize] = init.def;
+    r[E_FLAGS as usize] = init.flags;
+    r[E_ELAPSED as usize] = bits(init.elapsed);
+    r[E_SEED as usize] = init.seed;
+    r[E_SLOT as usize] = init.slot;
+    r[E_ACTIONSTATE as usize] = init.action_state;
+    r[E_PLAYER as usize] = init.player;
+    r[E_ITEM as usize] = init.item;
     for k in [0, 5, 10, 15] {
         r[E_M as usize + k] = bits(1.0);
     }
@@ -476,26 +480,25 @@ pub fn build_particle_player(
         } else {
             seed
         };
-        init_emitter(
-            e,
-            def as u32,
-            EF_INUSE | EF_DIRTY,
-            item_seed,
+        let init = EmitterInit {
+            def: def as u32,
+            flags: EF_INUSE | EF_DIRTY,
+            seed: item_seed,
             slot,
-            state,
-            out.player,
-            if group.is_some() {
+            action_state: state,
+            player: out.player,
+            item: if group.is_some() {
                 out.item_first + i as u32
             } else {
                 NONE
             },
-            if d.flags & ParticleEffectDef::TIME_LIMIT != 0 {
+            elapsed: if d.flags & ParticleEffectDef::TIME_LIMIT != 0 {
                 d.time_limit
             } else {
                 0.0
             },
-            w,
-        );
+        };
+        init_emitter(e, &init, w);
         init_action_states(d, state, w);
         out.batches.push(ParticleDrawBatch {
             def: def as u32,
@@ -539,9 +542,17 @@ pub fn build_particle_player(
             kind: pool.kind,
         });
         for _ in 0..pool.count {
-            init_emitter(
-                e, pool.def, EF_CHILD, 0, slot, state, out.player, NONE, 0.0, w,
-            );
+            let init = EmitterInit {
+                def: pool.def,
+                flags: EF_CHILD,
+                seed: 0,
+                slot,
+                action_state: state,
+                player: out.player,
+                item: NONE,
+                elapsed: 0.0,
+            };
+            init_emitter(e, &init, w);
             e += 1;
             slot = slot.wrapping_add(max_of(c));
             state = state.wrapping_add(2 * actions_of(c));

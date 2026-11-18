@@ -31,7 +31,7 @@ use crate::mesh::{
     BlendMode, MATERIAL_ADDITIVE, MATERIAL_MODULATE, MeshMaterial, write_glb, write_nmesh,
 };
 use crate::ogf::{read_ogf, read_ogf_physics};
-use crate::parallel::{parallel_for, thread_count};
+use crate::parallel::{parallel_each, thread_count};
 use crate::paths::{path_from_utf8, path_to_utf8, wildcard_match};
 use crate::text::{format_g, to_game_bytes, to_utf8};
 use crate::texture_conversion::{TextureConversionOptions, convert_textures};
@@ -289,8 +289,8 @@ fn parallel<F>(
 {
     let done = AtomicUsize::new(0);
     let shared = Mutex::new(std::mem::take(report));
-    // Nothing a worker gives back stops the others, so this cannot fail.
-    let _ = parallel_for(count, threads, |i| {
+    // Nothing a worker gives back stops the others.
+    parallel_each(count, threads, |i| {
         match work(i) {
             Ok(bytes) => {
                 let mut report = lock(&shared);
@@ -308,7 +308,6 @@ fn parallel<F>(
             let _lock = lock(&shared);
             progress(step, n, count);
         }
-        Ok(())
     });
     *report = shared
         .into_inner()
