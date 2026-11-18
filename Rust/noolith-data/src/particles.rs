@@ -32,7 +32,7 @@
 //! Where an effect of the C++ has callbacks for a group to set, a running
 //! effect here tells a [`ParticleEvents`] it is handed.
 
-use crate::chunks::ByteReader;
+use crate::chunks::{ByteReader, ReadError};
 use crate::cpp::f32_to_i32;
 use crate::text::lower;
 use std::cmp::Ordering;
@@ -588,13 +588,13 @@ fn within(d: &PDomain, pos: PVec, r: &mut ParticleRandom) -> bool {
     }
 }
 
-fn read_vec(r: &mut ByteReader) -> Result<PVec, String> {
+fn read_vec(r: &mut ByteReader) -> Result<PVec, ReadError> {
     // All twelve bytes or none, as the C++ reads them.
     let mut bytes = r.sub(12)?;
     Ok(PVec::new(bytes.f32()?, bytes.f32()?, bytes.f32()?))
 }
 
-fn read_domain(r: &mut ByteReader) -> Result<PDomain, String> {
+fn read_domain(r: &mut ByteReader) -> Result<PDomain, ReadError> {
     Ok(PDomain {
         kind: r.u32()?,
         p1: read_vec(r)?,
@@ -611,7 +611,10 @@ fn read_domain(r: &mut ByteReader) -> Result<PDomain, String> {
 /// particle_actions_collection_io.cpp. `soc_target_color` is for Shadow of
 /// Chernobyl's `PATargetColor`, which has no time range. Returns the actions if
 /// the list reads to its end, or nothing if it does not.
-fn read_actions(mut r: ByteReader, soc_target_color: bool) -> Result<Option<Vec<PAction>>, String> {
+fn read_actions(
+    mut r: ByteReader,
+    soc_target_color: bool,
+) -> Result<Option<Vec<PAction>>, ReadError> {
     let mut out = Vec::new();
     if r.size() == 0 {
         return Ok(Some(out));
@@ -900,7 +903,7 @@ pub struct ParticleLibrary {
 
 /// `CPEDef::Load`. Returns nothing for an effect of another version or one
 /// whose action list does not decode, and an error for one cut short.
-fn read_effect(c: &ByteReader) -> Result<Option<ParticleEffectDef>, String> {
+fn read_effect(c: &ByteReader) -> Result<Option<ParticleEffectDef>, ReadError> {
     let mut e = ParticleEffectDef::default();
     let Some(mut version) = c.chunk(1) else {
         return Ok(None);
@@ -973,7 +976,7 @@ fn read_effect(c: &ByteReader) -> Result<Option<ParticleEffectDef>, String> {
 }
 
 /// `CPGDef::Load`.
-fn read_group(c: &ByteReader) -> Result<Option<ParticleGroupDef>, String> {
+fn read_group(c: &ByteReader) -> Result<Option<ParticleGroupDef>, ReadError> {
     let Some(mut version) = c.chunk(1) else {
         return Ok(None);
     };
@@ -1369,33 +1372,17 @@ impl ParticleEffect {
 
     /// `ParticleEffect::Add`, with the birth callbacks: `OnEffectParticleBirth`,
     /// then the group's.
-    #[allow(clippy::too_many_arguments)]
+    /// The new particle comes with its frame and flags 0, which the effect then
+    /// sets.
     fn add(
         &mut self,
-        pos: PVec,
-        pos_b: PVec,
-        size: PVec,
-        rot: PVec,
-        vel: PVec,
-        color: u32,
-        age: f32,
+        mut p: Particle,
         random: &mut ParticleRandom,
         events: &mut dyn ParticleEvents,
     ) {
         if self.particles.len() >= self.def.max_particles as usize {
             return;
         }
-        let mut p = Particle {
-            pos,
-            pos_b,
-            size,
-            rot: rot.x,
-            vel,
-            color,
-            age,
-            frame: 0,
-            flags: 0,
-        };
         let flags = self.def.flags;
         if flags & ParticleEffectDef::RANDOM_FRAME != 0 {
             p.frame =
@@ -1489,6 +1476,366 @@ impl ParticleEffect {
         }
     }
 
+    /// `PA_Avoid`: steers particles away from a domain they are heading into.
+    fn avoid(&mut self, a: &PAction, dt: f32) {
+        let position = a.domain[0];
+        let (look_ahead, magnitude, epsilon) = (a.f[0], a.f[1], a.f[2]);
+        let magdt = magnitude * dt;
+        match position.kind {
+            PD_PLANE => {
+                for m in &mut self.particles {
+                    let dist = dot(m.pos, position.p2) + position.radius1;
+                    if look_ahead < P_MAXFLOAT && (dist.is_nan() || dist >= look_ahead) {
+                        continue;
+                    }
+                    let vm = length(m.vel);
+                    let vn = m.vel / vm;
+                    let tmp = (position.p2 * (magdt / (dist * dist + epsilon))) + vn;
+                    m.vel = tmp * (vm / length(tmp));
+                }
+            }
+            PD_RECTANGLE | PD_TRIANGLE => {
+                let (u, v) = (position.u, position.v);
+                let un = u / position.radius1_sqr;
+                let vn = v / position.radius2_sqr;
+                let fnorm = normalize_safe(v - u);
+                let wx = u.y * v.z - u.z * v.y;
+                let wy = u.z * v.x - u.x * v.z;
+                let wz = u.x * v.y - u.y * v.x;
+                let det = 1.0
+                    / (wz * u.x * v.y - wz * u.y * v.x - u.z * wx * v.y - u.x * v.z * wy
+                        + v.z * wx * u.y
+                        + u.z * v.x * wy);
+                let s1 = PVec::new(
+                    v.y * wz - v.z * wy,
+                    v.z * wx - v.x * wz,
+                    v.x * wy - v.y * wx,
+                ) * det;
+                let s2 = PVec::new(
+                    u.y * wz - u.z * wy,
+                    u.z * wx - u.x * wz,
+                    u.x * wy - u.y * wx,
+                ) * -det;
+                for m in &mut self.particles {
+                    let pnext = m.pos + m.vel * dt * look_ahead;
+                    let distold = dot(m.pos, position.p2) + position.radius1;
+                    let distnew = dot(pnext, position.p2) + position.radius1;
+                    if distold * distnew >= 0.0 {
+                        continue;
+                    }
+                    let nv = dot(position.p2, m.vel);
+                    let t = -distold / nv;
+                    let phit = m.pos + m.vel * t;
+                    let offset = phit - position.p1;
+                    let upos = dot(offset, s1);
+                    let vpos = dot(offset, s2);
+                    let s;
+                    if position.kind == PD_RECTANGLE {
+                        if upos < 0.0 || vpos < 0.0 || upos > 1.0 || vpos > 1.0 {
+                            continue;
+                        }
+                        let uofs = (un * dot(un, offset)) - offset;
+                        let udist_sqr = length2(uofs);
+                        let vofs = (vn * dot(vn, offset)) - offset;
+                        let vdist_sqr = length2(vofs);
+                        let foffset = (u + v) - offset;
+                        let fofs = (un * dot(un, foffset)) - foffset;
+                        let fdist_sqr = length2(fofs);
+                        // Sic: `un`, as in the game.
+                        let gofs = (un * dot(un, foffset)) - foffset;
+                        let gdist_sqr = length2(gofs);
+                        if udist_sqr <= vdist_sqr
+                            && udist_sqr <= fdist_sqr
+                            && udist_sqr <= gdist_sqr
+                        {
+                            s = uofs;
+                        } else if vdist_sqr <= fdist_sqr && vdist_sqr <= gdist_sqr {
+                            s = vofs;
+                        } else if fdist_sqr <= gdist_sqr {
+                            s = fofs;
+                        } else {
+                            s = gofs;
+                        }
+                    } else {
+                        if upos < 0.0 || vpos < 0.0 || (upos + vpos) > 1.0 {
+                            continue;
+                        }
+                        let uofs = (un * dot(un, offset)) - offset;
+                        let udist_sqr = length2(uofs);
+                        let vofs = (vn * dot(vn, offset)) - offset;
+                        let vdist_sqr = length2(vofs);
+                        let foffset = offset - u;
+                        let fofs = (fnorm * dot(fnorm, foffset)) - foffset;
+                        let fdist_sqr = length2(fofs);
+                        if udist_sqr <= vdist_sqr && udist_sqr <= fdist_sqr {
+                            s = uofs;
+                        } else if vdist_sqr <= fdist_sqr {
+                            s = vofs;
+                        } else {
+                            s = fofs;
+                        }
+                    }
+                    let s = normalize_safe(s);
+                    let vm = length(m.vel);
+                    let vnorm = m.vel / vm;
+                    let tmp = (s * (magdt / (t * t + epsilon))) + vnorm;
+                    m.vel = tmp * (vm / length(tmp));
+                }
+            }
+            PD_DISC => {
+                let r1_sqr = position.radius1 * position.radius1;
+                let r2_sqr = position.radius2 * position.radius2;
+                for m in &mut self.particles {
+                    let pnext = m.pos + m.vel * dt * look_ahead;
+                    let distold = dot(m.pos, position.p2) + position.radius1_sqr;
+                    let distnew = dot(pnext, position.p2) + position.radius1_sqr;
+                    if distold * distnew >= 0.0 {
+                        continue;
+                    }
+                    let nv = dot(position.p2, m.vel);
+                    let t = -distold / nv;
+                    let phit = m.pos + m.vel * t;
+                    let offset = phit - position.p1;
+                    let rad = length2(offset);
+                    if rad > r1_sqr || rad < r2_sqr {
+                        continue;
+                    }
+                    let s = normalize_safe(offset);
+                    let vm = length(m.vel);
+                    let vnorm = m.vel / vm;
+                    let tmp = (s * (magdt / (t * t + epsilon))) + vnorm;
+                    m.vel = tmp * (vm / length(tmp));
+                }
+            }
+            PD_SPHERE => {
+                let r_sqr = position.radius1 * position.radius1;
+                for m in &mut self.particles {
+                    let vm = length(m.vel);
+                    let vnorm = m.vel / vm;
+                    let l = position.p1 - m.pos;
+                    let v = dot(l, vnorm);
+                    let disc = r_sqr - dot(l, l) + v * v;
+                    if disc < 0.0 {
+                        continue;
+                    }
+                    let t = v - disc.sqrt();
+                    if t < 0.0 || t > (vm * look_ahead) {
+                        continue;
+                    }
+                    let c = normalize_safe(cross(vnorm, l));
+                    let s = cross(vnorm, c);
+                    let tmp = (s * (magdt / (t * t + epsilon))) + vnorm;
+                    m.vel = tmp * (vm / length(tmp));
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// `PA_Bounce`: bounces particles off a domain.
+    fn bounce(&mut self, a: &PAction, dt: f32, count: u32, rnd: impl Fn(u32) -> ParticleRandom) {
+        let position = a.domain[0];
+        let (one_minus_friction, resilience, cutoff_sqr) = (a.f[0], a.f[1], a.f[2]);
+        let respond = |m: &mut Particle, vn: PVec| {
+            let vt = m.vel - vn;
+            if length2(vt) <= cutoff_sqr {
+                m.vel = vt - vn * resilience;
+            } else {
+                m.vel = vt * one_minus_friction - vn * resilience;
+            }
+        };
+        match position.kind {
+            PD_TRIANGLE | PD_RECTANGLE => {
+                let (u, v) = (position.u, position.v);
+                let wx = u.y * v.z - u.z * v.y;
+                let wy = u.z * v.x - u.x * v.z;
+                let wz = u.x * v.y - u.y * v.x;
+                let det = 1.0
+                    / (wz * u.x * v.y - wz * u.y * v.x - u.z * wx * v.y - u.x * v.z * wy
+                        + v.z * wx * u.y
+                        + u.z * v.x * wy);
+                let s1 = PVec::new(
+                    v.y * wz - v.z * wy,
+                    v.z * wx - v.x * wz,
+                    v.x * wy - v.y * wx,
+                ) * det;
+                let s2 = PVec::new(
+                    u.y * wz - u.z * wy,
+                    u.z * wx - u.x * wz,
+                    u.x * wy - u.y * wx,
+                ) * -det;
+                for m in &mut self.particles {
+                    let pnext = m.pos + m.vel * dt;
+                    let distold = dot(m.pos, position.p2) + position.radius1;
+                    let distnew = dot(pnext, position.p2) + position.radius1;
+                    if distold * distnew >= 0.0 {
+                        continue;
+                    }
+                    let nv = dot(position.p2, m.vel);
+                    let t = -distold / nv;
+                    let phit = m.pos + m.vel * t;
+                    let offset = phit - position.p1;
+                    let upos = dot(offset, s1);
+                    let vpos = dot(offset, s2);
+                    let outside = if position.kind == PD_TRIANGLE {
+                        upos < 0.0 || vpos < 0.0 || (upos + vpos) > 1.0
+                    } else {
+                        !(upos.is_nan() || (0.0..=1.0).contains(&upos))
+                            || !(vpos.is_nan() || (0.0..=1.0).contains(&vpos))
+                    };
+                    if outside {
+                        continue;
+                    }
+                    let nmag = if position.kind == PD_TRIANGLE {
+                        nv
+                    } else {
+                        dot(m.vel, position.p2)
+                    };
+                    respond(m, position.p2 * nmag);
+                }
+            }
+            PD_DISC => {
+                let r1_sqr = position.radius1 * position.radius1;
+                let r2_sqr = position.radius2 * position.radius2;
+                for m in &mut self.particles {
+                    let pnext = m.pos + m.vel * dt;
+                    let distold = dot(m.pos, position.p2) + position.radius1_sqr;
+                    let distnew = dot(pnext, position.p2) + position.radius1_sqr;
+                    if distold * distnew >= 0.0 {
+                        continue;
+                    }
+                    let nv = dot(position.p2, m.vel);
+                    let t = -distold / nv;
+                    let phit = m.pos + m.vel * t;
+                    let offset = phit - position.p1;
+                    let rad = length2(offset);
+                    if rad > r1_sqr || rad < r2_sqr {
+                        continue;
+                    }
+                    respond(m, position.p2 * nv);
+                }
+            }
+            PD_PLANE => {
+                for m in &mut self.particles {
+                    let pnext = m.pos + m.vel * dt;
+                    let distold = dot(m.pos, position.p2) + position.radius1;
+                    let distnew = dot(pnext, position.p2) + position.radius1;
+                    if distold * distnew >= 0.0 {
+                        continue;
+                    }
+                    let nmag = dot(m.vel, position.p2);
+                    respond(m, position.p2 * nmag);
+                }
+            }
+            PD_SPHERE => {
+                for i in 0..count {
+                    let m = &mut self.particles[i as usize];
+                    // `Within()` of a sphere draws nothing. This is kept for symmetry.
+                    let mut r = rnd(i);
+                    let pnext = m.pos + m.vel * dt;
+                    if within(&position, pnext, &mut r) {
+                        let pinside = within(&position, m.pos, &mut r);
+                        let n = normalize_safe(m.pos - position.p1);
+                        let nmag = dot(m.vel, n);
+                        let vn = n * nmag;
+                        let vt = m.vel - vn;
+                        if pinside {
+                            if nmag < 0.0 {
+                                m.vel = vt - vn;
+                            }
+                        } else if length2(vt) <= cutoff_sqr {
+                            m.vel = vt - vn * resilience;
+                        } else {
+                            m.vel = vt * one_minus_friction - vn * resilience;
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// `PA_Restore`: brings particles back to their B positions and velocities over the time left.
+    fn restore(&mut self, a: &mut PAction, dt: f32) {
+        if a.f[0] <= 0.0 {
+            for m in &mut self.particles {
+                m.pos = m.pos_b;
+                m.vel = PVec::default();
+            }
+        } else {
+            let t = a.f[0];
+            let dt_sqr = dt * dt;
+            let t_sqr_inv_2dt = dt * 2.0 / (t * t);
+            let t_cub_inv_3dt_sqr = dt_sqr * 3.0 / (t * t * t);
+            for m in &mut self.particles {
+                let mut b = (-2.0 * t * m.vel.x + 3.0 * m.pos_b.x - 3.0 * m.pos.x) * t_sqr_inv_2dt;
+                let mut c =
+                    (t * m.vel.x - m.pos_b.x - m.pos_b.x + m.pos.x + m.pos.x) * t_cub_inv_3dt_sqr;
+                m.vel.x += c + b;
+                b = (-2.0 * t * m.vel.y + 3.0 * m.pos_b.y - 3.0 * m.pos.y) * t_sqr_inv_2dt;
+                c = (t * m.vel.y - m.pos_b.y - m.pos_b.y + m.pos.y + m.pos.y) * t_cub_inv_3dt_sqr;
+                m.vel.y += c + b;
+                b = (-2.0 * t * m.vel.z + 3.0 * m.pos_b.z - 3.0 * m.pos.z) * t_sqr_inv_2dt;
+                c = (t * m.vel.z - m.pos_b.z - m.pos_b.z + m.pos.z + m.pos.z) * t_cub_inv_3dt_sqr;
+                m.vel.z += c + b;
+            }
+        }
+        a.f[0] -= dt;
+    }
+
+    /// `PA_Source`: adds particles in its domains, at its rate.
+    fn source(
+        &mut self,
+        a: &PAction,
+        dt: f32,
+        count: u32,
+        rnd: impl Fn(u32) -> ParticleRandom,
+        events: &mut dyn ParticleEvents,
+    ) {
+        if a.flags & PAction::SILENT == 0 {
+            let max_particles = self.def.max_particles;
+            let mut rate = f32_to_i32((a.f[1] * dt).floor());
+            let mut dither = rnd(0xFFFF_FFFF);
+            if dither.f() < a.f[1] * dt - rate as f32 {
+                rate = rate.wrapping_add(1);
+            }
+            if count.wrapping_add(rate as u32) > max_particles {
+                rate = (max_particles as i32).wrapping_sub(count as i32);
+            }
+            for i in 0..rate {
+                let mut r = rnd(i as u32);
+                let pos = generate(&a.domain[0], &mut r);
+                let mut siz = generate(&a.domain[3], &mut r);
+                if a.flags & PAction::SINGLE_SIZE != 0 {
+                    siz = PVec::new(siz.x, siz.x, siz.x);
+                }
+                let rt = generate(&a.domain[2], &mut r);
+                let vel = generate(&a.domain[1], &mut r) + a.vec[0];
+                let col = generate(&a.domain[4], &mut r);
+                let ag = a.f[2] + n_rand(a.f[3], &mut r);
+                // `posB` is an uninitialised local in the game when it doesn't track the
+                // position.
+                let pos_b = if a.flags & PAction::VERTEX_B_TRACKS != 0 {
+                    pos
+                } else {
+                    PVec::default()
+                };
+                let particle = Particle {
+                    pos,
+                    pos_b,
+                    size: siz,
+                    rot: rt.x,
+                    vel,
+                    color: particle_color(a.f[0], col.x, col.y, col.z),
+                    age: ag,
+                    frame: 0,
+                    flags: 0,
+                };
+                self.add(particle, &mut r, events);
+            }
+        }
+    }
+
     fn execute(&mut self, index: u32, dt: f32, tm_max: &mut f32, events: &mut dyn ParticleEvents) {
         // The action is worked on as a copy and put back, as what it keeps between
         // steps is in it.
@@ -1497,281 +1844,8 @@ impl ParticleEffect {
         let (seed, step) = (self.seed, self.step);
         let rnd = |i: u32| ParticleRandom::new(seed, step, index, i);
         match a.kind {
-            PA_AVOID => {
-                let position = a.domain[0];
-                let (look_ahead, magnitude, epsilon) = (a.f[0], a.f[1], a.f[2]);
-                let magdt = magnitude * dt;
-                match position.kind {
-                    PD_PLANE => {
-                        for m in &mut self.particles {
-                            let dist = dot(m.pos, position.p2) + position.radius1;
-                            if look_ahead < P_MAXFLOAT && (dist.is_nan() || dist >= look_ahead) {
-                                continue;
-                            }
-                            let vm = length(m.vel);
-                            let vn = m.vel / vm;
-                            let tmp = (position.p2 * (magdt / (dist * dist + epsilon))) + vn;
-                            m.vel = tmp * (vm / length(tmp));
-                        }
-                    }
-                    PD_RECTANGLE | PD_TRIANGLE => {
-                        let (u, v) = (position.u, position.v);
-                        let un = u / position.radius1_sqr;
-                        let vn = v / position.radius2_sqr;
-                        let fnorm = normalize_safe(v - u);
-                        let wx = u.y * v.z - u.z * v.y;
-                        let wy = u.z * v.x - u.x * v.z;
-                        let wz = u.x * v.y - u.y * v.x;
-                        let det = 1.0
-                            / (wz * u.x * v.y - wz * u.y * v.x - u.z * wx * v.y - u.x * v.z * wy
-                                + v.z * wx * u.y
-                                + u.z * v.x * wy);
-                        let s1 = PVec::new(
-                            v.y * wz - v.z * wy,
-                            v.z * wx - v.x * wz,
-                            v.x * wy - v.y * wx,
-                        ) * det;
-                        let s2 = PVec::new(
-                            u.y * wz - u.z * wy,
-                            u.z * wx - u.x * wz,
-                            u.x * wy - u.y * wx,
-                        ) * -det;
-                        for m in &mut self.particles {
-                            let pnext = m.pos + m.vel * dt * look_ahead;
-                            let distold = dot(m.pos, position.p2) + position.radius1;
-                            let distnew = dot(pnext, position.p2) + position.radius1;
-                            if distold * distnew >= 0.0 {
-                                continue;
-                            }
-                            let nv = dot(position.p2, m.vel);
-                            let t = -distold / nv;
-                            let phit = m.pos + m.vel * t;
-                            let offset = phit - position.p1;
-                            let upos = dot(offset, s1);
-                            let vpos = dot(offset, s2);
-                            let s;
-                            if position.kind == PD_RECTANGLE {
-                                if upos < 0.0 || vpos < 0.0 || upos > 1.0 || vpos > 1.0 {
-                                    continue;
-                                }
-                                let uofs = (un * dot(un, offset)) - offset;
-                                let udist_sqr = length2(uofs);
-                                let vofs = (vn * dot(vn, offset)) - offset;
-                                let vdist_sqr = length2(vofs);
-                                let foffset = (u + v) - offset;
-                                let fofs = (un * dot(un, foffset)) - foffset;
-                                let fdist_sqr = length2(fofs);
-                                // Sic: `un`, as in the game.
-                                let gofs = (un * dot(un, foffset)) - foffset;
-                                let gdist_sqr = length2(gofs);
-                                if udist_sqr <= vdist_sqr
-                                    && udist_sqr <= fdist_sqr
-                                    && udist_sqr <= gdist_sqr
-                                {
-                                    s = uofs;
-                                } else if vdist_sqr <= fdist_sqr && vdist_sqr <= gdist_sqr {
-                                    s = vofs;
-                                } else if fdist_sqr <= gdist_sqr {
-                                    s = fofs;
-                                } else {
-                                    s = gofs;
-                                }
-                            } else {
-                                if upos < 0.0 || vpos < 0.0 || (upos + vpos) > 1.0 {
-                                    continue;
-                                }
-                                let uofs = (un * dot(un, offset)) - offset;
-                                let udist_sqr = length2(uofs);
-                                let vofs = (vn * dot(vn, offset)) - offset;
-                                let vdist_sqr = length2(vofs);
-                                let foffset = offset - u;
-                                let fofs = (fnorm * dot(fnorm, foffset)) - foffset;
-                                let fdist_sqr = length2(fofs);
-                                if udist_sqr <= vdist_sqr && udist_sqr <= fdist_sqr {
-                                    s = uofs;
-                                } else if vdist_sqr <= fdist_sqr {
-                                    s = vofs;
-                                } else {
-                                    s = fofs;
-                                }
-                            }
-                            let s = normalize_safe(s);
-                            let vm = length(m.vel);
-                            let vnorm = m.vel / vm;
-                            let tmp = (s * (magdt / (t * t + epsilon))) + vnorm;
-                            m.vel = tmp * (vm / length(tmp));
-                        }
-                    }
-                    PD_DISC => {
-                        let r1_sqr = position.radius1 * position.radius1;
-                        let r2_sqr = position.radius2 * position.radius2;
-                        for m in &mut self.particles {
-                            let pnext = m.pos + m.vel * dt * look_ahead;
-                            let distold = dot(m.pos, position.p2) + position.radius1_sqr;
-                            let distnew = dot(pnext, position.p2) + position.radius1_sqr;
-                            if distold * distnew >= 0.0 {
-                                continue;
-                            }
-                            let nv = dot(position.p2, m.vel);
-                            let t = -distold / nv;
-                            let phit = m.pos + m.vel * t;
-                            let offset = phit - position.p1;
-                            let rad = length2(offset);
-                            if rad > r1_sqr || rad < r2_sqr {
-                                continue;
-                            }
-                            let s = normalize_safe(offset);
-                            let vm = length(m.vel);
-                            let vnorm = m.vel / vm;
-                            let tmp = (s * (magdt / (t * t + epsilon))) + vnorm;
-                            m.vel = tmp * (vm / length(tmp));
-                        }
-                    }
-                    PD_SPHERE => {
-                        let r_sqr = position.radius1 * position.radius1;
-                        for m in &mut self.particles {
-                            let vm = length(m.vel);
-                            let vnorm = m.vel / vm;
-                            let l = position.p1 - m.pos;
-                            let v = dot(l, vnorm);
-                            let disc = r_sqr - dot(l, l) + v * v;
-                            if disc < 0.0 {
-                                continue;
-                            }
-                            let t = v - disc.sqrt();
-                            if t < 0.0 || t > (vm * look_ahead) {
-                                continue;
-                            }
-                            let c = normalize_safe(cross(vnorm, l));
-                            let s = cross(vnorm, c);
-                            let tmp = (s * (magdt / (t * t + epsilon))) + vnorm;
-                            m.vel = tmp * (vm / length(tmp));
-                        }
-                    }
-                    _ => {}
-                }
-            }
-            PA_BOUNCE => {
-                let position = a.domain[0];
-                let (one_minus_friction, resilience, cutoff_sqr) = (a.f[0], a.f[1], a.f[2]);
-                let respond = |m: &mut Particle, vn: PVec| {
-                    let vt = m.vel - vn;
-                    if length2(vt) <= cutoff_sqr {
-                        m.vel = vt - vn * resilience;
-                    } else {
-                        m.vel = vt * one_minus_friction - vn * resilience;
-                    }
-                };
-                match position.kind {
-                    PD_TRIANGLE | PD_RECTANGLE => {
-                        let (u, v) = (position.u, position.v);
-                        let wx = u.y * v.z - u.z * v.y;
-                        let wy = u.z * v.x - u.x * v.z;
-                        let wz = u.x * v.y - u.y * v.x;
-                        let det = 1.0
-                            / (wz * u.x * v.y - wz * u.y * v.x - u.z * wx * v.y - u.x * v.z * wy
-                                + v.z * wx * u.y
-                                + u.z * v.x * wy);
-                        let s1 = PVec::new(
-                            v.y * wz - v.z * wy,
-                            v.z * wx - v.x * wz,
-                            v.x * wy - v.y * wx,
-                        ) * det;
-                        let s2 = PVec::new(
-                            u.y * wz - u.z * wy,
-                            u.z * wx - u.x * wz,
-                            u.x * wy - u.y * wx,
-                        ) * -det;
-                        for m in &mut self.particles {
-                            let pnext = m.pos + m.vel * dt;
-                            let distold = dot(m.pos, position.p2) + position.radius1;
-                            let distnew = dot(pnext, position.p2) + position.radius1;
-                            if distold * distnew >= 0.0 {
-                                continue;
-                            }
-                            let nv = dot(position.p2, m.vel);
-                            let t = -distold / nv;
-                            let phit = m.pos + m.vel * t;
-                            let offset = phit - position.p1;
-                            let upos = dot(offset, s1);
-                            let vpos = dot(offset, s2);
-                            let outside = if position.kind == PD_TRIANGLE {
-                                upos < 0.0 || vpos < 0.0 || (upos + vpos) > 1.0
-                            } else {
-                                !(upos.is_nan() || (0.0..=1.0).contains(&upos))
-                                    || !(vpos.is_nan() || (0.0..=1.0).contains(&vpos))
-                            };
-                            if outside {
-                                continue;
-                            }
-                            let nmag = if position.kind == PD_TRIANGLE {
-                                nv
-                            } else {
-                                dot(m.vel, position.p2)
-                            };
-                            respond(m, position.p2 * nmag);
-                        }
-                    }
-                    PD_DISC => {
-                        let r1_sqr = position.radius1 * position.radius1;
-                        let r2_sqr = position.radius2 * position.radius2;
-                        for m in &mut self.particles {
-                            let pnext = m.pos + m.vel * dt;
-                            let distold = dot(m.pos, position.p2) + position.radius1_sqr;
-                            let distnew = dot(pnext, position.p2) + position.radius1_sqr;
-                            if distold * distnew >= 0.0 {
-                                continue;
-                            }
-                            let nv = dot(position.p2, m.vel);
-                            let t = -distold / nv;
-                            let phit = m.pos + m.vel * t;
-                            let offset = phit - position.p1;
-                            let rad = length2(offset);
-                            if rad > r1_sqr || rad < r2_sqr {
-                                continue;
-                            }
-                            respond(m, position.p2 * nv);
-                        }
-                    }
-                    PD_PLANE => {
-                        for m in &mut self.particles {
-                            let pnext = m.pos + m.vel * dt;
-                            let distold = dot(m.pos, position.p2) + position.radius1;
-                            let distnew = dot(pnext, position.p2) + position.radius1;
-                            if distold * distnew >= 0.0 {
-                                continue;
-                            }
-                            let nmag = dot(m.vel, position.p2);
-                            respond(m, position.p2 * nmag);
-                        }
-                    }
-                    PD_SPHERE => {
-                        for i in 0..count {
-                            let m = &mut self.particles[i as usize];
-                            // `Within()` of a sphere draws nothing. This is kept for symmetry.
-                            let mut r = rnd(i);
-                            let pnext = m.pos + m.vel * dt;
-                            if within(&position, pnext, &mut r) {
-                                let pinside = within(&position, m.pos, &mut r);
-                                let n = normalize_safe(m.pos - position.p1);
-                                let nmag = dot(m.vel, n);
-                                let vn = n * nmag;
-                                let vt = m.vel - vn;
-                                if pinside {
-                                    if nmag < 0.0 {
-                                        m.vel = vt - vn;
-                                    }
-                                } else if length2(vt) <= cutoff_sqr {
-                                    m.vel = vt - vn * resilience;
-                                } else {
-                                    m.vel = vt * one_minus_friction - vn * resilience;
-                                }
-                            }
-                        }
-                    }
-                    _ => {}
-                }
-            }
+            PA_AVOID => self.avoid(&a, dt),
+            PA_BOUNCE => self.bounce(&a, dt, count, rnd),
             PA_COPY_VERTEX_B => {
                 if a.u != 0 {
                     for m in &mut self.particles {
@@ -1943,35 +2017,7 @@ impl ParticleEffect {
                     self.particles[i as usize].vel = generate(&a.domain[0], &mut r);
                 }
             }
-            PA_RESTORE => {
-                if a.f[0] <= 0.0 {
-                    for m in &mut self.particles {
-                        m.pos = m.pos_b;
-                        m.vel = PVec::default();
-                    }
-                } else {
-                    let t = a.f[0];
-                    let dt_sqr = dt * dt;
-                    let t_sqr_inv_2dt = dt * 2.0 / (t * t);
-                    let t_cub_inv_3dt_sqr = dt_sqr * 3.0 / (t * t * t);
-                    for m in &mut self.particles {
-                        let mut b =
-                            (-2.0 * t * m.vel.x + 3.0 * m.pos_b.x - 3.0 * m.pos.x) * t_sqr_inv_2dt;
-                        let mut c = (t * m.vel.x - m.pos_b.x - m.pos_b.x + m.pos.x + m.pos.x)
-                            * t_cub_inv_3dt_sqr;
-                        m.vel.x += c + b;
-                        b = (-2.0 * t * m.vel.y + 3.0 * m.pos_b.y - 3.0 * m.pos.y) * t_sqr_inv_2dt;
-                        c = (t * m.vel.y - m.pos_b.y - m.pos_b.y + m.pos.y + m.pos.y)
-                            * t_cub_inv_3dt_sqr;
-                        m.vel.y += c + b;
-                        b = (-2.0 * t * m.vel.z + 3.0 * m.pos_b.z - 3.0 * m.pos.z) * t_sqr_inv_2dt;
-                        c = (t * m.vel.z - m.pos_b.z - m.pos_b.z + m.pos.z + m.pos.z)
-                            * t_cub_inv_3dt_sqr;
-                        m.vel.z += c + b;
-                    }
-                }
-                a.f[0] -= dt;
-            }
+            PA_RESTORE => self.restore(&mut a, dt),
             PA_SINK | PA_SINK_VELOCITY => {
                 let mut i = count as i32 - 1;
                 while i >= 0 {
@@ -1988,49 +2034,7 @@ impl ParticleEffect {
                     i -= 1;
                 }
             }
-            PA_SOURCE => {
-                if a.flags & PAction::SILENT == 0 {
-                    let max_particles = self.def.max_particles;
-                    let mut rate = f32_to_i32((a.f[1] * dt).floor());
-                    let mut dither = rnd(0xFFFF_FFFF);
-                    if dither.f() < a.f[1] * dt - rate as f32 {
-                        rate = rate.wrapping_add(1);
-                    }
-                    if count.wrapping_add(rate as u32) > max_particles {
-                        rate = (max_particles as i32).wrapping_sub(count as i32);
-                    }
-                    for i in 0..rate {
-                        let mut r = rnd(i as u32);
-                        let pos = generate(&a.domain[0], &mut r);
-                        let mut siz = generate(&a.domain[3], &mut r);
-                        if a.flags & PAction::SINGLE_SIZE != 0 {
-                            siz = PVec::new(siz.x, siz.x, siz.x);
-                        }
-                        let rt = generate(&a.domain[2], &mut r);
-                        let vel = generate(&a.domain[1], &mut r) + a.vec[0];
-                        let col = generate(&a.domain[4], &mut r);
-                        let ag = a.f[2] + n_rand(a.f[3], &mut r);
-                        // `posB` is an uninitialised local in the game when it doesn't track the
-                        // position.
-                        let pos_b = if a.flags & PAction::VERTEX_B_TRACKS != 0 {
-                            pos
-                        } else {
-                            PVec::default()
-                        };
-                        self.add(
-                            pos,
-                            pos_b,
-                            siz,
-                            rt,
-                            vel,
-                            particle_color(a.f[0], col.x, col.y, col.z),
-                            ag,
-                            &mut r,
-                            events,
-                        );
-                    }
-                }
-            }
+            PA_SOURCE => self.source(&a, dt, count, rnd, events),
             PA_SPEED_LIMIT => {
                 let min_sqr = a.f[0] * a.f[0];
                 let max_sqr = a.f[1] * a.f[1];
