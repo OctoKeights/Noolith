@@ -935,86 +935,65 @@ fn draw_per_cell(d: &DragDropListData, s: &Wnd, spacing: Vec2, x1: i32, x2: i32,
     s.set_wnd_pos(old);
 }
 
-pub fn drag_drop_list_draw(this: &dyn Window) {
-    if !has_ui() {
+/// The cells (ui\ui_grid: four states side by side), and the selected item's
+/// lighter.
+fn draw_cell_grid(d: &DragDropListData, client: &Rect, capacity: Vec2i) {
+    let back_color = d.back_color.get();
+    if (back_color >> 24) == 0 || capacity.x <= 0 || capacity.y <= 0 {
         return;
     }
-    let d = data::<DragDropListData>(this);
-    let client = client_area(this);
-    let capacity = d.capacity.get();
-    let highlighter = d.highlighter.borrow().clone();
-    if let Some(highlighter) = highlighter.filter(|h| h.is_shown()) {
-        draw_per_cell(
-            d,
-            &highlighter,
-            d.highlighter_spacing.get(),
-            0,
-            capacity.x.max(1),
-            0,
-            capacity.y.max(1),
-        );
+    let cr = d.container.get_absolute_rect();
+    let mut grid_size = with_ui(|ui| {
+        ui.texture_size
+            .as_ref()
+            .map(|texture_size| texture_size("ui\\ui_grid"))
+    })
+    .flatten()
+    .unwrap_or_default();
+    if grid_size.x <= 0.0 || grid_size.y <= 0.0 {
+        grid_size = Vec2::new(256.0, 64.0);
     }
-
-    // The cells (ui\ui_grid: four states side by side), and the selected item's
-    // lighter.
-    let back_color = d.back_color.get();
-    if (back_color >> 24) > 0 && capacity.x > 0 && capacity.y > 0 {
-        let cr = d.container.get_absolute_rect();
-        let mut grid_size = with_ui(|ui| {
-            ui.texture_size
-                .as_ref()
-                .map(|texture_size| texture_size("ui\\ui_grid"))
-        })
-        .flatten()
-        .unwrap_or_default();
-        if grid_size.x <= 0.0 || grid_size.y <= 0.0 {
-            grid_size = Vec2::new(256.0, 64.0);
-        }
-        let (size, spacing) = (d.cell_size.get(), d.cell_spacing.get());
-        with_ui(|ui| ui.push_scissor(&client));
-        for y in 0..capacity.y {
-            for x in 0..capacity.x {
-                let sx = cr.x1 + (x.wrapping_mul(size.x.wrapping_add(spacing.x))) as f32;
-                let sy = cr.y1 + (y.wrapping_mul(size.y.wrapping_add(spacing.y))) as f32;
-                let screen = Rect::new(sx, sy, sx + size.x as f32, sy + size.y as f32);
-                if !screen.intersects(&client) {
-                    continue;
-                }
-                let mode = cell_at(d, Vec2i::new(x, y)).map_or(0, |c| {
-                    let ci = c.ci();
-                    if ci.mark.get() {
-                        2
-                    } else if ci.selected.get() {
-                        1
-                    } else {
-                        0
-                    }
-                });
-                let quad = DrawQuad {
-                    texture: "ui\\ui_grid".to_string(),
-                    screen,
-                    texels: Rect::new(
-                        grid_size.x * 0.25 * mode as f32,
-                        0.0,
-                        grid_size.x * 0.25 * (mode + 1) as f32,
-                        grid_size.y,
-                    ),
-                    color: back_color,
-                    ..DrawQuad::default()
-                };
-                with_ui(|ui| ui.add_quad(quad));
+    let (size, spacing) = (d.cell_size.get(), d.cell_spacing.get());
+    with_ui(|ui| ui.push_scissor(client));
+    for y in 0..capacity.y {
+        for x in 0..capacity.x {
+            let sx = cr.x1 + (x.wrapping_mul(size.x.wrapping_add(spacing.x))) as f32;
+            let sy = cr.y1 + (y.wrapping_mul(size.y.wrapping_add(spacing.y))) as f32;
+            let screen = Rect::new(sx, sy, sx + size.x as f32, sy + size.y as f32);
+            if !screen.intersects(client) {
+                continue;
             }
-        }
-        with_ui(|ui| ui.pop_scissor());
-    }
-    with_ui(|ui| ui.push_scissor(&client));
-    let dragged = held(&DRAG_ITEM);
-    for w in d.container.children() {
-        if w.is_shown() && !dragged.as_ref().is_some_and(|dragged| dragged.is(&*w)) {
-            w.draw();
+            let mode = cell_at(d, Vec2i::new(x, y)).map_or(0, |c| {
+                let ci = c.ci();
+                if ci.mark.get() {
+                    2
+                } else if ci.selected.get() {
+                    1
+                } else {
+                    0
+                }
+            });
+            let quad = DrawQuad {
+                texture: "ui\\ui_grid".to_string(),
+                screen,
+                texels: Rect::new(
+                    grid_size.x * 0.25 * mode as f32,
+                    0.0,
+                    grid_size.x * 0.25 * (mode + 1) as f32,
+                    grid_size.y,
+                ),
+                color: back_color,
+                ..DrawQuad::default()
+            };
+            with_ui(|ui| ui.add_quad(quad));
         }
     }
     with_ui(|ui| ui.pop_scissor());
+}
+
+/// The blocker over the cells the list can't use now (the belt's beyond what
+/// the outfit holds, or the helmet's under an outfit with its own).
+fn draw_blocker(d: &DragDropListData, capacity: Vec2i) {
     let max_capacity = d.max_capacity.get();
     let blocker = d.blocker.borrow().clone();
     if let Some(blocker) =
@@ -1042,6 +1021,38 @@ pub fn drag_drop_list_draw(this: &dyn Window) {
             );
         }
     }
+}
+
+pub fn drag_drop_list_draw(this: &dyn Window) {
+    if !has_ui() {
+        return;
+    }
+    let d = data::<DragDropListData>(this);
+    let client = client_area(this);
+    let capacity = d.capacity.get();
+    let highlighter = d.highlighter.borrow().clone();
+    if let Some(highlighter) = highlighter.filter(|h| h.is_shown()) {
+        draw_per_cell(
+            d,
+            &highlighter,
+            d.highlighter_spacing.get(),
+            0,
+            capacity.x.max(1),
+            0,
+            capacity.y.max(1),
+        );
+    }
+
+    draw_cell_grid(d, &client, capacity);
+    with_ui(|ui| ui.push_scissor(&client));
+    let dragged = held(&DRAG_ITEM);
+    for w in d.container.children() {
+        if w.is_shown() && !dragged.as_ref().is_some_and(|dragged| dragged.is(&*w)) {
+            w.draw();
+        }
+    }
+    with_ui(|ui| ui.pop_scissor());
+    draw_blocker(d, capacity);
     if d.scroll.is_shown() {
         d.scroll.draw();
     }
