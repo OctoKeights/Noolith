@@ -21,11 +21,14 @@
 //! ```
 //!
 //! All positions are in Unreal space (cm, X forward, Y right, Z up).
+//!
+//! `read_level_manifest` reads level.json back, for a front end to load the
+//! level from.
 
 use crate::chunks::{ByteReader, ReadError};
 use crate::cpp::f32_to_i32;
 use crate::file_io::{WriteError, message, write_file_atomic};
-use crate::json::json_escape;
+use crate::json::{JsonValue, json_escape, parse_json};
 use crate::mesh::{
     Mesh, MeshMaterial, NMESH_FLAG_COLLISION_ONLY, NMESH_FLAG_LIGHTMAP_UV, NMESH_FLAG_VERTEX_COLOR,
     NmeshSection, NmeshVertex, Vec3, compute_bounds, to_unreal, to_unreal_dir, write_glb,
@@ -34,7 +37,7 @@ use crate::mesh::{
 use crate::ogf::{OgfType, make_material};
 use crate::parallel::{parallel_each, parallel_map};
 use crate::paths::{normalize_game_path, path_from_utf8, path_to_utf8, wildcard_match};
-use crate::text::{format_g, to_game_bytes};
+use crate::text::{format_g, from_game_bytes, to_game_bytes};
 use crate::vfs::{Vfs, VfsError};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt::{self, Write};
@@ -1207,6 +1210,125 @@ pub fn write_level(
     Ok(report)
 }
 
+/// A cell of a level's geometry, as level.json has it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ManifestCell {
+    /// The .nmesh file, in the level's folder.
+    pub mesh: String,
+    pub triangles: usize,
+    /// The bounds, in Unreal space (cm).
+    pub min: [f32; 3],
+    pub max: [f32; 3],
+}
+
+/// A tree type, as level.json has it: its mesh, and where each of its trees
+/// stands.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ManifestTrees {
+    /// The .nmesh file, in the level's folder.
+    pub mesh: String,
+    /// As `LevelTreeGroup::instances`: row-major 3x4 transforms (the X, Y and
+    /// Z axes, then the translation), in Unreal space.
+    pub instances: Vec<[f32; 12]>,
+}
+
+/// A level's level.json, read: what `write_level` wrote for a front end to
+/// load.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct LevelManifest {
+    pub name: String,
+    pub xrlc_version: u32,
+    pub cells: Vec<ManifestCell>,
+    pub trees: Vec<ManifestTrees>,
+    /// The collision cells' .nmesh files.
+    pub collision: Vec<String>,
+    /// Every light, the sun (type 3) included.
+    pub lights: Vec<LevelLight>,
+}
+
+/// Why a level.json could not be read. The message is the Unreal loader's.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ManifestError {
+    /// The text isn't a JSON object.
+    NotJson,
+}
+
+impl fmt::Display for ManifestError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            ManifestError::NotJson => f.write_str("level.json is not valid JSON"),
+        }
+    }
+}
+
+impl std::error::Error for ManifestError {}
+
+/// The numbers of a JSON array, as many as fit, and zero for any it lacks.
+fn manifest_floats<const N: usize>(value: Option<&JsonValue>) -> [f32; N] {
+    let mut out = [0.0; N];
+    let items = value.map(JsonValue::array).unwrap_or_default();
+    for (slot, item) in out.iter_mut().zip(items) {
+        *slot = item.as_f64().unwrap_or(0.0) as f32;
+    }
+    out
+}
+
+/// Reads a level.json as `write_level` writes it, as leniently as the Unreal
+/// loader (`ANoolithLevelActor`, Source/Noolith/NoolithLevelActor.cpp) does:
+/// what is missing reads as empty or zero, and a tree whose transform hasn't
+/// 12 numbers is left out.
+pub fn read_level_manifest(bytes: &[u8]) -> Result<LevelManifest, ManifestError> {
+    let root = parse_json(&from_game_bytes(bytes))
+        .filter(JsonValue::is_object)
+        .ok_or(ManifestError::NotJson)?;
+    let list = |key: &str| root.find(key).map(JsonValue::array).unwrap_or_default();
+    let cells = list("cells")
+        .iter()
+        .map(|cell| ManifestCell {
+            mesh: cell.string_or("mesh", ""),
+            triangles: cell.number_or("triangles", 0.0) as usize,
+            min: manifest_floats(cell.find("min")),
+            max: manifest_floats(cell.find("max")),
+        })
+        .collect();
+    let trees = list("trees")
+        .iter()
+        .map(|tree| ManifestTrees {
+            mesh: tree.string_or("mesh", ""),
+            instances: tree
+                .find("instances")
+                .map(JsonValue::array)
+                .unwrap_or_default()
+                .iter()
+                .filter(|instance| instance.array().len() == 12)
+                .map(|instance| manifest_floats(Some(instance)))
+                .collect(),
+        })
+        .collect();
+    let lights = list("lights")
+        .iter()
+        .map(|light| LevelLight {
+            light_type: light.number_or("type", 0.0) as u32,
+            color: manifest_floats(light.find("color")),
+            position: manifest_floats(light.find("position")),
+            direction: manifest_floats(light.find("direction")),
+            range: light.number_or("range", 0.0) as f32,
+            controller: light.number_or("controller", 0.0) as u32,
+        })
+        .collect();
+    Ok(LevelManifest {
+        name: root.string_or("name", ""),
+        xrlc_version: root.number_or("xrlcVersion", 0.0) as u32,
+        cells,
+        trees,
+        collision: list("collision")
+            .iter()
+            .map(|file| file.text().to_string())
+            .collect(),
+        lights,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1268,5 +1390,135 @@ mod tests {
             (Some(&b"a"[..]), Some(&b"bc"[..]), None)
         );
         assert_eq!(reader.chunk(1).map(|chunk| chunk.data()), Some(&b"bc"[..]));
+    }
+
+    /// A cell's mesh: one triangle at a height.
+    fn cell_mesh(height: f32) -> Mesh {
+        let mut mesh = Mesh::default();
+        for position in [
+            [0.0, 0.0, height],
+            [100.0, 0.0, height],
+            [0.0, 250.5, height],
+        ] {
+            mesh.vertices.push(NmeshVertex {
+                position,
+                ..NmeshVertex::default()
+            });
+        }
+        mesh.indices = vec![0, 1, 2];
+        mesh.sections.push(NmeshSection {
+            first_index: 0,
+            index_count: 3,
+            material_index: 0,
+        });
+        mesh.materials.push(MeshMaterial::default());
+        mesh
+    }
+
+    #[test]
+    fn level_json_reads_back_what_was_written() {
+        let level = LevelData {
+            name: "l01_escape".to_string(),
+            xrlc_version: 12,
+            cells: vec![
+                LevelCell {
+                    x: -1,
+                    y: 2,
+                    mesh: cell_mesh(-3.25),
+                },
+                LevelCell {
+                    x: 0,
+                    y: 0,
+                    mesh: cell_mesh(1e-3),
+                },
+            ],
+            trees: vec![LevelTreeGroup {
+                mesh: cell_mesh(0.0),
+                instances: vec![
+                    [
+                        1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 10.0, -20.0, 30.5,
+                    ],
+                    [0.0, -0.5, 0.0, 0.5, 0.0, 0.0, 0.0, 0.0, 0.5, 1e6, 2.0, 3.0],
+                ],
+            }],
+            collision: vec![LevelCell {
+                x: 3,
+                y: -4,
+                mesh: cell_mesh(0.0),
+            }],
+            lights: vec![
+                LevelLight {
+                    light_type: 3,
+                    color: [1.0, 0.9, 0.8],
+                    direction: [0.25, -0.5, -0.75],
+                    ..LevelLight::default()
+                },
+                LevelLight {
+                    light_type: 2,
+                    color: [0.5, 0.25, 0.125],
+                    position: [100.0, 200.0, 300.0],
+                    direction: [0.0, 0.0, -1.0],
+                    range: 1250.0,
+                    controller: 4,
+                },
+            ],
+            ..LevelData::default()
+        };
+        let root = crate::file_io::test_folder("level_json");
+        write_level(&level, &root, false, 1).unwrap();
+        let folder = root.join("levels").join("l01_escape");
+        let manifest = read_level_manifest(&std::fs::read(folder.join("level.json")).unwrap());
+        let mesh = std::fs::read(folder.join("cell_-1_2.nmesh")).unwrap();
+        std::fs::remove_dir_all(&root).unwrap();
+        let manifest = manifest.unwrap();
+        assert_eq!(
+            crate::mesh::read_nmesh(&mesh),
+            Ok(level.cells[0].mesh.clone())
+        );
+        assert_eq!(
+            manifest,
+            LevelManifest {
+                name: "l01_escape".to_string(),
+                xrlc_version: 12,
+                cells: vec![
+                    ManifestCell {
+                        mesh: "cell_-1_2.nmesh".to_string(),
+                        triangles: 1,
+                        min: [0.0, 0.0, -3.25],
+                        max: [100.0, 250.5, -3.25],
+                    },
+                    ManifestCell {
+                        mesh: "cell_0_0.nmesh".to_string(),
+                        triangles: 1,
+                        min: [0.0, 0.0, 1e-3],
+                        max: [100.0, 250.5, 1e-3],
+                    },
+                ],
+                trees: vec![ManifestTrees {
+                    mesh: "tree_0.nmesh".to_string(),
+                    instances: level.trees[0].instances.clone(),
+                }],
+                collision: vec!["collision_3_-4.nmesh".to_string()],
+                lights: level.lights.clone(),
+            }
+        );
+    }
+
+    #[test]
+    fn level_json_is_read_leniently() {
+        let manifest = read_level_manifest(
+            br#"{"cells": [{"mesh": "cell_0_0.nmesh", "min": [1]}],
+                 "trees": [{"mesh": "t.nmesh", "instances": [[1, 2], [0,0,0,0,0,0,0,0,0,0,0,7]]}],
+                 "lights": [{"color": [0.5, 0.5, 0.5, 9]}]}"#,
+        )
+        .unwrap();
+        assert_eq!(manifest.cells[0].min, [1.0, 0.0, 0.0]);
+        assert_eq!(manifest.trees[0].instances.len(), 1);
+        assert_eq!(manifest.trees[0].instances[0][11], 7.0);
+        assert_eq!(manifest.lights[0].color, [0.5; 3]);
+        assert_eq!(manifest.lights[0].light_type, 0);
+        assert!(manifest.collision.is_empty());
+        assert_eq!(read_level_manifest(b"[1, 2]"), Err(ManifestError::NotJson));
+        assert_eq!(read_level_manifest(b"{"), Err(ManifestError::NotJson));
     }
 }
