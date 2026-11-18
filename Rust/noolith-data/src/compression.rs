@@ -30,6 +30,185 @@ pub fn crc32(data: &[u8]) -> u32 {
     crc ^ 0xFFFF_FFFF
 }
 
+/// Where LZO1X's state machine is (the C++'s labels), and its end.
+enum LzoState {
+    Loop,
+    FirstLiteralRun,
+    Match,
+    MatchDone,
+    MatchNext,
+    End,
+}
+
+/// LZO1X's decoder: the input, where it is in it, the last length read, and the
+/// output so far.
+struct LzoDecoder<'a> {
+    input: &'a [u8],
+    ip: usize,
+    t: usize,
+    out: Vec<u8>,
+    expected: usize,
+}
+
+impl LzoDecoder<'_> {
+    /// Fails unless `n` more bytes of input are left.
+    fn need(&self, n: usize) -> Option<()> {
+        (self.ip + n <= self.input.len()).then_some(())
+    }
+
+    fn copy_literals(&mut self, n: usize) -> Option<()> {
+        self.need(n)?;
+        (self.out.len() + n <= self.expected).then_some(())?;
+        self.out
+            .extend_from_slice(&self.input[self.ip..self.ip + n]);
+        self.ip += n;
+        Some(())
+    }
+
+    fn copy_match(&mut self, from: usize, n: usize) -> Option<()> {
+        (from < self.out.len() && self.out.len() + n <= self.expected).then_some(())?;
+        // Byte by byte: the source may overlap the destination.
+        for i in 0..n {
+            let byte = self.out[from + i];
+            self.out.push(byte);
+        }
+        Some(())
+    }
+
+    /// Returns `out.len() - distance`, failing on a look-behind past the start.
+    fn behind(&self, distance: usize) -> Option<usize> {
+        self.out.len().checked_sub(distance)
+    }
+
+    /// Adds a length written as zero bytes (255 each) and a last one.
+    fn read_long_length(&mut self, base: usize) -> Option<()> {
+        loop {
+            self.need(1)?;
+            if self.input[self.ip] != 0 {
+                break;
+            }
+            self.t += 255;
+            self.ip += 1;
+        }
+        self.t += base + self.input[self.ip] as usize;
+        self.ip += 1;
+        Some(())
+    }
+
+    fn byte(&self, at: usize) -> usize {
+        self.input[at] as usize
+    }
+
+    /// Reads the next byte into `t`.
+    fn read_t(&mut self) -> Option<()> {
+        self.need(1)?;
+        self.t = self.byte(self.ip);
+        self.ip += 1;
+        Some(())
+    }
+
+    /// The stream's start: a first byte over 17 is a literal run of its own.
+    fn start(&mut self) -> Option<LzoState> {
+        self.need(1)?;
+        if self.input[self.ip] <= 17 {
+            return Some(LzoState::Loop);
+        }
+        self.t = self.input[self.ip] as usize - 17;
+        self.ip += 1;
+        if self.t < 4 {
+            return Some(LzoState::MatchNext);
+        }
+        self.copy_literals(self.t)?;
+        Some(LzoState::FirstLiteralRun)
+    }
+
+    /// `loop`: a literal run, or a match.
+    fn literal_run(&mut self) -> Option<LzoState> {
+        self.read_t()?;
+        if self.t >= 16 {
+            return Some(LzoState::Match);
+        }
+        if self.t == 0 {
+            self.read_long_length(15)?;
+        }
+        self.copy_literals(self.t + 3)?;
+        Some(LzoState::FirstLiteralRun)
+    }
+
+    /// `first_literal_run`: after a literal run, a match, or three bytes from
+    /// just over 2 KiB back.
+    fn after_literal_run(&mut self) -> Option<LzoState> {
+        self.read_t()?;
+        if self.t >= 16 {
+            return Some(LzoState::Match);
+        }
+        self.need(1)?;
+        let position = self.behind(1 + 0x0800 + (self.t >> 2) + (self.byte(self.ip) << 2))?;
+        self.ip += 1;
+        self.copy_match(position, 3)?;
+        Some(LzoState::MatchDone)
+    }
+
+    /// `match`: a match of one of the four kinds the length's top bits name, or
+    /// the end of the stream.
+    fn copy_next_match(&mut self) -> Option<LzoState> {
+        let position;
+        if self.t >= 64 {
+            self.need(1)?;
+            position = self.behind(1 + ((self.t >> 2) & 7) + (self.byte(self.ip) << 3))?;
+            self.ip += 1;
+            self.t = (self.t >> 5) - 1;
+        } else if self.t >= 32 {
+            self.t &= 31;
+            if self.t == 0 {
+                self.read_long_length(31)?;
+            }
+            self.need(2)?;
+            position =
+                self.behind(1 + ((self.byte(self.ip) >> 2) + (self.byte(self.ip + 1) << 6)))?;
+            self.ip += 2;
+        } else if self.t >= 16 {
+            let mut distance = (self.t & 8) << 11;
+            self.t &= 7;
+            if self.t == 0 {
+                self.read_long_length(7)?;
+            }
+            self.need(2)?;
+            distance += (self.byte(self.ip) >> 2) + (self.byte(self.ip + 1) << 6);
+            self.ip += 2;
+            if distance == 0 {
+                return Some(LzoState::End);
+            }
+            position = self.behind(distance + 0x4000)?;
+        } else {
+            self.need(1)?;
+            let position = self.behind(1 + (self.t >> 2) + (self.byte(self.ip) << 2))?;
+            self.ip += 1;
+            self.copy_match(position, 2)?;
+            return Some(LzoState::MatchDone);
+        }
+        self.copy_match(position, self.t + 2)?;
+        Some(LzoState::MatchDone)
+    }
+
+    /// `match_done`: the last match's low bits say how many literals follow.
+    fn match_done(&mut self) -> LzoState {
+        self.t = self.byte(self.ip - 2) & 3;
+        if self.t == 0 {
+            LzoState::Loop
+        } else {
+            LzoState::MatchNext
+        }
+    }
+
+    /// `match_next`: those literals, and the next match.
+    fn match_next(&mut self) -> Option<LzoState> {
+        self.copy_literals(self.t)?;
+        self.read_t()?;
+        Some(LzoState::Match)
+    }
+}
+
 /// LZO1X, used for the files inside archives: a bounds-checked decompressor
 /// written from the stream format (what X-Ray's `rtc_decompress` reads), with
 /// no code from the LZO library.
@@ -37,174 +216,23 @@ pub fn crc32(data: &[u8]) -> u32 {
 /// Returns `None` if the stream is corrupt or doesn't produce exactly
 /// `expected_size` bytes.
 pub fn lzo1x_decompress(input: &[u8], expected_size: usize) -> Option<Vec<u8>> {
-    /// Where the format's state machine is (the C++'s labels).
-    enum State {
-        Loop,
-        FirstLiteralRun,
-        Match,
-        MatchDone,
-        MatchNext,
-    }
-
-    struct Decoder<'a> {
-        input: &'a [u8],
-        ip: usize,
-        t: usize,
-        out: Vec<u8>,
-        expected: usize,
-    }
-
-    impl Decoder<'_> {
-        /// Fails unless `n` more bytes of input are left.
-        fn need(&self, n: usize) -> Option<()> {
-            (self.ip + n <= self.input.len()).then_some(())
-        }
-        fn copy_literals(&mut self, n: usize) -> Option<()> {
-            self.need(n)?;
-            (self.out.len() + n <= self.expected).then_some(())?;
-            self.out
-                .extend_from_slice(&self.input[self.ip..self.ip + n]);
-            self.ip += n;
-            Some(())
-        }
-        fn copy_match(&mut self, from: usize, n: usize) -> Option<()> {
-            (from < self.out.len() && self.out.len() + n <= self.expected).then_some(())?;
-            // Byte by byte: the source may overlap the destination.
-            for i in 0..n {
-                let byte = self.out[from + i];
-                self.out.push(byte);
-            }
-            Some(())
-        }
-        /// Returns `out.len() - distance`, failing on a look-behind past the start.
-        fn behind(&self, distance: usize) -> Option<usize> {
-            self.out.len().checked_sub(distance)
-        }
-        /// Adds a length written as zero bytes (255 each) and a last one.
-        fn read_long_length(&mut self, base: usize) -> Option<()> {
-            loop {
-                self.need(1)?;
-                if self.input[self.ip] != 0 {
-                    break;
-                }
-                self.t += 255;
-                self.ip += 1;
-            }
-            self.t += base + self.input[self.ip] as usize;
-            self.ip += 1;
-            Some(())
-        }
-        fn byte(&self, at: usize) -> usize {
-            self.input[at] as usize
-        }
-    }
-
-    let mut d = Decoder {
+    let mut d = LzoDecoder {
         input,
         ip: 0,
         t: 0,
         out: Vec::with_capacity(expected_size),
         expected: expected_size,
     };
-    d.need(1)?;
-    let mut state = State::Loop;
-    if d.input[d.ip] > 17 {
-        d.t = d.input[d.ip] as usize - 17;
-        d.ip += 1;
-        if d.t < 4 {
-            state = State::MatchNext;
-        } else {
-            d.copy_literals(d.t)?;
-            state = State::FirstLiteralRun;
-        }
-    }
-
+    let mut state = d.start()?;
     loop {
-        match state {
-            State::Loop => {
-                d.need(1)?;
-                d.t = d.byte(d.ip);
-                d.ip += 1;
-                if d.t >= 16 {
-                    state = State::Match;
-                    continue;
-                }
-                if d.t == 0 {
-                    d.read_long_length(15)?;
-                }
-                d.copy_literals(d.t + 3)?;
-                state = State::FirstLiteralRun;
-            }
-            State::FirstLiteralRun => {
-                d.need(1)?;
-                d.t = d.byte(d.ip);
-                d.ip += 1;
-                if d.t >= 16 {
-                    state = State::Match;
-                    continue;
-                }
-                d.need(1)?;
-                let position = d.behind(1 + 0x0800 + (d.t >> 2) + (d.byte(d.ip) << 2))?;
-                d.ip += 1;
-                d.copy_match(position, 3)?;
-                state = State::MatchDone;
-            }
-            State::Match => {
-                let position;
-                if d.t >= 64 {
-                    d.need(1)?;
-                    position = d.behind(1 + ((d.t >> 2) & 7) + (d.byte(d.ip) << 3))?;
-                    d.ip += 1;
-                    d.t = (d.t >> 5) - 1;
-                } else if d.t >= 32 {
-                    d.t &= 31;
-                    if d.t == 0 {
-                        d.read_long_length(31)?;
-                    }
-                    d.need(2)?;
-                    position = d.behind(1 + ((d.byte(d.ip) >> 2) + (d.byte(d.ip + 1) << 6)))?;
-                    d.ip += 2;
-                } else if d.t >= 16 {
-                    let mut distance = (d.t & 8) << 11;
-                    d.t &= 7;
-                    if d.t == 0 {
-                        d.read_long_length(7)?;
-                    }
-                    d.need(2)?;
-                    distance += (d.byte(d.ip) >> 2) + (d.byte(d.ip + 1) << 6);
-                    d.ip += 2;
-                    if distance == 0 {
-                        // The end of the stream.
-                        return (d.out.len() == expected_size).then_some(d.out);
-                    }
-                    position = d.behind(distance + 0x4000)?;
-                } else {
-                    d.need(1)?;
-                    let position = d.behind(1 + (d.t >> 2) + (d.byte(d.ip) << 2))?;
-                    d.ip += 1;
-                    d.copy_match(position, 2)?;
-                    state = State::MatchDone;
-                    continue;
-                }
-                d.copy_match(position, d.t + 2)?;
-                state = State::MatchDone;
-            }
-            State::MatchDone => {
-                d.t = d.byte(d.ip - 2) & 3;
-                state = if d.t == 0 {
-                    State::Loop
-                } else {
-                    State::MatchNext
-                };
-            }
-            State::MatchNext => {
-                d.copy_literals(d.t)?;
-                d.need(1)?;
-                d.t = d.byte(d.ip);
-                d.ip += 1;
-                state = State::Match;
-            }
-        }
+        state = match state {
+            LzoState::Loop => d.literal_run()?,
+            LzoState::FirstLiteralRun => d.after_literal_run()?,
+            LzoState::Match => d.copy_next_match()?,
+            LzoState::MatchDone => d.match_done(),
+            LzoState::MatchNext => d.match_next()?,
+            LzoState::End => return (d.out.len() == expected_size).then_some(d.out),
+        };
     }
 }
 
