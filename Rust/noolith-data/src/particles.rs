@@ -608,9 +608,111 @@ fn read_domain(r: &mut ByteReader) -> Result<PDomain, ReadError> {
     })
 }
 
-/// particle_actions_collection_io.cpp. `soc_target_color` is for Shadow of
-/// Chernobyl's `PATargetColor`, which has no time range. Returns the actions if
-/// the list reads to its end, or nothing if it does not.
+/// One parameter of an action, as the file stores it: a domain, a vector, a
+/// float or the action's whole number, each in its slot.
+#[derive(Clone, Copy)]
+enum Param {
+    Domain(usize),
+    Vec(usize),
+    F(usize),
+    U,
+}
+
+/// The parameters of an action of `kind`, in file order (after its kind,
+/// flags and kind again), or `None` for a kind effects don't use. Shadow of
+/// Chernobyl's target colour has no time range.
+fn action_params(kind: u32, soc_target_color: bool) -> Option<&'static [Param]> {
+    use Param::{Domain, F, U, Vec};
+    Some(match kind {
+        // Avoid: position; look_ahead, magnitude and epsilon. Bounce: position;
+        // oneMinusFriction, resilience and cutoffSqr.
+        PA_AVOID | PA_BOUNCE => &[Domain(0), F(0), F(1), F(2)],
+        PA_COPY_VERTEX_B => &[U], // copy_pos
+        // Damping: damping; vlowSqr and vhighSqr.
+        PA_DAMPING => &[Vec(0), F(0), F(1)],
+        // Explosion: center; velocity, magnitude, stdev, age and epsilon.
+        PA_EXPLOSION => &[Vec(0), F(0), F(1), F(2), F(3), F(4)],
+        // Magnitude, epsilon and max_radius.
+        PA_FOLLOW | PA_GRAVITATE | PA_MATCH_VELOCITY => &[F(0), F(1), F(2)],
+        PA_GRAVITY => &[Vec(0)], // direction
+        // Jet: center; acc; magnitude, epsilon and max_radius.
+        PA_JET => &[Vec(0), Domain(0), F(0), F(1), F(2)],
+        // Kill old: age_limit; kill_less_than.
+        PA_KILL_OLD => &[F(0), U],
+        PA_MOVE => &[],
+        // OrbitLine: p, axis; magnitude, epsilon and max_radius. Vortex: center, axis;
+        // magnitude, epsilon and max_radius.
+        PA_ORBIT_LINE | PA_VORTEX => &[Vec(0), Vec(1), F(0), F(1), F(2)],
+        // Center; magnitude, epsilon and max_radius.
+        PA_ORBIT_POINT | PA_SCATTER => &[Vec(0), F(0), F(1), F(2)],
+        PA_RANDOM_ACCEL | PA_RANDOM_DISPLACE | PA_RANDOM_VELOCITY => &[Domain(0)],
+        PA_RESTORE => &[F(0)], // time_left
+        // Kill_inside; position or velocity.
+        PA_SINK | PA_SINK_VELOCITY => &[U, Domain(0)],
+        // Position, velocity, rot, size and colour; alpha, particle_rate, age and
+        // age_sigma; parent_vel; parent_motion.
+        PA_SOURCE => &[
+            Domain(0),
+            Domain(1),
+            Domain(2),
+            Domain(3),
+            Domain(4),
+            F(0),
+            F(1),
+            F(2),
+            F(3),
+            Vec(0),
+            F(4),
+        ],
+        // Min_speed and max_speed.
+        PA_SPEED_LIMIT => &[F(0), F(1)],
+        // Target colour: color; alpha, scale, timeFrom and timeTo.
+        PA_TARGET_COLOR if soc_target_color => &[Vec(0), F(0), F(1)],
+        PA_TARGET_COLOR => &[Vec(0), F(0), F(1), F(2), F(3)],
+        // Target size: size and scale.
+        PA_TARGET_SIZE => &[Vec(0), Vec(1)],
+        // Rot; scale, or velocity; scale.
+        PA_TARGET_ROTATE | PA_TARGET_ROTATE_D | PA_TARGET_VELOCITY | PA_TARGET_VELOCITY_D => {
+            &[Vec(0), F(0)]
+        }
+        // Turbulence: frequency, octaves, magnitude, epsilon and offset (age: f[3], at
+        // run time).
+        PA_TURBULENCE => &[F(0), U, F(1), F(2), Vec(0)],
+        _ => return None,
+    })
+}
+
+/// Reads one action: its kind, flags, kind again and parameters. Returns
+/// `None` for a kind effects don't use.
+fn read_action(r: &mut ByteReader, soc_target_color: bool) -> Result<Option<PAction>, ReadError> {
+    let mut a = PAction {
+        kind: r.u32()?,
+        flags: r.u32()?,
+        ..Default::default()
+    };
+    r.u32()?; // type again
+    let Some(params) = action_params(a.kind, soc_target_color) else {
+        return Ok(None);
+    };
+    if a.kind == PA_TARGET_COLOR {
+        a.f[3] = 1.0; // timeTo, where the file has no time range
+    }
+    for &param in params {
+        match param {
+            Param::Domain(slot) => a.domain[slot] = read_domain(r)?,
+            Param::Vec(slot) => a.vec[slot] = read_vec(r)?,
+            Param::F(slot) => a.f[slot] = r.f32()?,
+            Param::U => a.u = r.u32()?,
+        }
+    }
+    Ok(Some(a))
+}
+
+/// Reads an effect's action list (particle_actions_collection_io.cpp): a
+/// count, then the actions. `soc_target_color` is for Shadow of Chernobyl's
+/// `PATargetColor`, which has no time range. Returns the actions if the list
+/// reads to its end, or nothing if it does not, or holds more than 256 actions
+/// or a kind effects don't use.
 fn read_actions(
     mut r: ByteReader,
     soc_target_color: bool,
@@ -624,129 +726,9 @@ fn read_actions(
         return Ok(None);
     }
     for _ in 0..count {
-        let mut a = PAction {
-            kind: r.u32()?,
-            flags: r.u32()?,
-            ..Default::default()
+        let Some(a) = read_action(&mut r, soc_target_color)? else {
+            return Ok(None);
         };
-        r.u32()?; // type again
-        match a.kind {
-            // Avoid: position; look_ahead, magnitude and epsilon. Bounce: position;
-            // oneMinusFriction, resilience and cutoffSqr.
-            PA_AVOID | PA_BOUNCE => {
-                a.domain[0] = read_domain(&mut r)?;
-                a.f[0] = r.f32()?;
-                a.f[1] = r.f32()?;
-                a.f[2] = r.f32()?;
-            }
-            PA_COPY_VERTEX_B => a.u = r.u32()?, // copy_pos
-            // Damping: damping; vlowSqr and vhighSqr.
-            PA_DAMPING => {
-                a.vec[0] = read_vec(&mut r)?;
-                a.f[0] = r.f32()?;
-                a.f[1] = r.f32()?;
-            }
-            // Explosion: center; velocity, magnitude, stdev, age and epsilon.
-            PA_EXPLOSION => {
-                a.vec[0] = read_vec(&mut r)?;
-                for i in 0..5 {
-                    a.f[i] = r.f32()?;
-                }
-            }
-            // Magnitude, epsilon and max_radius.
-            PA_FOLLOW | PA_GRAVITATE | PA_MATCH_VELOCITY => {
-                for i in 0..3 {
-                    a.f[i] = r.f32()?;
-                }
-            }
-            PA_GRAVITY => a.vec[0] = read_vec(&mut r)?, // direction
-            // Jet: center; acc; magnitude, epsilon and max_radius.
-            PA_JET => {
-                a.vec[0] = read_vec(&mut r)?;
-                a.domain[0] = read_domain(&mut r)?;
-                for i in 0..3 {
-                    a.f[i] = r.f32()?;
-                }
-            }
-            // Kill old: age_limit; kill_less_than.
-            PA_KILL_OLD => {
-                a.f[0] = r.f32()?;
-                a.u = r.u32()?;
-            }
-            PA_MOVE => {}
-            // OrbitLine: p, axis; magnitude, epsilon and max_radius. Vortex: center, axis;
-            // magnitude, epsilon and max_radius.
-            PA_ORBIT_LINE | PA_VORTEX => {
-                a.vec[0] = read_vec(&mut r)?;
-                a.vec[1] = read_vec(&mut r)?;
-                for i in 0..3 {
-                    a.f[i] = r.f32()?;
-                }
-            }
-            // Center; magnitude, epsilon and max_radius.
-            PA_ORBIT_POINT | PA_SCATTER => {
-                a.vec[0] = read_vec(&mut r)?;
-                for i in 0..3 {
-                    a.f[i] = r.f32()?;
-                }
-            }
-            PA_RANDOM_ACCEL | PA_RANDOM_DISPLACE | PA_RANDOM_VELOCITY => {
-                a.domain[0] = read_domain(&mut r)?
-            }
-            PA_RESTORE => a.f[0] = r.f32()?, // time_left
-            // Kill_inside; position or velocity.
-            PA_SINK | PA_SINK_VELOCITY => {
-                a.u = r.u32()?;
-                a.domain[0] = read_domain(&mut r)?;
-            }
-            PA_SOURCE => {
-                for i in 0..5 {
-                    a.domain[i] = read_domain(&mut r)?; // position, velocity, rot, size, colour
-                }
-                for i in 0..4 {
-                    a.f[i] = r.f32()?; // alpha, particle_rate, age, age_sigma
-                }
-                a.vec[0] = read_vec(&mut r)?; // parent_vel
-                a.f[4] = r.f32()?; // parent_motion
-            }
-            // Min_speed and max_speed.
-            PA_SPEED_LIMIT => {
-                a.f[0] = r.f32()?;
-                a.f[1] = r.f32()?;
-            }
-            // Target colour: color; alpha, scale, timeFrom and timeTo.
-            PA_TARGET_COLOR => {
-                a.vec[0] = read_vec(&mut r)?;
-                a.f[0] = r.f32()?;
-                a.f[1] = r.f32()?;
-                a.f[2] = 0.0;
-                a.f[3] = 1.0;
-                if !soc_target_color {
-                    a.f[2] = r.f32()?;
-                    a.f[3] = r.f32()?;
-                }
-            }
-            // Target size: size and scale.
-            PA_TARGET_SIZE => {
-                a.vec[0] = read_vec(&mut r)?;
-                a.vec[1] = read_vec(&mut r)?;
-            }
-            // Rot; scale, or velocity; scale.
-            PA_TARGET_ROTATE | PA_TARGET_ROTATE_D | PA_TARGET_VELOCITY | PA_TARGET_VELOCITY_D => {
-                a.vec[0] = read_vec(&mut r)?;
-                a.f[0] = r.f32()?;
-            }
-            // Turbulence: frequency, octaves, magnitude, epsilon and offset (age: f[3], at
-            // run time).
-            PA_TURBULENCE => {
-                a.f[0] = r.f32()?;
-                a.u = r.u32()?;
-                a.f[1] = r.f32()?;
-                a.f[2] = r.f32()?;
-                a.vec[0] = read_vec(&mut r)?;
-            }
-            _ => return Ok(None),
-        }
         out.push(a);
     }
     Ok(r.at_end().then_some(out))
