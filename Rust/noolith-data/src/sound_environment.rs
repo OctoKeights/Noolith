@@ -7,7 +7,7 @@
 //! snd_env geometry, and the triangle's front or back face (seen from above or
 //! below) names the preset.
 
-use crate::chunks::ByteReader;
+use crate::chunks::{ByteReader, ReadError};
 use crate::mesh::to_unreal;
 use crate::text::lower;
 
@@ -129,7 +129,7 @@ pub struct SoundEnvironmentLibrary {
 
 impl SoundEnvironmentLibrary {
     /// Parses senvironment.xr (one chunk per preset, ids 0, 1, 2, ...).
-    pub fn load(&mut self, data: &[u8]) -> Result<(), String> {
+    pub fn load(&mut self, data: &[u8]) -> Result<(), ReadError> {
         self.environments.clear();
         for mut r in ByteReader::new(data).sub_chunks() {
             let version = r.u32()?;
@@ -207,7 +207,11 @@ pub struct SoundEnvironmentGeometry {
 impl SoundEnvironmentGeometry {
     /// Parses level.snd_env, and resolves its preset names against the library.
     /// Returns an error on bad data.
-    pub fn load(&mut self, data: &[u8], library: &SoundEnvironmentLibrary) -> Result<(), String> {
+    pub fn load(
+        &mut self,
+        data: &[u8],
+        library: &SoundEnvironmentLibrary,
+    ) -> Result<(), ReadError> {
         self.tris.clear();
         self.grid.clear();
         let root = ByteReader::new(data);
@@ -287,14 +291,10 @@ impl SoundEnvironmentGeometry {
                 ((t.min_y - self.min_y) / CELL) as i32,
                 ((t.max_y - self.min_y) / CELL) as i32,
             );
-            let mut y = y0;
-            while y <= y1 && y < self.size_y {
-                let mut x = x0;
-                while x <= x1 && x < self.size_x {
+            for y in (y0..=y1).take_while(|&y| y < self.size_y) {
+                for x in (x0..=x1).take_while(|&x| x < self.size_x) {
                     self.grid[y as usize * self.size_x as usize + x as usize].push(i as u32);
-                    x += 1;
                 }
-                y += 1;
             }
         }
         Ok(())

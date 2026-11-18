@@ -3,7 +3,7 @@
 //! `Converter/NoolithData/src/LightAnimations.cpp` (OpenXRay
 //! xrEngine/LightAnimLibrary.cpp, `CLAItem` and `ELightAnimLibrary`).
 
-use crate::chunks::ByteReader;
+use crate::chunks::{ByteReader, ReadError};
 use crate::text::lower;
 use std::collections::BTreeMap;
 
@@ -107,7 +107,7 @@ impl LightAnimationLibrary {
         }
     }
 
-    fn read(data: &[u8]) -> Result<Option<Vec<LightAnimation>>, String> {
+    fn read(data: &[u8]) -> Result<Option<Vec<LightAnimation>>, ReadError> {
         let file = ByteReader::new(data);
         let mut version = 0u16;
         if let Some(mut chunk) = file.chunk(CHUNK_VERSION) {
@@ -117,8 +117,7 @@ impl LightAnimationLibrary {
             return Ok(None);
         };
         let mut items = Vec::new();
-        let mut id = 0u32;
-        while let Some(item) = list.chunk(id) {
+        for item in (0u32..).map_while(|id| list.chunk(id)) {
             let mut animation = LightAnimation::default();
             if let Some(mut common) = item.chunk(CHUNK_ITEM_COMMON) {
                 animation.name = lower(&common.string_z());
@@ -141,7 +140,6 @@ impl LightAnimationLibrary {
                 }
             }
             items.push(animation);
-            id += 1;
         }
         Ok(Some(items))
     }

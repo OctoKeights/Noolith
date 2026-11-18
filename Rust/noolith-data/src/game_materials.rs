@@ -8,7 +8,7 @@
 //! (`index_of_id` gives its index, as `CLevel::Load_GameSpecific_CFORM` does),
 //! and material pairs refer to materials by id too.
 
-use crate::chunks::ByteReader;
+use crate::chunks::{ByteReader, ReadError};
 use crate::text::lower;
 
 const GAMEMTLS_CHUNK_MTLS: u32 = 0x1002;
@@ -117,77 +117,87 @@ pub struct GameMaterialLibrary {
     pair_table: Vec<Option<usize>>,
 }
 
+/// Reads a material: its id and name, and the flags, physics, factors,
+/// flotation, injurious speed and density that it has chunks for.
+fn read_material(c: ByteReader) -> Result<GameMaterial, ReadError> {
+    let mut m = GameMaterial::default();
+    let mut main = c.require_chunk(GAMEMTL_CHUNK_MAIN, "game material main")?;
+    m.id = main.u32()?;
+    m.name = main.string_z();
+    if let Some(mut f) = c.chunk(GAMEMTL_CHUNK_FLAGS) {
+        m.flags = f.u32()?;
+    }
+    if let Some(mut p) = c.chunk(GAMEMTL_CHUNK_PHYSICS).filter(|p| p.size() >= 8) {
+        m.friction = p.f32()?;
+        m.damping = p.f32()?;
+    }
+    if let Some(mut f) = c.chunk(GAMEMTL_CHUNK_FACTORS).filter(|f| f.size() >= 16) {
+        m.shoot_factor = f.f32()?;
+        m.bounce_damage_factor = f.f32()?;
+        m.vis_transparency = f.f32()?;
+        m.sound_occlusion = f.f32()?;
+    }
+    if let Some(mut f) = c.chunk(GAMEMTL_CHUNK_FLOTATION).filter(|f| f.size() >= 4) {
+        m.flotation = f.f32()?;
+    }
+    if let Some(mut f) = c.chunk(GAMEMTL_CHUNK_INJURIOUS).filter(|f| f.size() >= 4) {
+        m.injurious_speed = f.f32()?;
+    }
+    if let Some(mut f) = c.chunk(GAMEMTL_CHUNK_DENSITY).filter(|f| f.size() >= 4) {
+        m.density_factor = f.f32()?;
+    }
+    Ok(m)
+}
+
+/// Reads a material pair: its two materials and its sound, particle and mark
+/// lists. The pair id, parent id and own-property mask follow the materials;
+/// the game uses the stored lists as they are.
+fn read_pair(c: ByteReader) -> Result<GameMaterialPair, ReadError> {
+    let mut p = GameMaterialPair::default();
+    let mut head = c.require_chunk(GAMEMTLPAIR_CHUNK_PAIR, "material pair")?;
+    p.mtl0 = head.u32()?;
+    p.mtl1 = head.u32()?;
+    if let Some(mut b) = c.chunk(GAMEMTLPAIR_CHUNK_BREAKING) {
+        p.breaking_sounds = split_list(&b.string_z());
+    }
+    if let Some(mut s) = c.chunk(GAMEMTLPAIR_CHUNK_STEP) {
+        p.step_sounds = split_list(&s.string_z());
+    }
+    if let Some(mut collide) = c.chunk(GAMEMTLPAIR_CHUNK_COLLIDE) {
+        p.collide_sounds = split_list(&collide.string_z());
+        p.collide_particles = split_list(&collide.string_z());
+        p.collide_marks = split_list(&collide.string_z());
+    }
+    Ok(p)
+}
+
 impl GameMaterialLibrary {
     /// Parses gamemtl.xr. Returns an error on malformed data.
-    pub fn load(&mut self, data: &[u8]) -> Result<(), String> {
+    pub fn load(&mut self, data: &[u8]) -> Result<(), ReadError> {
         self.materials.clear();
         self.pairs.clear();
         let root = ByteReader::new(data);
         if let Some(materials) = root.chunk(GAMEMTLS_CHUNK_MTLS) {
-            for c in materials.sub_chunks() {
-                let mut m = GameMaterial::default();
-                let mut main = c.require_chunk(GAMEMTL_CHUNK_MAIN, "game material main")?;
-                m.id = main.u32()?;
-                m.name = main.string_z();
-                if let Some(mut f) = c.chunk(GAMEMTL_CHUNK_FLAGS) {
-                    m.flags = f.u32()?;
-                }
-                if let Some(mut p) = c.chunk(GAMEMTL_CHUNK_PHYSICS).filter(|p| p.size() >= 8) {
-                    m.friction = p.f32()?;
-                    m.damping = p.f32()?;
-                }
-                if let Some(mut f) = c.chunk(GAMEMTL_CHUNK_FACTORS).filter(|f| f.size() >= 16) {
-                    m.shoot_factor = f.f32()?;
-                    m.bounce_damage_factor = f.f32()?;
-                    m.vis_transparency = f.f32()?;
-                    m.sound_occlusion = f.f32()?;
-                }
-                if let Some(mut f) = c.chunk(GAMEMTL_CHUNK_FLOTATION).filter(|f| f.size() >= 4) {
-                    m.flotation = f.f32()?;
-                }
-                if let Some(mut f) = c.chunk(GAMEMTL_CHUNK_INJURIOUS).filter(|f| f.size() >= 4) {
-                    m.injurious_speed = f.f32()?;
-                }
-                if let Some(mut f) = c.chunk(GAMEMTL_CHUNK_DENSITY).filter(|f| f.size() >= 4) {
-                    m.density_factor = f.f32()?;
-                }
-                self.materials.push(m);
-            }
+            self.materials = materials
+                .sub_chunks()
+                .map(read_material)
+                .collect::<Result<_, _>>()?;
         }
         if let Some(pairs) = root.chunk(GAMEMTLS_CHUNK_MTLS_PAIR) {
-            for c in pairs.sub_chunks() {
-                let mut p = GameMaterialPair::default();
-                let mut head = c.require_chunk(GAMEMTLPAIR_CHUNK_PAIR, "material pair")?;
-                p.mtl0 = head.u32()?;
-                p.mtl1 = head.u32()?;
-                // The pair id, parent id and own-property mask follow. The game uses the stored
-                // lists as they are.
-                if let Some(mut b) = c.chunk(GAMEMTLPAIR_CHUNK_BREAKING) {
-                    p.breaking_sounds = split_list(&b.string_z());
-                }
-                if let Some(mut s) = c.chunk(GAMEMTLPAIR_CHUNK_STEP) {
-                    p.step_sounds = split_list(&s.string_z());
-                }
-                if let Some(mut collide) = c.chunk(GAMEMTLPAIR_CHUNK_COLLIDE) {
-                    p.collide_sounds = split_list(&collide.string_z());
-                    p.collide_particles = split_list(&collide.string_z());
-                    p.collide_marks = split_list(&collide.string_z());
-                }
-                self.pairs.push(p);
-            }
+            self.pairs = pairs
+                .sub_chunks()
+                .map(read_pair)
+                .collect::<Result<_, _>>()?;
         }
         let count = self.materials.len();
-        self.pair_table = vec![None; count * count];
-        for i in 0..self.pairs.len() {
-            let (Some(a), Some(b)) = (
-                self.index_of_id(self.pairs[i].mtl0),
-                self.index_of_id(self.pairs[i].mtl1),
-            ) else {
-                continue;
-            };
-            self.pair_table[a * count + b] = Some(i);
-            self.pair_table[b * count + a] = Some(i);
+        let mut table = vec![None; count * count];
+        for (i, pair) in self.pairs.iter().enumerate() {
+            if let (Some(a), Some(b)) = (self.index_of_id(pair.mtl0), self.index_of_id(pair.mtl1)) {
+                table[a * count + b] = Some(i);
+                table[b * count + a] = Some(i);
+            }
         }
+        self.pair_table = table;
         Ok(())
     }
 
@@ -341,7 +351,7 @@ mod tests {
         );
         assert_eq!(
             library.load(&broken),
-            Err("missing chunk: game material main".to_string())
+            Err(ReadError::MissingChunk("game material main".to_string()))
         );
         library.load(b"").unwrap();
         assert!(library.materials().is_empty() && library.pairs().is_empty());
