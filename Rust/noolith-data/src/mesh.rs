@@ -5,9 +5,9 @@
 //! right and Z up (left-handed, like X-Ray, so triangle winding is unchanged).
 //! Please use `to_unreal` on X-Ray data.
 //!
-//! The .nmesh layout is little-endian. The Unreal loader
-//! (Source/Noolith/NoolithMeshLoader.cpp) reads the same layout, so please keep
-//! the two in sync and bump `NMESH_VERSION` on any change.
+//! The .nmesh layout is little-endian. `read_nmesh` and the Unreal loader
+//! (Source/Noolith/NoolithMeshLoader.cpp) read the same layout, so please keep
+//! the three in sync and bump `NMESH_VERSION` on any change.
 //!
 //! ```text
 //! NmeshHeader                  64 bytes
@@ -23,9 +23,10 @@
 //! strings: u16 byte length + bytes
 //! ```
 
-use crate::text::{format_g, lower, to_game_bytes};
+use crate::chunks::{ByteReader, ReadError};
+use crate::text::{format_g, from_game_bytes, lower, to_game_bytes};
 use std::collections::BTreeMap;
-use std::fmt::Write;
+use std::fmt::{self, Write};
 
 /// "NMSH".
 pub const NMESH_MAGIC: u32 = 0x4853_4D4E;
@@ -466,6 +467,205 @@ pub fn write_nmesh(mesh: &Mesh) -> Vec<u8> {
         bone.put(&mut out);
     }
     out
+}
+
+/// Why a .nmesh file could not be read. The messages are the Unreal loader's.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum NmeshError {
+    /// The file is shorter than a header, or doesn't start with "NMSH".
+    NotNmesh,
+    /// A version this reader doesn't know: the version.
+    OtherVersion(u32),
+    /// More vertices, indices or sections than a converted mesh has.
+    TooLarge,
+    /// The file ends before what its header says it holds.
+    Truncated,
+    /// A section reaches past the indices, or names a material that isn't
+    /// there.
+    SectionOutOfRange,
+    /// An index past the vertices.
+    IndexOutOfRange,
+}
+
+impl fmt::Display for NmeshError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            NmeshError::NotNmesh => f.write_str("not a .nmesh file"),
+            NmeshError::OtherVersion(version) => write!(
+                f,
+                "unsupported .nmesh version {version} (expected {NMESH_VERSION}); reconvert the game data"
+            ),
+            NmeshError::TooLarge => f.write_str("unreasonable mesh size"),
+            NmeshError::Truncated => f.write_str("truncated .nmesh file"),
+            NmeshError::SectionOutOfRange => f.write_str("section out of range"),
+            NmeshError::IndexOutOfRange => f.write_str("index out of range"),
+        }
+    }
+}
+
+impl std::error::Error for NmeshError {}
+
+impl From<ReadError> for NmeshError {
+    fn from(_: ReadError) -> Self {
+        NmeshError::Truncated
+    }
+}
+
+impl BlendMode {
+    /// The blend mode a .nmesh file's number stands for. As in the Unreal
+    /// loader, every value above 2 is Translucent.
+    pub fn from_u32(value: u32) -> BlendMode {
+        match value {
+            0 => BlendMode::Opaque,
+            1 => BlendMode::Masked,
+            _ => BlendMode::Translucent,
+        }
+    }
+}
+
+/// Reads a string as `put_string` writes it.
+fn read_string(r: &mut ByteReader) -> Result<String, ReadError> {
+    let length = r.u16()?;
+    Ok(from_game_bytes(r.read(usize::from(length))?))
+}
+
+impl NmeshVertex {
+    fn read(r: &mut ByteReader) -> Result<NmeshVertex, ReadError> {
+        Ok(NmeshVertex {
+            position: r.get()?,
+            normal: r.get()?,
+            tangent: r.get()?,
+            uv0: r.get()?,
+            uv1: r.get()?,
+            color: r.get()?,
+        })
+    }
+}
+
+impl NmeshSkin {
+    fn read(r: &mut ByteReader) -> Result<NmeshSkin, ReadError> {
+        Ok(NmeshSkin {
+            bones: r.get()?,
+            weights: r.get()?,
+        })
+    }
+}
+
+impl NmeshSection {
+    fn read(r: &mut ByteReader) -> Result<NmeshSection, ReadError> {
+        Ok(NmeshSection {
+            first_index: r.u32()?,
+            index_count: r.u32()?,
+            material_index: r.u32()?,
+        })
+    }
+}
+
+impl MeshMaterial {
+    fn read(r: &mut ByteReader) -> Result<MeshMaterial, ReadError> {
+        Ok(MeshMaterial {
+            shader: read_string(r)?,
+            textures: read_string(r)?,
+            blend: BlendMode::from_u32(r.u32()?),
+            flags: r.u32()?,
+        })
+    }
+}
+
+impl MeshBone {
+    fn read(r: &mut ByteReader) -> Result<MeshBone, ReadError> {
+        Ok(MeshBone {
+            name: read_string(r)?,
+            parent: r.get()?,
+            position: r.get()?,
+            rotation: r.get()?,
+        })
+    }
+}
+
+/// Reads `count` items of `size` bytes each, failing before it allocates if
+/// the file is too short for them.
+fn read_items<'a, T>(
+    r: &mut ByteReader<'a>,
+    count: u32,
+    size: usize,
+    read: impl Fn(&mut ByteReader<'a>) -> Result<T, ReadError>,
+) -> Result<Vec<T>, NmeshError> {
+    r.need_items(count as usize, size)?;
+    (0..count).map(|_| Ok(read(r)?)).collect()
+}
+
+/// Reads a .nmesh file as `write_nmesh` writes it, checking it as the Unreal
+/// loader does (`FNoolithMeshData::Parse`,
+/// Source/Noolith/NoolithMeshLoader.cpp).
+///
+/// The triangles keep the file's order, X-Ray's (Direct3D front faces,
+/// clockwise): each front end turns them into its own. The bounds in the
+/// header aren't kept: `compute_bounds` gives them from the vertices.
+pub fn read_nmesh(bytes: &[u8]) -> Result<Mesh, NmeshError> {
+    if bytes.len() < NMESH_HEADER_SIZE {
+        return Err(NmeshError::NotNmesh);
+    }
+    let mut r = ByteReader::new(bytes);
+    let [
+        magic,
+        version,
+        flags,
+        vertex_count,
+        index_count,
+        section_count,
+        material_count,
+        bone_count,
+    ] = r.get::<[u32; 8]>()?;
+    if magic != NMESH_MAGIC {
+        return Err(NmeshError::NotNmesh);
+    }
+    if version != NMESH_VERSION {
+        return Err(NmeshError::OtherVersion(version));
+    }
+    if vertex_count > 50_000_000 || index_count > 150_000_000 || section_count > 65_536 {
+        return Err(NmeshError::TooLarge);
+    }
+    // The bounds and the reserved words.
+    r.skip(NMESH_HEADER_SIZE - 8 * 4)?;
+    let vertices = read_items(&mut r, vertex_count, NMESH_VERTEX_SIZE, NmeshVertex::read)?;
+    let skin = if flags & NMESH_FLAG_SKINNED != 0 {
+        read_items(&mut r, vertex_count, NMESH_SKIN_SIZE, NmeshSkin::read)?
+    } else {
+        Vec::new()
+    };
+    let indices = read_items(&mut r, index_count, 4, ByteReader::u32)?;
+    let sections = read_items(
+        &mut r,
+        section_count,
+        NMESH_SECTION_SIZE,
+        NmeshSection::read,
+    )?;
+    // Materials and bones have strings, so the least each can be.
+    let materials = read_items(&mut r, material_count, 12, MeshMaterial::read)?;
+    let bones = read_items(&mut r, bone_count, 34, MeshBone::read)?;
+    let material_limit = materials.len().max(1);
+    for section in &sections {
+        let end = u64::from(section.first_index) + u64::from(section.index_count);
+        if end > indices.len() as u64 || section.material_index as usize >= material_limit {
+            return Err(NmeshError::SectionOutOfRange);
+        }
+    }
+    if indices
+        .iter()
+        .any(|&index| index as usize >= vertices.len())
+    {
+        return Err(NmeshError::IndexOutOfRange);
+    }
+    Ok(Mesh {
+        vertices,
+        skin,
+        indices,
+        sections,
+        materials,
+        bones,
+        flags,
+    })
 }
 
 const OPAQUE: BlendMode = BlendMode::Opaque;
@@ -1043,5 +1243,84 @@ mod tests {
                 && json.contains("\"doubleSided\":false")
         );
         assert!(write_glb(&Mesh::default()).len() > 100);
+    }
+
+    /// A mesh with every part a .nmesh holds: two sections, a skin, game text
+    /// and a bone.
+    fn full_mesh() -> Mesh {
+        let mut mesh = triangle("models\\model");
+        mesh.append(&triangle("def_shaders\\def_aref"));
+        for (i, vertex) in mesh.vertices.iter_mut().enumerate() {
+            vertex.tangent = [1.0, 0.0, 0.0, if i % 2 == 0 { 1.0 } else { -1.0 }];
+            vertex.uv1 = [0.25, 0.75];
+            vertex.color = [10, 20, 30, i as u8];
+        }
+        mesh.skin = vec![
+            NmeshSkin {
+                bones: [1, 2, 0, 0],
+                weights: [200, 55, 0, 0]
+            };
+            mesh.vertices.len()
+        ];
+        // A game string: each char one of the file's bytes ("дерево" in
+        // Windows-1251).
+        mesh.materials[1].textures = "textures/\u{e4}\u{e5}\u{f0}\u{e5}\u{e2}\u{ee}".to_string();
+        mesh.materials[1].blend = BlendMode::Masked;
+        mesh.materials[1].flags = MATERIAL_ADDITIVE;
+        mesh.bones.push(MeshBone {
+            name: "bip01_spine".to_string(),
+            parent: -1,
+            position: [1.0, 2.0, 3.0],
+            rotation: [0.0, 0.0, 0.0, 1.0],
+        });
+        mesh.flags = NMESH_FLAG_SKINNED | NMESH_FLAG_LIGHTMAP_UV;
+        mesh
+    }
+
+    #[test]
+    fn nmesh_reads_back_what_was_written() {
+        let mesh = full_mesh();
+        let data = write_nmesh(&mesh);
+        assert_eq!(read_nmesh(&data), Ok(mesh.clone()));
+        // Without a skin, the flag isn't set and no skin is read.
+        let mut plain = mesh;
+        plain.skin.clear();
+        plain.flags = NMESH_FLAG_VERTEX_COLOR;
+        assert_eq!(read_nmesh(&write_nmesh(&plain)), Ok(plain));
+        assert_eq!(
+            read_nmesh(&write_nmesh(&Mesh::default())),
+            Ok(Mesh::default())
+        );
+        // A blend this version doesn't write is Translucent, as Unreal takes it.
+        assert_eq!(BlendMode::from_u32(7), BlendMode::Translucent);
+    }
+
+    #[test]
+    fn nmesh_reader_refuses_what_unreal_refuses() {
+        let data = write_nmesh(&full_mesh());
+        let changed = |at: usize, value: u32| {
+            let mut copy = data.clone();
+            copy[at..at + 4].copy_from_slice(&value.to_le_bytes());
+            read_nmesh(&copy)
+        };
+        assert_eq!(read_nmesh(&data[..63]), Err(NmeshError::NotNmesh));
+        assert_eq!(changed(0, 0x4853_4D4F), Err(NmeshError::NotNmesh));
+        assert_eq!(changed(4, 2), Err(NmeshError::OtherVersion(2)));
+        assert_eq!(changed(12, 50_000_001), Err(NmeshError::TooLarge));
+        assert_eq!(changed(16, 150_000_001), Err(NmeshError::TooLarge));
+        assert_eq!(changed(20, 65_537), Err(NmeshError::TooLarge));
+        for end in [64, 100, data.len() - 1] {
+            assert_eq!(read_nmesh(&data[..end]), Err(NmeshError::Truncated));
+        }
+        // Past the vertices, the skin (six vertices) comes before the indices.
+        let indices = NMESH_HEADER_SIZE + 6 * (NMESH_VERTEX_SIZE + NMESH_SKIN_SIZE);
+        assert_eq!(changed(indices, 6), Err(NmeshError::IndexOutOfRange));
+        let sections = indices + 6 * 4;
+        assert_eq!(changed(sections + 4, 7), Err(NmeshError::SectionOutOfRange));
+        assert_eq!(changed(sections + 8, 2), Err(NmeshError::SectionOutOfRange));
+        assert_eq!(
+            NmeshError::OtherVersion(2).to_string(),
+            "unsupported .nmesh version 2 (expected 1); reconvert the game data"
+        );
     }
 }

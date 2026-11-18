@@ -34,6 +34,9 @@
   xiph/theora) and then `parity.sh`'s `video`.
 - The C++ core is the reference until it is replaced: fixes only there, and nothing deleted
   while Unreal builds against it.
+- `Rust/noolith-bevy` is the Bevy front end (`docs/BEVY_FRONT_END.md`), a workspace of its own
+  because Bevy comes from crates.io. Where crates.io can't be reached, `.github/workflows/
+  bevy.yml` is what builds and tests it: push, then fix what it reports.
 
 ## Hard rules
 - Never commit anything from the games (S.T.A.L.K.E.R., Anomaly) or converted from them: the

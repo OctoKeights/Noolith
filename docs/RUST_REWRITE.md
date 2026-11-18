@@ -5,6 +5,10 @@ configs, game rules, the script engine, the simulation, the UI's windows); Unrea
 plays what the core says and passes the player's input in. The C++ already had that shape (plain
 C++ core, Unreal as front end), so this is a port module by module, not a redesign.
 
+A second front end, on Bevy, is under way to take Unreal's place in time: see
+`docs/BEVY_FRONT_END.md`. It changes nothing here, since the core doesn't know which front end
+draws it.
+
 ## What moves and what stays
 
 | Now (C++) | Lines | Becomes |

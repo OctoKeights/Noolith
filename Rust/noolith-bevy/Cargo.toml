@@ -1,0 +1,31 @@
+# Noolith's level viewer on Bevy, the start of a front end in Rust alone (see
+# docs/BEVY_FRONT_END.md). A workspace of its own, so that the Unreal build and the main
+# workspace's checks don't take Bevy; .github/workflows/bevy.yml checks it.
+[package]
+name = "noolith-bevy"
+description = "A converted level drawn by Bevy with Solari's path-traced lighting: the start of Noolith's Rust front end."
+version = "0.1.0"
+authors = ["Sam Keightley <288668458+OctoKeights@users.noreply.github.com>"]
+edition = "2024"
+license = "MIT"
+publish = false
+
+[workspace]
+
+[dependencies]
+# Bevy's default features, with Solari's raytraced lighting and the free camera.
+bevy = { version = "0.20", features = ["bevy_solari", "free_camera"] }
+noolith-data = { path = "../noolith-data" }
+
+[features]
+# NVIDIA's DLSS Ray Reconstruction, to denoise Solari's lighting on an RTX GPU (Vulkan only).
+# Building it needs NVIDIA's DLSS SDK and the Vulkan SDK: see docs/BEVY_FRONT_END.md.
+dlss = ["bevy/dlss"]
+
+# Bevy is slow without optimisation, so it's optimised in debug builds too, while the
+# viewer's own code builds quickly (as Bevy's book suggests).
+[profile.dev]
+opt-level = 1
+
+[profile.dev.package."*"]
+opt-level = 3

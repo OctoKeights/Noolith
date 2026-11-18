@@ -1,0 +1,73 @@
+# Checks the Bevy viewer (Rust/noolith-bevy), a workspace of its own: formatting, Clippy and
+# its tests. If it fails, please run the same in Rust/noolith-bevy and fix what it reports.
+# The viewer itself needs a GPU with ray tracing, so it isn't run here, and its dlss feature
+# isn't built: that needs NVIDIA's DLSS SDK (Bevy's own mock of it leaves the code out).
+#
+# The Rust version is the one the other Rust checks use: please move them on together.
+name: Bevy viewer
+
+on:
+  push:
+    paths:
+      - "Rust/noolith-bevy/**"
+      - "Rust/noolith-data/**"
+      - "Rust/ogg-rs/**"
+      - "Rust/theora-rs/**"
+      - ".github/workflows/bevy.yml"
+  pull_request:
+    paths:
+      - "Rust/noolith-bevy/**"
+      - "Rust/noolith-data/**"
+      - "Rust/ogg-rs/**"
+      - "Rust/theora-rs/**"
+      - ".github/workflows/bevy.yml"
+
+permissions:
+  contents: read
+
+env:
+  RUST_VERSION: "1.99.0"
+  CARGO_TERM_COLOR: never
+  # No debug information: it would only make the build slower and bigger.
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  CARGO_PROFILE_TEST_DEBUG: "0"
+
+jobs:
+  check:
+    name: fmt, clippy and test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - name: Install the libraries Bevy links on Linux
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libasound2-dev libudev-dev libwayland-dev libxkbcommon-dev
+      - name: Install Rust
+        run: |
+          rustup toolchain install "$RUST_VERSION" --profile minimal --component clippy,rustfmt
+          rustup default "$RUST_VERSION"
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            Rust/noolith-bevy/target
+          key: bevy-${{ env.RUST_VERSION }}-${{ hashFiles('Rust/noolith-bevy/Cargo.lock', 'Rust/noolith-bevy/Cargo.toml') }}
+          restore-keys: bevy-${{ env.RUST_VERSION }}-
+      - name: Check the formatting
+        working-directory: Rust/noolith-bevy
+        run: cargo fmt --check
+      - name: Run Clippy
+        working-directory: Rust/noolith-bevy
+        run: cargo clippy --locked --all-targets -- -D warnings
+      - name: Run the tests
+        working-directory: Rust/noolith-bevy
+        run: cargo test --locked
+      # Until the viewer's Cargo.lock is committed, the one Cargo chose goes into the log, to be
+      # committed once it builds.
+      - name: Show the Cargo.lock Cargo chose
+        if: always()
+        run: |
+          git ls-files --error-unmatch Rust/noolith-bevy/Cargo.lock > /dev/null 2>&1 ||
+            cat Rust/noolith-bevy/Cargo.lock

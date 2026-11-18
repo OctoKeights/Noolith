@@ -1,9 +1,9 @@
 //! Textures: reading X-Ray's DDS and THM data, and writing Noolith texture
 //! files (`.ntex`). The port of `Converter/NoolithData/src/Texture.cpp`.
 //!
-//! The `.ntex` layout is little-endian. The Unreal loader
-//! (`Source/Noolith/NoolithTextureLoader.cpp`) reads the same layout, so please
-//! keep the two in step and raise [`NTEX_VERSION`] on any change.
+//! The `.ntex` layout is little-endian. [`read_ntex`] and the Unreal loader
+//! (`Source/Noolith/NoolithTextureLoader.cpp`) read the same layout, so please
+//! keep the three in step and raise [`NTEX_VERSION`] on any change.
 //!
 //! ```text
 //! header                   64 bytes
@@ -797,6 +797,165 @@ pub fn write_ntex(image: &TextureImage, role: TextureRole) -> Vec<u8> {
 }
 
 impl PixelFormat {
+    /// Whether the format is in 4x4 blocks (BC1 to BC7).
+    pub fn is_block_compressed(self) -> bool {
+        matches!(
+            self,
+            PixelFormat::Bc1
+                | PixelFormat::Bc2
+                | PixelFormat::Bc3
+                | PixelFormat::Bc4
+                | PixelFormat::Bc5
+                | PixelFormat::Bc7
+        )
+    }
+}
+
+/// A `.ntex` file, read: the image as it was written, its role, and whether
+/// its colour is sRGB.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Ntex {
+    /// The image, with its pixel data mip-major as in the file (`source_format`
+    /// is empty: the file doesn't keep it).
+    pub image: TextureImage,
+    pub role: TextureRole,
+    pub srgb: bool,
+}
+
+/// Why a `.ntex` file could not be read. The messages are the Unreal loader's
+/// where it has them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum NtexError {
+    /// The file is shorter than a header.
+    TooSmall,
+    /// The file doesn't start with "NTEX".
+    NotNtex,
+    /// A version this reader doesn't know: the version.
+    OtherVersion(u32),
+    /// A pixel format this version doesn't know: its number.
+    UnknownFormat(u32),
+    /// A kind of texture this version doesn't know: its number.
+    UnknownKind(u32),
+    /// A role this version doesn't know: its number.
+    UnknownRole(u32),
+    /// A cube map without six faces: how many it has.
+    CubeFaces(u32),
+    /// A side of 0, no mips, or more than 16 of them.
+    BadDimensions,
+    /// A block-compressed texture whose sides aren't multiples of 4.
+    NotBlocks { width: u32, height: u32 },
+    /// The file ends inside the mip table.
+    TruncatedMips,
+    /// The file ends before the mips' data.
+    TruncatedData,
+}
+
+impl fmt::Display for NtexError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            NtexError::TooSmall => f.write_str("file too small"),
+            NtexError::NotNtex => f.write_str("not a .ntex file"),
+            NtexError::OtherVersion(version) => write!(
+                f,
+                "unsupported .ntex version {version} (expected {NTEX_VERSION}); reconvert the game data"
+            ),
+            NtexError::UnknownFormat(format) => write!(f, "unknown pixel format {format}"),
+            NtexError::UnknownKind(kind) => write!(f, "unknown texture kind {kind}"),
+            NtexError::UnknownRole(role) => write!(f, "unknown texture role {role}"),
+            NtexError::CubeFaces(faces) => write!(f, "cube map with {faces} faces"),
+            NtexError::BadDimensions => f.write_str("bad dimensions or mip count"),
+            NtexError::NotBlocks { width, height } => write!(
+                f,
+                "block-compressed texture size {width}x{height} is not a multiple of 4"
+            ),
+            NtexError::TruncatedMips => f.write_str("truncated mip table"),
+            NtexError::TruncatedData => f.write_str("truncated pixel data"),
+        }
+    }
+}
+
+impl std::error::Error for NtexError {}
+
+/// Reads a `.ntex` file as `write_ntex` writes it, checking it as the Unreal
+/// loader does (`FNoolithTextureLoader::LoadFromMemory`,
+/// Source/Noolith/NoolithTextureLoader.cpp). What the loader refuses because
+/// Unreal can't draw it yet (volumes, a format the platform lacks) is read
+/// here: each front end decides what it draws.
+pub fn read_ntex(ntex: &[u8]) -> Result<Ntex, NtexError> {
+    let header = ntex
+        .first_chunk::<NTEX_HEADER_SIZE>()
+        .ok_or(NtexError::TooSmall)?;
+    let words = header.as_chunks::<4>().0;
+    let field = |index: usize| u32::from_le_bytes(words[index]);
+    if field(0) != NTEX_MAGIC {
+        return Err(NtexError::NotNtex);
+    }
+    if field(1) != NTEX_VERSION {
+        return Err(NtexError::OtherVersion(field(1)));
+    }
+    let format = PixelFormat::from_u32(field(2))
+        .filter(|format| *format != PixelFormat::Unknown)
+        .ok_or(NtexError::UnknownFormat(field(2)))?;
+    let kind = TextureKind::from_u32(field(3)).ok_or(NtexError::UnknownKind(field(3)))?;
+    let (width, height, depth, faces, mip_count, flags) =
+        (field(4), field(5), field(6), field(7), field(8), field(9));
+    let role = TextureRole::from_u32(field(10)).ok_or(NtexError::UnknownRole(field(10)))?;
+    if kind == TextureKind::Cube && faces != 6 {
+        return Err(NtexError::CubeFaces(faces));
+    }
+    if width == 0 || height == 0 || mip_count == 0 || mip_count > 16 {
+        return Err(NtexError::BadDimensions);
+    }
+    if format.is_block_compressed() && (width % 4 != 0 || height % 4 != 0) {
+        return Err(NtexError::NotBlocks { width, height });
+    }
+    let table_end = NTEX_HEADER_SIZE + mip_count as usize * NTEX_MIP_SIZE;
+    let table = ntex
+        .get(NTEX_HEADER_SIZE..table_end)
+        .ok_or(NtexError::TruncatedMips)?;
+    let mips: Vec<NtexMip> = table
+        .as_chunks::<NTEX_MIP_SIZE>()
+        .0
+        .iter()
+        .map(|entry| {
+            let words = entry.as_chunks::<4>().0;
+            let word = |index: usize| u32::from_le_bytes(words[index]);
+            NtexMip {
+                width: word(0),
+                height: word(1),
+                depth: word(2),
+                reserved: word(3),
+                data_size: u64::from(word(4)) | (u64::from(word(5)) << 32),
+            }
+        })
+        .collect();
+    let data_size = mips
+        .iter()
+        .try_fold(0u64, |sum, mip| sum.checked_add(mip.data_size))
+        .ok_or(NtexError::TruncatedData)?;
+    let data = usize::try_from(data_size)
+        .ok()
+        .and_then(|size| ntex.get(table_end..table_end.checked_add(size)?))
+        .ok_or(NtexError::TruncatedData)?;
+    Ok(Ntex {
+        image: TextureImage {
+            format,
+            kind,
+            width,
+            height,
+            depth,
+            faces,
+            mips,
+            data: data.to_vec(),
+            has_alpha: flags & NTEX_FLAG_HAS_ALPHA != 0,
+            source_format: String::new(),
+        },
+        role,
+        srgb: flags & NTEX_FLAG_SRGB != 0,
+    })
+}
+
+impl PixelFormat {
     /// Returns the format a `.ntex` file's number stands for, if it is one.
     pub fn from_u32(value: u32) -> Option<PixelFormat> {
         PixelFormat::ALL
@@ -838,6 +997,17 @@ impl PixelFormat {
 }
 
 impl TextureKind {
+    /// Returns the kind a `.ntex` file's number stands for, if it is one.
+    pub fn from_u32(value: u32) -> Option<TextureKind> {
+        [
+            TextureKind::Texture2D,
+            TextureKind::Cube,
+            TextureKind::Volume,
+        ]
+        .into_iter()
+        .find(|kind| *kind as u32 == value)
+    }
+
     /// `ToString(TextureKind)`.
     pub fn name(self) -> &'static str {
         match self {
@@ -1182,6 +1352,113 @@ mod tests {
                 TextureRole::BumpError.name()
             ),
             ("RGBA16F", "volume", "bump_error")
+        );
+    }
+
+    /// An image of the format with a mip per halving down to 1x1, every byte
+    /// its offset's low bits.
+    fn mipped(format: PixelFormat, kind: TextureKind, side: u32, faces: u32) -> TextureImage {
+        let block = matches!(format, PixelFormat::Bc1 | PixelFormat::Bc4);
+        let mut image = TextureImage {
+            format,
+            kind,
+            width: side,
+            height: side,
+            faces,
+            has_alpha: true,
+            ..TextureImage::default()
+        };
+        let mut size = side;
+        while size > 0 {
+            let blocks = u64::from(size.div_ceil(4));
+            let bytes = if block {
+                blocks * blocks * 8
+            } else {
+                u64::from(size * size * 4)
+            };
+            image.mips.push(NtexMip {
+                width: size,
+                height: size,
+                depth: 1,
+                reserved: 0,
+                data_size: bytes * u64::from(faces),
+            });
+            size /= 2;
+        }
+        let total: u64 = image.mips.iter().map(|mip| mip.data_size).sum();
+        image.data = (0..total).map(|i| i as u8).collect();
+        image
+    }
+
+    #[test]
+    fn ntex_reads_back_what_was_written() {
+        for (image, role) in [
+            (
+                mipped(PixelFormat::Bc1, TextureKind::Texture2D, 64, 1),
+                TextureRole::Diffuse,
+            ),
+            (
+                mipped(PixelFormat::Rgba8, TextureKind::Cube, 16, 6),
+                TextureRole::Sky,
+            ),
+            (
+                mipped(PixelFormat::Bc4, TextureKind::Texture2D, 8, 1),
+                TextureRole::Mask,
+            ),
+        ] {
+            let read = read_ntex(&write_ntex(&image, role)).unwrap();
+            assert_eq!(read.image, image);
+            assert_eq!(read.role, role);
+            assert_eq!(read.srgb, is_srgb_role(role));
+        }
+        // Bytes after the mips' data are left alone.
+        let image = mipped(PixelFormat::G8, TextureKind::Texture2D, 2, 1);
+        let mut file = write_ntex(&image, TextureRole::Lightmap);
+        file.push(9);
+        assert_eq!(read_ntex(&file).unwrap().image.data, image.data);
+    }
+
+    #[test]
+    fn ntex_reader_refuses_what_unreal_refuses() {
+        let file = write_ntex(
+            &mipped(PixelFormat::Bc7, TextureKind::Texture2D, 8, 1),
+            TextureRole::Diffuse,
+        );
+        let changed = |at: usize, value: u32| {
+            let mut copy = file.clone();
+            copy[at..at + 4].copy_from_slice(&value.to_le_bytes());
+            read_ntex(&copy)
+        };
+        assert_eq!(read_ntex(&file[..63]), Err(NtexError::TooSmall));
+        assert_eq!(changed(0, 0), Err(NtexError::NotNtex));
+        assert_eq!(changed(4, 2), Err(NtexError::OtherVersion(2)));
+        assert_eq!(changed(8, 0), Err(NtexError::UnknownFormat(0)));
+        assert_eq!(changed(8, 11), Err(NtexError::UnknownFormat(11)));
+        assert_eq!(changed(12, 3), Err(NtexError::UnknownKind(3)));
+        assert_eq!(changed(12, 1), Err(NtexError::CubeFaces(1)));
+        assert_eq!(changed(16, 0), Err(NtexError::BadDimensions));
+        assert_eq!(changed(32, 17), Err(NtexError::BadDimensions));
+        assert_eq!(
+            changed(16, 6),
+            Err(NtexError::NotBlocks {
+                width: 6,
+                height: 8
+            })
+        );
+        assert_eq!(changed(40, 9), Err(NtexError::UnknownRole(9)));
+        assert_eq!(read_ntex(&file[..80]), Err(NtexError::TruncatedMips));
+        assert_eq!(
+            read_ntex(&file[..file.len() - 1]),
+            Err(NtexError::TruncatedData)
+        );
+        assert_eq!(changed(64 + 16, u32::MAX), Err(NtexError::TruncatedData));
+        assert_eq!(
+            NtexError::NotBlocks {
+                width: 6,
+                height: 8
+            }
+            .to_string(),
+            "block-compressed texture size 6x8 is not a multiple of 4"
         );
     }
 }

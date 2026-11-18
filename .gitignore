@@ -57,3 +57,4 @@ desktop.ini
 
 # Rust build output
 Rust/target/
+Rust/noolith-bevy/target/
