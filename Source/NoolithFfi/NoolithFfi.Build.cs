@@ -62,6 +62,11 @@ public class NoolithFfi : ModuleRules
 		// library is built without one of its own. (Environment, not EnvironmentVariables: that
 		// one is a StringDictionary, from an assembly the rules aren't compiled against.)
 		Start.Environment["NOOLITH_LUAJIT_EXTERNAL"] = "1";
+		// Under Visual Studio's build, rustc takes these as a developer prompt's and links with
+		// the LIB it inherits, which hasn't the Windows SDK's libraries (LNK1181 on kernel32.lib).
+		// Without them it finds Visual Studio and the SDK itself, as from a plain command line.
+		Start.Environment.Remove("VCINSTALLDIR");
+		Start.Environment.Remove("VSTEL_MSBuildProjectFullPath");
 		Start.UseShellExecute = false;
 		Start.RedirectStandardOutput = true;
 		Start.RedirectStandardError = true;
