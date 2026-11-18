@@ -2206,10 +2206,10 @@ pub trait ComboBoxExt: Window {
             *cb.list.borrow_mut() = Some(list);
         }
         let (line_frame, line, frame, list) = (
-            part(&cb.line_frame).unwrap(),
-            part(&cb.line).unwrap(),
-            part(&cb.frame).unwrap(),
-            part(&cb.list).unwrap(),
+            part(&cb.line_frame).expect("a combo box's line frame"),
+            part(&cb.line).expect("a combo box's line"),
+            part(&cb.frame).expect("a combo box's frame"),
+            part(&cb.list).expect("a combo box's list"),
         );
         // `CUIComboBox::InitComboBox`: the line is a frame line (Call of Pripyat's
         // names first, then Shadow of Chernobyl's and Clear Sky's), and the list's rows
@@ -2274,7 +2274,8 @@ pub trait ComboBoxExt: Window {
         if part(&cb.list).is_none() {
             self.init_combo_box(self.get_wnd_pos(), self.get_wnd_size().x);
         }
-        let item = part(&cb.list).unwrap().add_text_item(text);
+        let list = part(&cb.list).expect("a combo box's list");
+        let item = list.add_text_item(text);
         item.li().tag.set(tag as isize);
         if cb.current.get() < 0 {
             self.set_item_idx(0);

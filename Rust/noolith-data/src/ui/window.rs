@@ -1663,7 +1663,8 @@ impl TextLines {
         let mut current: Vec<u8> = Vec::new();
         fn flush(out: &mut [Line], current: &mut Vec<u8>, color: Color) {
             if !current.is_empty() {
-                out.last_mut().unwrap().parts.push(SubLine {
+                let line = out.last_mut().expect("the text has a line to add to");
+                line.parts.push(SubLine {
                     text: from_game_bytes(current),
                     color,
                 });
