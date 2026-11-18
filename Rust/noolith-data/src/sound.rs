@@ -8,6 +8,7 @@
 //! (https://github.com/OctoKeights/rustb-vorbis), which gives the same samples.
 
 use rustb_vorbis::{Pi, Vorbis};
+use std::fmt;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SoundParams {
@@ -35,34 +36,57 @@ impl Default for SoundParams {
     }
 }
 
+/// Why a sound could not be decoded. The messages are the C++'s.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SoundError {
+    /// No bytes, or more than stb_vorbis takes (2 GB).
+    EmptyOrTooLarge,
+    /// stb_vorbis's error code.
+    NotVorbis(i32),
+    NoAudio,
+}
+
+impl fmt::Display for SoundError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            SoundError::EmptyOrTooLarge => f.write_str("empty or too large"),
+            SoundError::NotVorbis(code) => write!(f, "not a valid Ogg Vorbis file ({code})"),
+            SoundError::NoAudio => f.write_str("no audio"),
+        }
+    }
+}
+
+impl std::error::Error for SoundError {}
+
+/// For the callers that still report errors as text.
+impl From<SoundError> for String {
+    fn from(error: SoundError) -> String {
+        error.to_string()
+    }
+}
+
 fn u32_at(bytes: &[u8], at: usize) -> u32 {
     u32::from_le_bytes([bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]])
 }
 
-fn f32_at(bytes: &[u8], at: usize) -> f32 {
-    f32::from_bits(u32_at(bytes, at))
+/// Splits a little-endian u32 off the front of `bytes`.
+fn split_u32(bytes: &[u8]) -> Option<(u32, &[u8])> {
+    let (value, rest) = bytes.split_first_chunk::<4>()?;
+    Some((u32::from_le_bytes(*value), rest))
 }
 
 /// Returns the second packet of the first logical stream: the Vorbis comment
 /// header.
 fn read_comment_packet(ogg: &[u8]) -> Option<Vec<u8>> {
-    let mut pos = 0usize;
+    let mut rest = ogg;
     let mut packet_index = 0;
     let mut current: Vec<u8> = Vec::new();
-    while pos + 27 <= ogg.len() && &ogg[pos..pos + 4] == b"OggS" {
-        let segments = usize::from(ogg[pos + 26]);
-        if pos + 27 + segments > ogg.len() {
-            return None;
-        }
-        let lacing = &ogg[pos + 27..pos + 27 + segments];
-        let mut data = pos + 27 + segments;
+    while rest.len() >= 27 && rest.starts_with(b"OggS") {
+        let (lacing, mut body) = rest[27..].split_at_checked(usize::from(rest[26]))?;
         for &length in lacing {
-            let length = usize::from(length);
-            if data + length > ogg.len() {
-                return None;
-            }
-            current.extend_from_slice(&ogg[data..data + length]);
-            data += length;
+            let (data, after) = body.split_at_checked(usize::from(length))?;
+            current.extend_from_slice(data);
+            body = after;
             if length < 255 {
                 // The end of the packet.
                 if packet_index == 1 {
@@ -72,9 +96,23 @@ fn read_comment_packet(ogg: &[u8]) -> Option<Vec<u8>> {
                 current.clear();
             }
         }
-        pos = data;
+        rest = body;
     }
     None
+}
+
+/// Returns X-Ray's comment from a Vorbis comment header: the first comment,
+/// if it is at least four bytes (its version).
+fn xray_comment(packet: &[u8]) -> Option<&[u8]> {
+    let rest = packet.strip_prefix(b"\x03vorbis")?;
+    let (vendor, rest) = split_u32(rest)?;
+    let rest = rest.get(vendor as usize..)?;
+    let (count, rest) = split_u32(rest)?;
+    let (length, rest) = split_u32(rest)?;
+    if count == 0 || length < 4 {
+        return None;
+    }
+    rest.get(..length as usize)
 }
 
 /// A whole sound, decoded.
@@ -98,13 +136,13 @@ impl DecodedSound {
 }
 
 /// Decodes a whole .ogg file.
-pub fn decode_ogg(ogg: &[u8]) -> Result<DecodedSound, String> {
+pub fn decode_ogg(ogg: &[u8]) -> Result<DecodedSound, SoundError> {
     if ogg.is_empty() || ogg.len() > 0x7FFF_FFFF {
-        return Err("empty or too large".to_string());
+        return Err(SoundError::EmptyOrTooLarge);
     }
     // stb_vorbis with its own pi, in C++, as Sound.cpp builds it.
     let mut vorbis = Vorbis::open_with_pi(ogg, Pi::FloatCpp)
-        .map_err(|error| format!("not a valid Ogg Vorbis file ({})", error.code()))?;
+        .map_err(|error| SoundError::NotVorbis(error.code()))?;
     let info = vorbis.info();
     let length = vorbis.stream_length_in_samples();
     // The C++ reserves the length the file claims, and a broken file can claim
@@ -120,7 +158,7 @@ pub fn decode_ogg(ogg: &[u8]) -> Result<DecodedSound, String> {
         samples.extend_from_slice(&buffer[..frames * info.channels]);
     }
     if samples.is_empty() {
-        return Err("no audio".to_string());
+        return Err(SoundError::NoAudio);
     }
     Ok(DecodedSound {
         channels: info.channels as i32,
@@ -133,46 +171,28 @@ pub fn decode_ogg(ogg: &[u8]) -> Result<DecodedSound, String> {
 /// Reads the X-Ray parameters from an .ogg file's comment header.
 pub fn read_ogg_params(ogg: &[u8]) -> SoundParams {
     let mut params = SoundParams::default();
-    let Some(p) = read_comment_packet(ogg) else {
-        return params;
-    };
-    if p.len() < 7 + 4 || p[0] != 3 || &p[1..7] != b"vorbis" {
-        return params;
-    }
-    let mut at = 7usize;
-    let vendor = u32_at(&p, at) as usize;
-    at = at.saturating_add(4).saturating_add(vendor);
-    if at.saturating_add(8) > p.len() || u32_at(&p, at) == 0 {
-        return params;
-    }
-    at += 4;
-    let length = u32_at(&p, at) as usize;
-    at += 4;
-    if at.saturating_add(length) > p.len() || length < 4 {
-        return params;
-    }
-    let c = &p[at..at + length];
-    let version = u32_at(c, 0);
-    if version == 1 && length >= 16 {
-        params.min_dist = f32_at(c, 4);
-        params.max_dist = f32_at(c, 8);
-        params.game_type = u32_at(c, 12);
-        params.max_ai_dist = params.max_dist;
-        params.from_file = true;
-    } else if version == 2 && length >= 20 {
-        params.min_dist = f32_at(c, 4);
-        params.max_dist = f32_at(c, 8);
-        params.base_volume = f32_at(c, 12);
-        params.game_type = u32_at(c, 16);
-        params.max_ai_dist = params.max_dist;
-        params.from_file = true;
-    } else if version >= 3 && length >= 24 {
-        params.min_dist = f32_at(c, 4);
-        params.max_dist = f32_at(c, 8);
-        params.base_volume = f32_at(c, 12);
-        params.game_type = u32_at(c, 16);
-        params.max_ai_dist = f32_at(c, 20);
-        params.from_file = true;
+    let packet = read_comment_packet(ogg).unwrap_or_default();
+    if let Some(comment) = xray_comment(&packet) {
+        let word = |at: usize| u32_at(comment, at);
+        let float = |at: usize| f32::from_bits(word(at));
+        // The base volume, game type and AI distance, as far as the version has
+        // them.
+        let read = match word(0) {
+            1 if comment.len() >= 16 => Some((None, word(12), None)),
+            2 if comment.len() >= 20 => Some((Some(float(12)), word(16), None)),
+            3.. if comment.len() >= 24 => Some((Some(float(12)), word(16), Some(float(20)))),
+            _ => None,
+        };
+        if let Some((base_volume, game_type, max_ai_dist)) = read {
+            params.min_dist = float(4);
+            params.max_dist = float(8);
+            if let Some(base_volume) = base_volume {
+                params.base_volume = base_volume;
+            }
+            params.game_type = game_type;
+            params.max_ai_dist = max_ai_dist.unwrap_or(params.max_dist);
+            params.from_file = true;
+        }
     }
     if params.min_dist.is_nan()
         || params.min_dist <= 0.0
@@ -328,11 +348,10 @@ mod tests {
         assert_eq!(sound.params, read_ogg_params(chirp));
         assert!(sound.samples.iter().any(|&sample| sample.abs() > 1000));
 
-        assert_eq!(decode_ogg(&[]).err().as_deref(), Some("empty or too large"));
-        assert_eq!(
-            decode_ogg(b"RIFF....WAVE").err().as_deref(),
-            Some("not a valid Ogg Vorbis file (30)")
-        );
+        assert_eq!(decode_ogg(&[]), Err(SoundError::EmptyOrTooLarge));
+        let not_vorbis = decode_ogg(b"RIFF....WAVE").unwrap_err();
+        assert_eq!(not_vorbis, SoundError::NotVorbis(30));
+        assert_eq!(not_vorbis.to_string(), "not a valid Ogg Vorbis file (30)");
         // Its headers alone: a sound with nothing in it.
         let mut vorbis = Vorbis::open(chirp).unwrap();
         vorbis.seek_start().unwrap();
