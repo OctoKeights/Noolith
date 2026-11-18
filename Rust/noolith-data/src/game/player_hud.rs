@@ -27,6 +27,56 @@ fn read_vec3(ini: &Ini, section: &str, line: &str, out: &mut [f32; 3]) {
     }
 }
 
+/// The hands' and the item's places, for the normal screen and the wide (16:9)
+/// one (`hud_item_measures::load`).
+fn read_measures(ini: &Ini, section: &str, monolithic: bool) -> [HudMeasures; 2] {
+    let read = |line: &str, v: &mut [f32; 3]| read_vec3(ini, section, line, v);
+    let mut normal = HudMeasures::default();
+    if monolithic {
+        // The whole model sits in front of the camera
+        // (`hud_item_measures::load_monolithic`).
+        read("position", &mut normal.item_position);
+        read("orientation", &mut normal.item_orientation);
+        return [normal, normal];
+    }
+    read("hands_position", &mut normal.hands_position);
+    read("hands_orientation", &mut normal.hands_orientation);
+    read("item_position", &mut normal.item_position);
+    read("item_orientation", &mut normal.item_orientation);
+    let mut wide = normal;
+    if ini.line_exist(section, "hands_position_16x9") {
+        read("hands_position_16x9", &mut wide.hands_position);
+        read("hands_orientation_16x9", &mut wide.hands_orientation);
+    }
+    [normal, wide]
+}
+
+/// The `anm_` lines' motions ("ak74_draw", a comment may follow), or, where
+/// there are none (Shadow of Chernobyl), the fixed names of the model's motions
+/// (`CWeapon::animGet`).
+fn read_animations(ini: &Ini, section: &str) -> BTreeMap<String, String> {
+    let mut anims = BTreeMap::new();
+    if let Some(section) = ini.find_section(section) {
+        for item in &section.data {
+            if item.has_value && item.name.starts_with("anm_") {
+                anims.insert(item.name.clone(), get_item(&item.value, 0, ','));
+            }
+        }
+    }
+    if anims.is_empty() {
+        for (key, name) in [
+            ("anm_show", "draw"),
+            ("anm_hide", "holster"),
+            ("anm_idle", "idle"),
+            ("anm_reload", "reload"),
+            ("anm_shots", "shoot"),
+        ] {
+            anims.insert(key.to_string(), name.to_string());
+        }
+    }
+    anims
+}
+
 /// Returns the model's game path as the converter names it, without an
 /// extension.
 fn model_path(path: &str) -> String {
@@ -225,60 +275,7 @@ impl PlayerHud {
             d.attach_place = strtol(place).0;
         }
 
-        let mut normal = HudMeasures::default();
-        if d.monolithic {
-            // The whole model sits in front of the camera
-            // (`hud_item_measures::load_monolithic`).
-            read_vec3(&ini, hud_section, "position", &mut normal.item_position);
-            read_vec3(
-                &ini,
-                hud_section,
-                "orientation",
-                &mut normal.item_orientation,
-            );
-            d.measures = [normal, normal];
-        } else {
-            read_vec3(
-                &ini,
-                hud_section,
-                "hands_position",
-                &mut normal.hands_position,
-            );
-            read_vec3(
-                &ini,
-                hud_section,
-                "hands_orientation",
-                &mut normal.hands_orientation,
-            );
-            read_vec3(
-                &ini,
-                hud_section,
-                "item_position",
-                &mut normal.item_position,
-            );
-            read_vec3(
-                &ini,
-                hud_section,
-                "item_orientation",
-                &mut normal.item_orientation,
-            );
-            let mut wide = normal;
-            if ini.line_exist(hud_section, "hands_position_16x9") {
-                read_vec3(
-                    &ini,
-                    hud_section,
-                    "hands_position_16x9",
-                    &mut wide.hands_position,
-                );
-                read_vec3(
-                    &ini,
-                    hud_section,
-                    "hands_orientation_16x9",
-                    &mut wide.hands_orientation,
-                );
-            }
-            d.measures = [normal, wide];
-        }
+        d.measures = read_measures(&ini, hud_section, d.monolithic);
         if let Some(bone) = ini.read_string(hud_section, "fire_bone") {
             d.fire_bone = bone.to_string();
             read_vec3(&ini, hud_section, "fire_point", &mut d.fire_point);
@@ -288,28 +285,7 @@ impl PlayerHud {
             read_vec3(&ini, hud_section, "shell_point", &mut d.shell_point);
         }
 
-        if let Some(section) = ini.find_section(hud_section) {
-            for item in &section.data {
-                if item.has_value && item.name.starts_with("anm_") {
-                    d.anims
-                        .insert(item.name.clone(), get_item(&item.value, 0, ','));
-                    // "ak74_draw" (a comment may follow).
-                }
-            }
-        }
-        if d.anims.is_empty() {
-            // Shadow of Chernobyl: the motions in the model have fixed names
-            // (`CWeapon::animGet`).
-            for (key, name) in [
-                ("anm_show", "draw"),
-                ("anm_hide", "holster"),
-                ("anm_idle", "idle"),
-                ("anm_reload", "reload"),
-                ("anm_shots", "shoot"),
-            ] {
-                d.anims.insert(key.to_string(), name.to_string());
-            }
-        }
+        d.anims = read_animations(&ini, hud_section);
         let d = Rc::new(d);
         self.described.insert(hud_section.to_string(), d.clone());
         Some(d)
