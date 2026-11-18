@@ -817,7 +817,7 @@ pub fn read_level(
     }
     {
         let slots: Vec<Mutex<&mut LevelCell>> = level.cells.iter_mut().map(Mutex::new).collect();
-        parallel_for(slots.len(), threads, |i| {
+        parallel_for::<String, _>(slots.len(), threads, |i| {
             slots[i]
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -973,7 +973,7 @@ pub fn write_level(
     let put = |slot: &Mutex<Vec<u8>>, data: Vec<u8>| {
         *slot.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = data
     };
-    parallel_for(n_cells + n_trees + level.collision.len(), threads, |i| {
+    parallel_for::<String, _>(n_cells + n_trees + level.collision.len(), threads, |i| {
         if i < n_cells {
             put(&cell_files[i], write_nmesh(&level.cells[i].mesh));
             if write_glb_too {
