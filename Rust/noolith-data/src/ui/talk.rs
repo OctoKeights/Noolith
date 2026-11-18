@@ -138,10 +138,8 @@ fn add_new_answers(this: &dyn Window) {
         xml_init::init_window(&xml, &path, 0, &*item, true);
         let min_height = talk_attribute(&xml, &path, "min_height", 15.0);
         let footer = talk_attribute(&xml, &path, "bottom_footer", 0.0);
-        let text =
-            xml_init::create_static(&xml, &format!("{}:content_text", path), Some(&*item), 0);
-        let name =
-            xml_init::create_static(&xml, &format!("{}:name_caption", path), Some(&*item), 0);
+        let text = xml_init::create_static(&xml, &format!("{path}:content_text"), Some(&*item), 0);
+        let name = xml_init::create_static(&xml, &format!("{path}:name_caption"), Some(&*item), 0);
         if answer.iconed {
             // The caption above the text, and the item's or the money's icon beside it.
             let words = if answer.caption.is_empty() {
@@ -159,7 +157,7 @@ fn add_new_answers(this: &dyn Window) {
             if let Some(name) = &name {
                 name.set_text("");
             }
-            let icon_path = format!("{}:msg_icon", path);
+            let icon_path = format!("{path}:msg_icon");
             if xml.node_exist(&icon_path, 0)
                 && !answer.texture.is_empty()
                 && let Some(icon) = xml_init::create_static(&xml, &icon_path, Some(&*item), 0)
@@ -235,8 +233,8 @@ fn rebuild_questions(this: &dyn Window) {
         item.set_auto_delete(true);
         xml_init::init_window(&xml, path, 0, &*item, true);
         let text =
-            xml_init::create_3t_button(&xml, &format!("{}:content_text", path), Some(&*item), 0);
-        let number = xml_init::create_static(&xml, &format!("{}:num_text", path), Some(&*item), 0);
+            xml_init::create_3t_button(&xml, &format!("{path}:content_text"), Some(&*item), 0);
+        let number = xml_init::create_static(&xml, &format!("{path}:num_text"), Some(&*item), 0);
         let place = d.shown_questions.borrow().len() + 1;
         if let Some(number) = number.filter(|_| place <= 10) {
             number.set_text(&format!("{}.", if place == 10 { 0 } else { place }));

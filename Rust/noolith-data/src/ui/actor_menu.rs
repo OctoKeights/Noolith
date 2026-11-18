@@ -936,7 +936,7 @@ fn free_hands(actor: &ActorRef, item: &ItemRef) {
 
 fn init_sounds(d: &ActorMenuData, xml: &XmlReader) {
     for (i, name) in SOUNDS.iter().enumerate() {
-        d.sounds.borrow_mut()[i] = xml.read(&format!("action_sounds:{}", name), 0, "");
+        d.sounds.borrow_mut()[i] = xml.read(&format!("action_sounds:{name}"), 0, "");
     }
 }
 
@@ -1189,13 +1189,7 @@ fn apply_mode(this: &dyn Window) {
     if d.soc_layout.get() {
         // One of the three windows. The parts each has of its own stand in for the
         // shared ones.
-        let mode = if trading {
-            2
-        } else if searching {
-            1
-        } else {
-            0
-        };
+        let mode = if trading { 2 } else { usize::from(searching) };
         for (i, m) in d.soc_modes.iter().enumerate() {
             show(&m.wnd, i == mode);
         }
@@ -1657,7 +1651,7 @@ fn quick_slot_at(d: &ActorMenuData, abs_pos: Vec2) -> i32 {
 }
 
 fn clear_quick_slots(actor: &ActorRef, section: &str) {
-    for s in actor.borrow_mut().quick_slots.iter_mut() {
+    for s in &mut actor.borrow_mut().quick_slots {
         if s == section {
             s.clear();
         }
@@ -2541,7 +2535,7 @@ fn fill_quick_list(d: &ActorMenuData, actor: &Actor) {
                     count = count.wrapping_add(i.portions.max(1));
                 }
             }
-            cell.set_count_text(&format!("x{}", count));
+            cell.set_count_text(&format!("x{count}"));
         }
     }
 }

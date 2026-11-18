@@ -33,9 +33,9 @@ fn translate(id: &str) -> String {
 /// Makes a page's background: a frame (`CUIFrameWindow`) when its texture has
 /// the nine pieces, or else a static.
 fn create_background(xml: &XmlReader, path: &str, parent: &dyn Window) -> Option<Wnd> {
-    let texture = xml.read(&format!("{}:texture", path), 0, "");
+    let texture = xml.read(&format!("{path}:texture"), 0, "");
     if !texture.is_empty()
-        && with_ui(|ui| ui.textures.find(&format!("{}_back", texture)).is_some()).unwrap_or(false)
+        && with_ui(|ui| ui.textures.find(&format!("{texture}_back")).is_some()).unwrap_or(false)
     {
         return xml_init::create_frame_window(xml, path, Some(parent));
     }
@@ -233,7 +233,7 @@ fn look_of(d: &MapWndData, kind: &str) -> SpotLook {
     let xml = d.spots_xml.borrow().clone();
     if let Some(xml) = xml.filter(|_| !kind.is_empty()) {
         // `CMapLocation::LoadSpot`: the type's `level_map` names the spot to draw.
-        let spot_name = xml.read_attrib(&format!("{}:level_map", kind), 0, "spot", "");
+        let spot_name = xml.read_attrib(&format!("{kind}:level_map"), 0, "spot", "");
         let spot = if spot_name.is_empty() {
             None
         } else {
@@ -244,8 +244,8 @@ fn look_of(d: &MapWndData, kind: &str) -> SpotLook {
                 xml.read_attrib_flt_of(spot, "width", 19.0),
                 xml.read_attrib_flt_of(spot, "height", 19.0),
             );
-            look.texture = xml.read(&format!("{}:texture", spot_name), 0, "");
-            let texture = xml.navigate_to_node(&format!("{}:texture", spot_name), 0);
+            look.texture = xml.read(&format!("{spot_name}:texture"), 0, "");
+            let texture = xml.navigate_to_node(&format!("{spot_name}:texture"), 0);
             if texture.is_some() {
                 let part = |name: &str| (xml.read_attrib_int_of(texture, name, 255) & 255) as Color;
                 look.color = (part("a") << 24) | (part("r") << 16) | (part("g") << 8) | part("b");
@@ -993,10 +993,10 @@ pub fn pda_wnd_update(this: &dyn Window) {
     let d = data::<PdaWndData>(this);
     let (year, month, day, hour, minute) = split_time(d.game_time.get());
     if let Some(clock) = part(&d.clock) {
-        clock.set_text(&format!("{:02}:{:02}", hour, minute));
+        clock.set_text(&format!("{hour:02}:{minute:02}"));
     }
     if let Some(period) = part(&d.period) {
-        period.set_text(&format!("{:02}.{:02}.{:04}", day, month, year));
+        period.set_text(&format!("{day:02}.{month:02}.{year:04}"));
     }
     let actor = d.actor.borrow().clone();
     if let Some(actor) = actor {
@@ -1020,7 +1020,7 @@ pub fn pda_wnd_update(this: &dyn Window) {
             } else {
                 "RU".to_string()
             };
-            money_value.set_text(&format!("{} {}", money, currency));
+            money_value.set_text(&format!("{money} {currency}"));
         }
     }
     window_update(this);

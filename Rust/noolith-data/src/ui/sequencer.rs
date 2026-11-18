@@ -255,7 +255,7 @@ impl Item {
             let main_wnd = node.child("main_wnd", 0);
             for i in 0..main_wnd.map_or(0, |m| m.child_count("auto_static")) {
                 let Some(st) = wnd
-                    .find_child(&format!("auto_static_{}", i))
+                    .find_child(&format!("auto_static_{i}"))
                     .filter(|st| try_data::<StaticData>(&**st).is_some())
                 else {
                     continue;

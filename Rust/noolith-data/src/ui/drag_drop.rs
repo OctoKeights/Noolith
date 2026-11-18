@@ -967,10 +967,8 @@ fn draw_cell_grid(d: &DragDropListData, client: &Rect, capacity: Vec2i) {
                 let ci = c.ci();
                 if ci.mark.get() {
                     2
-                } else if ci.selected.get() {
-                    1
                 } else {
-                    0
+                    i32::from(ci.selected.get())
                 }
             });
             let quad = DrawQuad {

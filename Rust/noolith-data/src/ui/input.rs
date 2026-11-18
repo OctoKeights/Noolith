@@ -288,7 +288,7 @@ impl KeyBindings {
                 self.bind(
                     words[1],
                     key_code_from_name(words[2]),
-                    if words[0] == "bind" { 0 } else { 1 },
+                    i32::from(words[0] != "bind"),
                 );
             }
         }
@@ -341,7 +341,7 @@ impl KeyBindings {
             "unbindall" => self.unbind_all(),
             "unbind" | "unbind_sec" => {
                 if words.len() >= 2 {
-                    self.unbind(words[1], if first == "unbind" { 0 } else { 1 });
+                    self.unbind(words[1], i32::from(first != "unbind"));
                 }
             }
             "bind" | "bind_sec" => {
@@ -349,7 +349,7 @@ impl KeyBindings {
                     self.bind(
                         words[1],
                         key_code_from_name(words[2]),
-                        if first == "bind" { 0 } else { 1 },
+                        i32::from(first != "bind"),
                     );
                 }
             }

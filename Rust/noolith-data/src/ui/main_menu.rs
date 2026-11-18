@@ -317,7 +317,7 @@ pub trait ShniagaExt: Window {
         xml_init::init_window(xml, path, 0, this, true);
         xml_init::init_static(
             xml,
-            &format!("{}:shniaga:magnifire", path),
+            &format!("{path}:shniaga:magnifire"),
             0,
             &*d.magnifier,
             true,
@@ -328,14 +328,7 @@ pub trait ShniagaExt: Window {
         // Without that pass, it stays unseen (as X-Ray's does with the pass off), and
         // only marks where a click selects.
         d.magnifier.set_visible(false);
-        xml_init::init_static(
-            xml,
-            &format!("{}:shniaga", path),
-            0,
-            &*d.shniaga,
-            true,
-            false,
-        );
+        xml_init::init_static(xml, &format!("{path}:shniaga"), 0, &*d.shniaga, true, false);
         // The optional wheels and gratings.
         for (node, target) in [
             ("left_anim", &d.anims[0]),
@@ -343,7 +336,7 @@ pub trait ShniagaExt: Window {
             ("left_grating", &d.gratings[0]),
             ("right_grating", &d.gratings[1]),
         ] {
-            let node_path = format!("{}:shniaga:{}", path, node);
+            let node_path = format!("{path}:shniaga:{node}");
             if !xml.node_exist(&node_path, 0) {
                 continue;
             }
@@ -353,9 +346,9 @@ pub trait ShniagaExt: Window {
             xml_init::init_static(xml, &node_path, 0, &*s, true, false);
             *target.borrow_mut() = Some(s);
         }
-        xml_init::init_scroll_view(xml, &format!("{}:buttons_region", path), 0, &*d.view);
+        xml_init::init_scroll_view(xml, &format!("{path}:buttons_region"), 0, &*d.view);
         d.offset
-            .set(xml.read_flt(&format!("{}:shniaga:magnifire:y_offset", path), 0, 0.0));
+            .set(xml.read_flt(&format!("{path}:shniaga:magnifire:y_offset"), 0, 0.0));
 
         if !state.level_loaded {
             create_list(

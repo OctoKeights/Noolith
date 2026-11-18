@@ -504,16 +504,16 @@ pub trait HudExt: Window {
         }
 
         for i in 0..4 {
-            let slot = format!("quick_slot{}", i);
+            let slot = format!("quick_slot{i}");
             let icon = xml_init::create_static(&xml, &slot, Some(this), 0);
             if let Some(icon) = &icon {
                 icon.set_stretch_texture(true);
                 *d.quick_counters[i].borrow_mut() =
-                    xml_init::create_static(&xml, &format!("{}:counter", slot), Some(&**icon), 0);
+                    xml_init::create_static(&xml, &format!("{slot}:counter"), Some(&**icon), 0);
             }
             *d.quick_icons[i].borrow_mut() = icon;
             *d.quick_texts[i].borrow_mut() =
-                xml_init::create_static(&xml, &format!("{}_text", slot), Some(this), 0);
+                xml_init::create_static(&xml, &format!("{slot}_text"), Some(this), 0);
         }
 
         // `CUIHudStatesWnd`: the panel in the bottom right.
@@ -688,7 +688,7 @@ pub trait HudExt: Window {
                 color_argb(100, 255, 255, 255)
             });
             if let Some(counter) = counter {
-                counter.set_text(&format!("x{}", count));
+                counter.set_text(&format!("x{count}"));
                 counter.show(true);
                 counter.set_texture_color(if count != 0 {
                     WHITE

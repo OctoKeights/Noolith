@@ -691,7 +691,7 @@ impl GameUi {
             first.wnd.set_text(&text("st_no_active_task"));
             return;
         }
-        let shown = if one { 0 } else { 1 };
+        let shown = usize::from(!one);
         first.wnd.set_text(&text(&title[shown]));
         let second = self.add_custom_static("secondary_task", true);
         second.wnd.set_text(&text(if one && two {
