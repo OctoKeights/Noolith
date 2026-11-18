@@ -29,8 +29,8 @@ and its checks stay as they were. `noolith-data`'s rule of no third-party crates
 Bevy belongs to the front end, not to the core.
 
 `.github/workflows/bevy.yml` checks the viewer on every change to it or to `noolith-data`. It
-runs `cargo fmt`, Clippy and the tests, then Clippy again with the DLSS code compiled in
-(NVIDIA's SDK mocked). Only a machine with a ray-tracing GPU can run the viewer itself.
+runs `cargo fmt`, Clippy and the tests. It can't build the `dlss` feature, which needs
+NVIDIA's SDK, and only a machine with a ray-tracing GPU can run the viewer itself.
 
 ## Running it
 
