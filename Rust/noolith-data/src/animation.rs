@@ -28,11 +28,50 @@
 //! Key values are bone-local (relative to the parent bone), like `MeshBone`
 //! bind poses.
 
-use crate::chunks::ByteReader;
+use crate::chunks::{ByteReader, ReadError};
 use crate::mesh::{put_string, to_unreal};
 use crate::ogf::xray_rotation_to_unreal_quat;
 use crate::text::lower;
 use std::collections::BTreeMap;
+use std::fmt;
+
+/// Why motions could not be read. The messages are the C++'s.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum MotionError {
+    /// The data ends early, or a chunk it needs is missing.
+    Read(ReadError),
+    /// A motion parameter version past 4.
+    UnsupportedVersion(u16),
+    /// 0x3FFF motions or more.
+    TooManyMotions,
+}
+
+impl fmt::Display for MotionError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            MotionError::Read(error) => error.fmt(f),
+            MotionError::UnsupportedVersion(version) => {
+                write!(f, "unsupported motion parameter version {version}")
+            }
+            MotionError::TooManyMotions => f.write_str("too many motions"),
+        }
+    }
+}
+
+impl std::error::Error for MotionError {}
+
+impl From<ReadError> for MotionError {
+    fn from(error: ReadError) -> MotionError {
+        MotionError::Read(error)
+    }
+}
+
+/// For the callers that still report errors as text.
+impl From<MotionError> for String {
+    fn from(error: MotionError) -> String {
+        error.to_string()
+    }
+}
 
 /// "NANM".
 pub const NANIM_MAGIC: u32 = 0x4D4E_414E;
@@ -145,22 +184,21 @@ struct Def {
     falloff: f32,
 }
 
-/// Reads motions from an .omf file or a skinned .ogf (`OGF_S_SMPARAMS` +
-/// `OGF_S_MOTIONS`). Returns an empty set if the data has none, and an error on
-/// corrupt data.
-pub fn read_motions(file: &[u8]) -> Result<AnimationSet, String> {
-    let mut set = AnimationSet::default();
-    let root = ByteReader::new(file);
-    let (Some(mut params), Some(motions)) = (root.chunk(OGF_S_SMPARAMS), root.chunk(OGF_S_MOTIONS))
-    else {
-        return Ok(set);
-    };
-
-    // Partitions: bone names with their track index in the motion data.
-    let version = params.u16()?;
-    if version > 4 {
-        return Err(format!("unsupported motion parameter version {version}"));
+impl Def {
+    /// Gives a motion the speed, blending and flags of its definition.
+    fn apply(&self, motion: &mut AnimationMotion) {
+        motion.flags = self.flags;
+        motion.part_or_bone = self.part_or_bone;
+        motion.speed = self.speed;
+        motion.power = self.power;
+        motion.accrue = self.accrue;
+        motion.falloff = self.falloff;
     }
+}
+
+/// Reads the partitions (bone names with their track index in the motion
+/// data) into `set`: its parts, and its tracks' bone names by index.
+fn read_parts(params: &mut ByteReader, set: &mut AnimationSet) -> Result<(), ReadError> {
     let part_count = params.u16()?;
     let mut track_names: BTreeMap<u32, String> = BTreeMap::new();
     for _ in 0..part_count {
@@ -177,19 +215,19 @@ pub fn read_motions(file: &[u8]) -> Result<AnimationSet, String> {
         }
         set.parts.push(part);
     }
-    set.tracks = vec![
-        String::new();
-        track_names
-            .keys()
-            .next_back()
-            .map(|&last| last as usize + 1)
-            .unwrap_or(0)
-    ];
+    let track_count = track_names
+        .keys()
+        .next_back()
+        .map_or(0, |&last| last as usize + 1);
+    set.tracks = vec![String::new(); track_count];
     for (index, name) in track_names {
         set.tracks[index as usize] = name;
     }
+    Ok(())
+}
 
-    // Motion definitions (speed, blending, flags), matched to motions by name.
+/// Reads the motion definitions (speed, blending, flags), by motion name.
+fn read_defs(params: &mut ByteReader, version: u16) -> Result<BTreeMap<String, Def>, ReadError> {
     let mut defs: BTreeMap<String, Def> = BTreeMap::new();
     let def_count = params.u16()?;
     for _ in 0..def_count {
@@ -215,11 +253,94 @@ pub fn read_motions(file: &[u8]) -> Result<AnimationSet, String> {
         }
         defs.insert(name, def);
     }
+    Ok(defs)
+}
+
+/// Reads one bone's keys in a motion of `frames` frames: its rotations
+/// (`CKeyQR`, one if they are absent) and its translations (`CKeyQT16` or
+/// `CKeyQT8`, scaled and offset, or one if they are absent).
+fn read_track(r: &mut ByteReader, frames: usize) -> Result<AnimationTrack, ReadError> {
+    let mut track = AnimationTrack::default();
+    let flags = r.u8()?;
+    let rotation_keys = if flags & FL_R_KEY_ABSENT != 0 {
+        1
+    } else {
+        r.u32()?; // crc
+        frames
+    };
+    r.need_items(rotation_keys, 8)?;
+    track.rotations.reserve(rotation_keys);
+    for _ in 0..rotation_keys {
+        let q = [
+            f32::from(r.i16()?) * KEY_QUANT_I,
+            f32::from(r.i16()?) * KEY_QUANT_I,
+            f32::from(r.i16()?) * KEY_QUANT_I,
+            f32::from(r.i16()?) * KEY_QUANT_I,
+        ];
+        track.rotations.push(xray_quat_to_unreal(&q));
+    }
+    if flags & FL_T_KEY_PRESENT == 0 {
+        let init: [f32; 3] = r.get()?;
+        let v = to_unreal(init[0], init[1], init[2]);
+        track.translations.push([v.x, v.y, v.z]);
+        return Ok(track);
+    }
+    r.u32()?; // crc
+    let wide = flags & FL_T_KEY_16_IS_BIT != 0;
+    r.need_items(frames, if wide { 6 } else { 3 })?;
+    let mut raw: Vec<[f32; 3]> = Vec::with_capacity(frames);
+    for _ in 0..frames {
+        if wide {
+            raw.push([
+                f32::from(r.i16()?),
+                f32::from(r.i16()?),
+                f32::from(r.i16()?),
+            ]);
+        } else {
+            raw.push([
+                f32::from(r.u8()? as i8),
+                f32::from(r.u8()? as i8),
+                f32::from(r.u8()? as i8),
+            ]);
+        }
+    }
+    let size: [f32; 3] = r.get()?;
+    let init: [f32; 3] = r.get()?;
+    track.translations = raw
+        .iter()
+        .map(|t| {
+            let v = to_unreal(
+                t[0] * size[0] + init[0],
+                t[1] * size[1] + init[1],
+                t[2] * size[2] + init[2],
+            );
+            [v.x, v.y, v.z]
+        })
+        .collect();
+    Ok(track)
+}
+
+/// Reads motions from an .omf file or a skinned .ogf (`OGF_S_SMPARAMS` +
+/// `OGF_S_MOTIONS`). Returns an empty set if the data has none, and an error on
+/// corrupt data.
+pub fn read_motions(file: &[u8]) -> Result<AnimationSet, MotionError> {
+    let mut set = AnimationSet::default();
+    let root = ByteReader::new(file);
+    let (Some(mut params), Some(motions)) = (root.chunk(OGF_S_SMPARAMS), root.chunk(OGF_S_MOTIONS))
+    else {
+        return Ok(set);
+    };
+    let version = params.u16()?;
+    if version > 4 {
+        return Err(MotionError::UnsupportedVersion(version));
+    }
+    read_parts(&mut params, &mut set)?;
+    let defs = read_defs(&mut params, version)?;
 
     // Motions: chunk 0 is the count, and chunks 1..count the motions.
     let motion_count = motions.require_chunk(0, "motion count")?.u32()?;
     if motion_count >= 0x3FFF {
-        return Err("too many motions".to_string());
+        return Err(MotionError::TooManyMotions);
     }
     for m in 0..motion_count {
         let mut r = motions.require_chunk(m + 1, "motion")?;
@@ -229,74 +350,12 @@ pub fn read_motions(file: &[u8]) -> Result<AnimationSet, String> {
             ..AnimationMotion::default()
         };
         if let Some(def) = defs.get(&motion.name) {
-            motion.flags = def.flags;
-            motion.part_or_bone = def.part_or_bone;
-            motion.speed = def.speed;
-            motion.power = def.power;
-            motion.accrue = def.accrue;
-            motion.falloff = def.falloff;
+            def.apply(&mut motion);
         }
         let frames = motion.frames as usize;
-        for _ in 0..set.tracks.len() {
-            let mut track = AnimationTrack::default();
-            let flags = r.u8()?;
-            let rotation_keys = if flags & FL_R_KEY_ABSENT != 0 {
-                1
-            } else {
-                frames
-            };
-            if flags & FL_R_KEY_ABSENT == 0 {
-                r.u32()?; // crc
-            }
-            r.need_items(rotation_keys, 8)?; // CKeyQR
-            track.rotations.reserve(rotation_keys);
-            for _ in 0..rotation_keys {
-                let q = [
-                    f32::from(r.i16()?) * KEY_QUANT_I,
-                    f32::from(r.i16()?) * KEY_QUANT_I,
-                    f32::from(r.i16()?) * KEY_QUANT_I,
-                    f32::from(r.i16()?) * KEY_QUANT_I,
-                ];
-                track.rotations.push(xray_quat_to_unreal(&q));
-            }
-            if flags & FL_T_KEY_PRESENT != 0 {
-                r.u32()?; // crc
-                let wide = flags & FL_T_KEY_16_IS_BIT != 0;
-                r.need_items(frames, if wide { 6 } else { 3 })?; // CKeyQT16 / CKeyQT8
-                let mut raw: Vec<[f32; 3]> = Vec::with_capacity(frames);
-                for _ in 0..frames {
-                    if wide {
-                        raw.push([
-                            f32::from(r.i16()?),
-                            f32::from(r.i16()?),
-                            f32::from(r.i16()?),
-                        ]);
-                    } else {
-                        raw.push([
-                            f32::from(r.u8()? as i8),
-                            f32::from(r.u8()? as i8),
-                            f32::from(r.u8()? as i8),
-                        ]);
-                    }
-                }
-                let size: [f32; 3] = r.get()?;
-                let init: [f32; 3] = r.get()?;
-                track.translations.reserve(raw.len());
-                for t in &raw {
-                    let v = to_unreal(
-                        t[0] * size[0] + init[0],
-                        t[1] * size[1] + init[1],
-                        t[2] * size[2] + init[2],
-                    );
-                    track.translations.push([v.x, v.y, v.z]);
-                }
-            } else {
-                let init: [f32; 3] = r.get()?;
-                let v = to_unreal(init[0], init[1], init[2]);
-                track.translations.push([v.x, v.y, v.z]);
-            }
-            motion.tracks.push(track);
-        }
+        motion.tracks = (0..set.tracks.len())
+            .map(|_| read_track(&mut r, frames))
+            .collect::<Result<_, _>>()?;
         set.motions.push(motion);
     }
     Ok(set)
@@ -464,7 +523,7 @@ mod tests {
         let mut newer = omf();
         newer[8] = 5;
         assert_eq!(
-            read_motions(&newer).err(),
+            read_motions(&newer).err().map(|error| error.to_string()),
             Some("unsupported motion parameter version 5".to_string())
         );
     }
