@@ -384,6 +384,25 @@ pub enum MessageBoxStyle {
     YesNoCopy,
 }
 
+impl MessageBoxStyle {
+    /// The style a template's `type` names.
+    fn from_name(name: &str) -> Option<MessageBoxStyle> {
+        Some(match name {
+            "ok" => MessageBoxStyle::Ok,
+            "info" => MessageBoxStyle::Info,
+            "yes_no" => MessageBoxStyle::YesNo,
+            "yes_no_cancel" => MessageBoxStyle::YesNoCancel,
+            "yes_no_copy" => MessageBoxStyle::YesNoCopy,
+            "direct_ip" => MessageBoxStyle::DirectIp,
+            "ra_login" => MessageBoxStyle::RaLogin,
+            "password" => MessageBoxStyle::Password,
+            "quit_windows" => MessageBoxStyle::QuitWindows,
+            "quit_game" => MessageBoxStyle::QuitGame,
+            _ => return None,
+        })
+    }
+}
+
 type Part = RefCell<Option<Wnd>>;
 
 fn part(p: &Part) -> Option<Wnd> {
@@ -411,6 +430,122 @@ pub struct MessageBoxData {
     edit_password: Part,
     edit_user_password: Part,
     edit_login: Part,
+}
+
+/// A button of a message box's template, if the template has it.
+fn message_box_button(
+    this: &dyn Window,
+    xml: &XmlReader,
+    template_name: &str,
+    node: &str,
+) -> Option<Wnd> {
+    let path = format!("{template_name}:{node}");
+    if !xml.node_exist(&path, 0) {
+        return None;
+    }
+    let b: Wnd = Button3t::new(node);
+    b.set_auto_delete(true);
+    this.attach_child(&b);
+    xml_init::init_3t_button(xml, &path, 0, &*b);
+    b.set_window_name(node);
+    Some(b)
+}
+
+/// An edit box of a message box's template, with its caption, if the template
+/// has it.
+fn message_box_edit(
+    this: &dyn Window,
+    xml: &XmlReader,
+    template_name: &str,
+    node: &str,
+    caption: &str,
+) -> Option<Wnd> {
+    let caption_path = format!("{template_name}:{caption}");
+    if xml.node_exist(&caption_path, 0) {
+        let cap: Wnd = Static::new(caption);
+        cap.set_auto_delete(true);
+        this.attach_child(&cap);
+        xml_init::init_static(xml, &caption_path, 0, &*cap, true, false);
+    }
+    let path = format!("{template_name}:{node}");
+    if !xml.node_exist(&path, 0) {
+        return None;
+    }
+    let e: Wnd = EditBox::new(node);
+    e.set_auto_delete(true);
+    this.attach_child(&e);
+    xml_init::init_edit_box(xml, &path, 0, &*e);
+    Some(e)
+}
+
+/// The buttons and edit boxes of the message box's style.
+fn make_message_box_controls(
+    this: &dyn Window,
+    mb: &MessageBoxData,
+    xml: &XmlReader,
+    template_name: &str,
+) {
+    let make_button = |node: &str| message_box_button(this, xml, template_name, node);
+    let make_edit =
+        |node: &str, caption: &str| message_box_edit(this, xml, template_name, node, caption);
+    match mb.style.get() {
+        MessageBoxStyle::Ok | MessageBoxStyle::Info => {
+            *mb.button_yes_ok.borrow_mut() = make_button("button_ok")
+        }
+        MessageBoxStyle::YesNo | MessageBoxStyle::QuitWindows | MessageBoxStyle::QuitGame => {
+            *mb.button_yes_ok.borrow_mut() = make_button("button_yes");
+            *mb.button_no.borrow_mut() = make_button("button_no");
+        }
+        MessageBoxStyle::YesNoCancel => {
+            *mb.button_yes_ok.borrow_mut() = make_button("button_yes");
+            *mb.button_no.borrow_mut() = make_button("button_no");
+            *mb.button_cancel.borrow_mut() = make_button("button_cancel");
+        }
+        MessageBoxStyle::YesNoCopy => {
+            *mb.button_yes_ok.borrow_mut() = make_button("button_yes");
+            *mb.button_no.borrow_mut() = make_button("button_no");
+            *mb.button_copy.borrow_mut() = make_button("button_copy");
+        }
+        MessageBoxStyle::DirectIp => {
+            *mb.button_yes_ok.borrow_mut() = make_button("button_yes");
+            *mb.button_no.borrow_mut() = make_button("button_no");
+            *mb.edit_host.borrow_mut() = make_edit("edit_host", "cap_host");
+            *mb.edit_password.borrow_mut() = make_edit("edit_password", "cap_password");
+        }
+        MessageBoxStyle::RaLogin => {
+            *mb.button_yes_ok.borrow_mut() = make_button("button_yes");
+            *mb.button_no.borrow_mut() = make_button("button_no");
+            *mb.edit_user_password.borrow_mut() =
+                make_edit("edit_user_password", "cap_user_password");
+            *mb.edit_login.borrow_mut() = make_edit("edit_login", "cap_login");
+        }
+        MessageBoxStyle::Password => {
+            *mb.button_yes_ok.borrow_mut() = make_button("button_yes");
+            *mb.button_no.borrow_mut() = make_button("button_no");
+            *mb.edit_password.borrow_mut() = make_edit("edit_password", "cap_password");
+        }
+    }
+}
+
+/// The keys: Enter for yes or ok, and Escape for no or cancel (or ok alone).
+fn set_message_box_keys(mb: &MessageBoxData) {
+    let (yes_ok, no, cancel) = (
+        part(&mb.button_yes_ok),
+        part(&mb.button_no),
+        part(&mb.button_cancel),
+    );
+    if let Some(yes_ok) = &yes_ok {
+        yes_ok.add_accelerator(DIK_RETURN);
+        yes_ok.add_accelerator(DIK_NUMPADENTER);
+        if no.is_none() && cancel.is_none() {
+            yes_ok.add_accelerator(DIK_ESCAPE);
+        }
+    }
+    if let Some(cancel) = &cancel {
+        cancel.add_accelerator(DIK_ESCAPE);
+    } else if let Some(no) = &no {
+        no.add_accelerator(DIK_ESCAPE);
+    }
 }
 
 /// `CUIMessageBox`'s methods that are not virtual.
@@ -464,111 +599,18 @@ pub trait MessageBoxExt: Window {
         }
         xml_init::init_static(&xml, template_name, 0, this, true, false);
         let kind = xml.read_attrib(template_name, 0, "type", "");
-        match kind.as_str() {
-            "ok" => mb.style.set(MessageBoxStyle::Ok),
-            "info" => mb.style.set(MessageBoxStyle::Info),
-            "yes_no" => mb.style.set(MessageBoxStyle::YesNo),
-            "yes_no_cancel" => mb.style.set(MessageBoxStyle::YesNoCancel),
-            "yes_no_copy" => mb.style.set(MessageBoxStyle::YesNoCopy),
-            "direct_ip" => mb.style.set(MessageBoxStyle::DirectIp),
-            "ra_login" => mb.style.set(MessageBoxStyle::RaLogin),
-            "password" => mb.style.set(MessageBoxStyle::Password),
-            "quit_windows" => mb.style.set(MessageBoxStyle::QuitWindows),
-            "quit_game" => mb.style.set(MessageBoxStyle::QuitGame),
-            _ => {
-                with_ui(|ui| {
-                    ui.warn(&format!(
-                        "message_box.xml template {template_name} has an unknown type {kind}"
-                    ))
-                });
-            }
+        if let Some(style) = MessageBoxStyle::from_name(&kind) {
+            mb.style.set(style);
+        } else {
+            with_ui(|ui| {
+                ui.warn(&format!(
+                    "message_box.xml template {template_name} has an unknown type {kind}"
+                ))
+            });
         }
 
-        let make_button = |node: &str| -> Option<Wnd> {
-            let path = format!("{template_name}:{node}");
-            if !xml.node_exist(&path, 0) {
-                return None;
-            }
-            let b: Wnd = Button3t::new(node);
-            b.set_auto_delete(true);
-            this.attach_child(&b);
-            xml_init::init_3t_button(&xml, &path, 0, &*b);
-            b.set_window_name(node);
-            Some(b)
-        };
-        let make_edit = |node: &str, caption: &str| -> Option<Wnd> {
-            let caption_path = format!("{template_name}:{caption}");
-            if xml.node_exist(&caption_path, 0) {
-                let cap: Wnd = Static::new(caption);
-                cap.set_auto_delete(true);
-                this.attach_child(&cap);
-                xml_init::init_static(&xml, &caption_path, 0, &*cap, true, false);
-            }
-            let path = format!("{template_name}:{node}");
-            if !xml.node_exist(&path, 0) {
-                return None;
-            }
-            let e: Wnd = EditBox::new(node);
-            e.set_auto_delete(true);
-            this.attach_child(&e);
-            xml_init::init_edit_box(&xml, &path, 0, &*e);
-            Some(e)
-        };
-        match mb.style.get() {
-            MessageBoxStyle::Ok | MessageBoxStyle::Info => {
-                *mb.button_yes_ok.borrow_mut() = make_button("button_ok")
-            }
-            MessageBoxStyle::YesNo | MessageBoxStyle::QuitWindows | MessageBoxStyle::QuitGame => {
-                *mb.button_yes_ok.borrow_mut() = make_button("button_yes");
-                *mb.button_no.borrow_mut() = make_button("button_no");
-            }
-            MessageBoxStyle::YesNoCancel => {
-                *mb.button_yes_ok.borrow_mut() = make_button("button_yes");
-                *mb.button_no.borrow_mut() = make_button("button_no");
-                *mb.button_cancel.borrow_mut() = make_button("button_cancel");
-            }
-            MessageBoxStyle::YesNoCopy => {
-                *mb.button_yes_ok.borrow_mut() = make_button("button_yes");
-                *mb.button_no.borrow_mut() = make_button("button_no");
-                *mb.button_copy.borrow_mut() = make_button("button_copy");
-            }
-            MessageBoxStyle::DirectIp => {
-                *mb.button_yes_ok.borrow_mut() = make_button("button_yes");
-                *mb.button_no.borrow_mut() = make_button("button_no");
-                *mb.edit_host.borrow_mut() = make_edit("edit_host", "cap_host");
-                *mb.edit_password.borrow_mut() = make_edit("edit_password", "cap_password");
-            }
-            MessageBoxStyle::RaLogin => {
-                *mb.button_yes_ok.borrow_mut() = make_button("button_yes");
-                *mb.button_no.borrow_mut() = make_button("button_no");
-                *mb.edit_user_password.borrow_mut() =
-                    make_edit("edit_user_password", "cap_user_password");
-                *mb.edit_login.borrow_mut() = make_edit("edit_login", "cap_login");
-            }
-            MessageBoxStyle::Password => {
-                *mb.button_yes_ok.borrow_mut() = make_button("button_yes");
-                *mb.button_no.borrow_mut() = make_button("button_no");
-                *mb.edit_password.borrow_mut() = make_edit("edit_password", "cap_password");
-            }
-        }
-        // Keys: Enter for yes or ok, and Escape for no or cancel (or ok alone).
-        let (yes_ok, no, cancel) = (
-            part(&mb.button_yes_ok),
-            part(&mb.button_no),
-            part(&mb.button_cancel),
-        );
-        if let Some(yes_ok) = &yes_ok {
-            yes_ok.add_accelerator(DIK_RETURN);
-            yes_ok.add_accelerator(DIK_NUMPADENTER);
-            if no.is_none() && cancel.is_none() {
-                yes_ok.add_accelerator(DIK_ESCAPE);
-            }
-        }
-        if let Some(cancel) = &cancel {
-            cancel.add_accelerator(DIK_ESCAPE);
-        } else if let Some(no) = &no {
-            no.add_accelerator(DIK_ESCAPE);
-        }
+        make_message_box_controls(this, mb, &xml, template_name);
+        set_message_box_keys(mb);
         true
     }
 

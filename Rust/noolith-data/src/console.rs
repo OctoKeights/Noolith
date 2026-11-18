@@ -98,9 +98,18 @@ impl Console {
             variables: BTreeMap::new(),
             on_changed: None,
         };
-        // Video (xrEngine/xr_ioc_cmd.cpp, Layers/xrRender/xrRender_console.cpp), with
-        // X-Ray's defaults.
-        c.register_token(
+        c.register_video();
+        c.register_render_options();
+        c.register_sound();
+        c.register_gameplay();
+        c.register_controls();
+        c
+    }
+
+    /// Video: the renderer, the preset, the screen and the picture
+    /// (xrEngine/xr_ioc_cmd.cpp, Layers/xrRender/xrRender_console.cpp).
+    fn register_video(&mut self) {
+        self.register_token(
             "renderer",
             &tokens(&[
                 "renderer_r1",
@@ -112,12 +121,12 @@ impl Console {
             ]),
             2,
         );
-        c.register_token(
+        self.register_token(
             "_preset",
             &tokens(&["Minimum", "Low", "Default", "High", "Extreme"]),
             2,
         );
-        c.register_token(
+        self.register_token(
             "vid_mode",
             &tokens(&[
                 "1024x768",
@@ -132,18 +141,23 @@ impl Console {
             ]),
             6,
         );
-        c.register_bool("rs_fullscreen", true);
-        c.register_float("rs_c_gamma", 1.0, 0.5, 1.5);
-        c.register_float("rs_c_brightness", 1.0, 0.5, 1.5);
-        c.register_float("rs_c_contrast", 1.0, 0.5, 1.5);
-        c.register_float("rs_vis_distance", 1.0, 0.4, 1.5);
-        c.register_float("r__geometry_lod", 1.2, 0.1, 3.0);
-        c.register_float("r__detail_density", 0.3, 0.2, 0.6);
-        c.register_int("texture_lod", 1, 0, 4);
-        c.register_int("r__tf_aniso", 4, 1, 16);
-        c.register_int("r__supersample", 1, 1, 4);
-        c.register_token("r3_msaa", &tokens(&["st_opt_off", "2x", "4x", "8x"]), 0);
-        c.register_token(
+        self.register_bool("rs_fullscreen", true);
+        self.register_float("rs_c_gamma", 1.0, 0.5, 1.5);
+        self.register_float("rs_c_brightness", 1.0, 0.5, 1.5);
+        self.register_float("rs_c_contrast", 1.0, 0.5, 1.5);
+        self.register_float("rs_vis_distance", 1.0, 0.4, 1.5);
+        self.register_float("r__geometry_lod", 1.2, 0.1, 3.0);
+        self.register_float("r__detail_density", 0.3, 0.2, 0.6);
+        self.register_int("texture_lod", 1, 0, 4);
+        self.register_int("r__tf_aniso", 4, 1, 16);
+        self.register_int("r__supersample", 1, 1, 4);
+    }
+
+    /// The renderers' options: antialiasing, the sun, ambient occlusion and the
+    /// effects (Layers/xrRender/xrRender_console.cpp).
+    fn register_render_options(&mut self) {
+        self.register_token("r3_msaa", &tokens(&["st_opt_off", "2x", "4x", "8x"]), 0);
+        self.register_token(
             "r3_msaa_alphatest",
             &tokens(&[
                 "st_opt_off",
@@ -152,9 +166,9 @@ impl Console {
             ]),
             0,
         );
-        c.register_bool("r3_msaa_opt", false);
-        c.register_bool("r2_sun", true);
-        c.register_token(
+        self.register_bool("r3_msaa_opt", false);
+        self.register_bool("r2_sun", true);
+        self.register_token(
             "r2_sun_quality",
             &tokens(&[
                 "st_opt_low",
@@ -165,17 +179,17 @@ impl Console {
             ]),
             1,
         );
-        c.register_token(
+        self.register_token(
             "r2_sun_shafts",
             &tokens(&["st_opt_off", "st_opt_low", "st_opt_medium", "st_opt_high"]),
             2,
         );
-        c.register_token(
+        self.register_token(
             "r2_ssao_mode",
             &tokens(&["disabled", "default", "hdao", "hbao"]),
             1,
         );
-        c.register_token(
+        self.register_token(
             "r2_ssao",
             &tokens(&[
                 "st_opt_off",
@@ -186,50 +200,58 @@ impl Console {
             ]),
             3,
         );
-        c.register_bool("r1_detail_textures", true);
-        c.register_bool("r2_detail_bump", true);
-        c.register_bool("r2_steep_parallax", false);
-        c.register_bool("r3_dynamic_wet_surfaces", true);
-        c.register_bool("r3_volumetric_smoke", true);
-        c.register_float("r2_slight_fade", 1.0, 0.2, 1.0);
-        c.register_float("r2_ls_squality", 1.0, 0.5, 1.0);
-        c.register_bool("ai_use_torch_dynamic_lights", true);
-        c.register_bool("rs_v_sync", false);
-        c.register_bool("rs_refresh_60hz", false);
-        c.register_bool("r2_soft_water", true);
-        c.register_bool("r2_soft_particles", true);
-        c.register_bool("r2_dof_enable", true);
-        c.register_bool("r2_volumetric_lights", true);
-        c.register_bool("r4_enable_tessellation", false);
-        // Sound.
-        c.register_float("snd_volume_eff", 1.0, 0.0, 1.0);
-        c.register_float("snd_volume_music", 1.0, 0.0, 1.0);
-        c.register_token("snd_device", &tokens(&["OpenAL Soft"]), 0);
-        c.register_bool("snd_efx", true);
-        c.register_bool("g_dynamic_music", false);
+        self.register_bool("r1_detail_textures", true);
+        self.register_bool("r2_detail_bump", true);
+        self.register_bool("r2_steep_parallax", false);
+        self.register_bool("r3_dynamic_wet_surfaces", true);
+        self.register_bool("r3_volumetric_smoke", true);
+        self.register_float("r2_slight_fade", 1.0, 0.2, 1.0);
+        self.register_float("r2_ls_squality", 1.0, 0.5, 1.0);
+        self.register_bool("ai_use_torch_dynamic_lights", true);
+        self.register_bool("rs_v_sync", false);
+        self.register_bool("rs_refresh_60hz", false);
+        self.register_bool("r2_soft_water", true);
+        self.register_bool("r2_soft_particles", true);
+        self.register_bool("r2_dof_enable", true);
+        self.register_bool("r2_volumetric_lights", true);
+        self.register_bool("r4_enable_tessellation", false);
+    }
+
+    /// Sound: the volumes, the device and the music.
+    fn register_sound(&mut self) {
+        self.register_float("snd_volume_eff", 1.0, 0.0, 1.0);
+        self.register_float("snd_volume_music", 1.0, 0.0, 1.0);
+        self.register_token("snd_device", &tokens(&["OpenAL Soft"]), 0);
+        self.register_bool("snd_efx", true);
+        self.register_bool("g_dynamic_music", false);
         // Clear Sky Enhanced Edition's dynamic music volume (`xrs_dyn_music`).
-        c.register_float("snd_volume_dyn_music", 1.0, 0.0, 1.0);
-        // Gameplay (xrGame/console_commands.cpp).
-        c.register_token(
+        self.register_float("snd_volume_dyn_music", 1.0, 0.0, 1.0);
+    }
+
+    /// Gameplay (xrGame/console_commands.cpp).
+    fn register_gameplay(&mut self) {
+        self.register_token(
             "g_game_difficulty",
             &tokens(&["gd_novice", "gd_stalker", "gd_veteran", "gd_master"]),
             1,
         );
-        c.register_bool("hud_crosshair", true);
-        c.register_bool("cl_dynamiccrosshair", true);
-        c.register_bool("hud_weapon", true);
-        c.register_bool("hud_crosshair_dist", false);
-        c.register_bool("hud_info", true);
-        c.register_bool("hud_draw", true);
-        c.register_bool("g_crouch_toggle", false);
-        c.register_bool("g_important_save", true);
-        c.register_bool("g_always_run", true);
-        c.register_bool("g_autopickup", true);
-        // Controls.
-        c.register_float("mouse_sens", 0.12, 0.001, 0.6);
-        c.register_bool("mouse_invert", false);
-        c.register_float("cam_inert", 0.0, 0.0, 1.0);
-        c
+        self.register_bool("hud_crosshair", true);
+        self.register_bool("cl_dynamiccrosshair", true);
+        self.register_bool("hud_weapon", true);
+        self.register_bool("hud_crosshair_dist", false);
+        self.register_bool("hud_info", true);
+        self.register_bool("hud_draw", true);
+        self.register_bool("g_crouch_toggle", false);
+        self.register_bool("g_important_save", true);
+        self.register_bool("g_always_run", true);
+        self.register_bool("g_autopickup", true);
+    }
+
+    /// Controls: the mouse.
+    fn register_controls(&mut self) {
+        self.register_float("mouse_sens", 0.12, 0.001, 0.6);
+        self.register_bool("mouse_invert", false);
+        self.register_float("cam_inert", 0.0, 0.0, 1.0);
     }
 
     fn variable(&mut self, name: &str) -> &mut Variable {

@@ -585,7 +585,21 @@ impl WeaponParams {
             || self.class_name == "WP_ASHTG";
         self.magazined = !self.knife;
 
-        // `CShootingObject::Load`.
+        self.load_shooting(ini, s);
+        self.load_weapon(ini, s);
+        self.load_scopes(ini, s);
+        self.load_aim(ini, s);
+        self.load_recoil(ini, s);
+        self.load_magazined(ini, s);
+        if self.knife {
+            self.load_knife(ini, s);
+        }
+        self.load_sounds(ini, s);
+    }
+
+    /// `CShootingObject::Load`: fire rate, dispersion, hit, bullet, particles and
+    /// light.
+    fn load_shooting(&mut self, ini: &Ini, s: &str) {
         let rpm = max_f32(read_float(ini, s, "rpm", 600.0), 1.0);
         self.one_shot_time = 60.0 / rpm;
         self.mode_shot_time = 60.0 / max_f32(read_float(ini, s, "rpm_mode_2", rpm), 1.0);
@@ -621,8 +635,10 @@ impl WeaponParams {
         self.light_var_color = read_float(ini, s, "light_var_color", 0.0);
         self.light_var_range = read_float(ini, s, "light_var_range", 0.0);
         self.light_time = read_float(ini, s, "light_time", self.light_time);
+    }
 
-        // `CWeapon::Load`.
+    /// `CWeapon::Load`: magazine, ammo, misfires, condition and zoom.
+    fn load_weapon(&mut self, ini: &Ini, s: &str) {
         self.mag_size = f32_to_i32(read_float(ini, s, "ammo_mag_size", 0.0));
         if let Some(ammo) = ini.read_string(s, "ammo_class") {
             for i in 0..item_count(ammo, ',') {
@@ -658,10 +674,13 @@ impl WeaponParams {
         self.scope_zoom_factor = read_float(ini, s, "scope_zoom_factor", 0.0);
         self.ironsight_zoom_factor = read_float(ini, s, "ironsight_zoom_factor", 50.0);
         self.scope_status = f32_to_i32(read_float(ini, s, "scope_status", 0.0));
-        // `CWeapon::Load` and `CWeaponMagazined::InitAddons`: a built-in scope's
-        // picture is the weapon's own, and an attachable one's picture and zoom are the
-        // addon item's (the scopes of `scopes_sect` in Call of Pripyat, or else the
-        // weapon's `scope_name`).
+    }
+
+    /// `CWeapon::Load` and `CWeaponMagazined::InitAddons`: a built-in scope's
+    /// picture is the weapon's own, and an attachable one's picture and zoom are
+    /// the addon item's (the scopes of `scopes_sect` in Call of Pripyat, or else
+    /// the weapon's `scope_name`).
+    fn load_scopes(&mut self, ini: &Ini, s: &str) {
         self.scopes.clear();
         if self.scope_status == 1 {
             self.scopes.push(WeaponScope {
@@ -693,6 +712,11 @@ impl WeaponParams {
                 });
             }
         }
+    }
+
+    /// `CWeapon::Load`: tracers, crosshair inertia, the PDM dispersion factors and
+    /// the hit probabilities per difficulty.
+    fn load_aim(&mut self, ini: &Ini, s: &str) {
         self.has_tracers = read_bool(ini, s, "tracers", true);
         self.crosshair_inertion = read_float(ini, s, "crosshair_inertion", 5.91);
         self.pdm_base = read_float(ini, s, "PDM_disp_base", 1.0);
@@ -705,8 +729,11 @@ impl WeaponParams {
             self.hit_probability[d as usize] =
                 read_float(ini, s, &format!("hit_probability_{name}"), 1.0);
         }
+    }
 
-        // Recoil (`CWeapon::Load` and `LoadFireParams`).
+    /// The camera recoil, and the recoil while zoomed (`CWeapon::Load` and
+    /// `LoadFireParams`).
+    fn load_recoil(&mut self, ini: &Ini, s: &str) {
         let mut r = self.recoil;
         r.return_mode = read_float(ini, s, "cam_return", 1.0) == 1.0;
         r.stop_return = read_float(ini, s, "cam_return_stop", 0.0) == 1.0;
@@ -750,8 +777,10 @@ impl WeaponParams {
         zoom_deg("zoom_cam_dispersion", &mut z.dispersion, false);
         zoom_deg("zoom_cam_dispersion_inc", &mut z.dispersion_inc, false);
         self.zoom_recoil = z;
+    }
 
-        // `CWeaponMagazined::Load`.
+    /// `CWeaponMagazined::Load`: dispersioned bullets and fire modes.
+    fn load_magazined(&mut self, ini: &Ini, s: &str) {
         self.base_dispersioned_bullets =
             f32_to_i32(read_float(ini, s, "base_dispersioned_bullets_count", 0.0));
         if let Some(modes) = ini.read_string(s, "fire_modes") {
@@ -760,42 +789,44 @@ impl WeaponParams {
             }
         }
         self.preferred_fire_mode = f32_to_i32(read_float(ini, s, "preffered_fire_mode", -1.0));
+    }
 
-        // `CWeaponKnife::Load`.
-        if self.knife {
-            self.hit_power2 = self.hit_power;
-            if let Some(hp2) = ini.read_string(s, "hit_power_2") {
-                self.hit_power2 = hit_powers(hp2);
-            }
-            self.hit_impulse2 = read_float(ini, s, "hit_impulse_2", self.hit_impulse);
-            if let Some(ht2) = ini.read_string(s, "hit_type_2") {
-                self.hit_type2 = hit_type_from_name(ht2);
-            }
-            let either = |a: &str, b: &str| read_float(ini, s, a, read_float(ini, s, b, 0.0));
-            self.splash1_dist = either("splash1_dist", "spash1_dist");
-            self.splash2_dist = either("splash2_dist", "spash2_dist");
-            self.splash1_radius = either("splash1_radius", "spash1_radius");
-            self.splash2_radius = either("splash2_radius", "spash2_radius");
+    /// `CWeaponKnife::Load`: the second attack and the splash areas.
+    fn load_knife(&mut self, ini: &Ini, s: &str) {
+        self.hit_power2 = self.hit_power;
+        if let Some(hp2) = ini.read_string(s, "hit_power_2") {
+            self.hit_power2 = hit_powers(hp2);
         }
+        self.hit_impulse2 = read_float(ini, s, "hit_impulse_2", self.hit_impulse);
+        if let Some(ht2) = ini.read_string(s, "hit_type_2") {
+            self.hit_type2 = hit_type_from_name(ht2);
+        }
+        let either = |a: &str, b: &str| read_float(ini, s, a, read_float(ini, s, b, 0.0));
+        self.splash1_dist = either("splash1_dist", "spash1_dist");
+        self.splash2_dist = either("splash2_dist", "spash2_dist");
+        self.splash1_radius = either("splash1_radius", "spash1_radius");
+        self.splash2_radius = either("splash2_radius", "spash2_radius");
+    }
 
-        // Sounds: "file[, volume[, delay]]".
-        if let Some(section) = ini.find_section(s) {
-            for line in &section.data {
-                if line.has_value && line.name.starts_with("snd_") {
-                    let mut snd = WeaponSound {
-                        file: get_item(&line.value, 0, ','),
-                        ..WeaponSound::default()
-                    };
-                    if item_count(&line.value, ',') > 1 {
-                        snd.volume = number(&get_item(&line.value, 1, ','));
-                    }
-                    if item_count(&line.value, ',') > 2 {
-                        snd.delay = number(&get_item(&line.value, 2, ','));
-                    }
-                    if !snd.file.is_empty() {
-                        self.sounds.insert(line.name.clone(), snd);
-                    }
-                }
+    /// The `snd_` lines: "file[, volume[, delay]]".
+    fn load_sounds(&mut self, ini: &Ini, s: &str) {
+        let Some(section) = ini.find_section(s) else {
+            return;
+        };
+        let sounds = section.data.iter();
+        for line in sounds.filter(|line| line.has_value && line.name.starts_with("snd_")) {
+            let mut snd = WeaponSound {
+                file: get_item(&line.value, 0, ','),
+                ..WeaponSound::default()
+            };
+            if item_count(&line.value, ',') > 1 {
+                snd.volume = number(&get_item(&line.value, 1, ','));
+            }
+            if item_count(&line.value, ',') > 2 {
+                snd.delay = number(&get_item(&line.value, 2, ','));
+            }
+            if !snd.file.is_empty() {
+                self.sounds.insert(line.name.clone(), snd);
             }
         }
     }
@@ -1209,6 +1240,47 @@ pub struct FireContext {
     pub weapon_id: u32,
 }
 
+impl FireContext {
+    /// The difficulty whose hit power the shots use: the game's for the actor's,
+    /// and master's for everyone else's.
+    fn hit_power_index(&self) -> usize {
+        if self.actor {
+            self.difficulty
+        } else {
+            Difficulty::Master
+        }
+        .index()
+    }
+}
+
+/// A shot's line and its blow (`CWeapon::FireTrace`'s arguments).
+#[derive(Clone, Copy)]
+struct Trace {
+    origin: [f32; 3],
+    direction: [f32; 3],
+    kind: HitType,
+    power: f32,
+    impulse: f32,
+}
+
+impl Trace {
+    /// A shot along a line with the weapon's main blow.
+    fn aimed(
+        params: &WeaponParams,
+        origin: [f32; 3],
+        direction: [f32; 3],
+        difficulty: usize,
+    ) -> Trace {
+        Trace {
+            origin,
+            direction,
+            kind: params.hit_type,
+            power: params.hit_power[difficulty],
+            impulse: params.hit_impulse,
+        }
+    }
+}
+
 impl Default for FireContext {
     fn default() -> Self {
         FireContext {
@@ -1498,19 +1570,14 @@ impl Weapon {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
+    /// One shot (`CWeapon::FireTrace`): its pellets, and the wear on the weapon.
     fn fire_one(
         &mut self,
         params: &WeaponParams,
         item: &mut crate::game::actor::Item,
         ctx: &FireContext,
-        origin: &[f32; 3],
-        dir: &[f32; 3],
+        trace: &Trace,
         frame: &mut WeaponFrame,
-        kind: HitType,
-        power: f32,
-        impulse: f32,
-        distance: f32,
     ) {
         let c = if params.knife {
             None
@@ -1528,16 +1595,16 @@ impl Weapon {
         self.last_shot_time = ctx.time;
         for _ in 0..pellets {
             frame.shots.push(Shot {
-                origin: *origin,
-                direction: random_direction(dir, dispersion),
+                origin: trace.origin,
+                direction: random_direction(&trace.direction, dispersion),
                 speed: params.bullet_speed,
-                power: power * c.map_or(1.0, |c| c.k_hit),
-                impulse: impulse * c.map_or(1.0, |c| c.k_impulse),
-                max_distance: distance * c.map_or(1.0, |c| c.k_dist),
+                power: trace.power * c.map_or(1.0, |c| c.k_hit),
+                impulse: trace.impulse * c.map_or(1.0, |c| c.k_impulse),
+                max_distance: params.fire_distance * c.map_or(1.0, |c| c.k_dist),
                 armor_piercing: c.map_or(1e-4, |c| c.k_ap),
                 pierce: c.map_or(1.0, |c| c.k_pierce),
                 air_resistance: c.map_or(1.0, |c| c.k_air_res) * params.air_resistance_factor,
-                kind,
+                kind: trace.kind,
                 tracer: c.is_some_and(|c| {
                     c.tracer
                         && params.has_tracers
@@ -1587,68 +1654,74 @@ impl Weapon {
             &params.recoil
         });
 
-        let difficulty = if ctx.actor {
-            ctx.difficulty
-        } else {
-            Difficulty::Master
-        }
-        .index();
-
-        // The knife: an attack is a swing, and its blow lands a little after it starts.
         if params.knife {
-            if self.knife_strike_in >= 0.0 {
-                self.knife_strike_in -= dt;
-                if self.knife_strike_in < 0.0 {
-                    self.shot_num = self.shot_num.wrapping_add(1);
-                    let second = self.knife_second;
-                    self.fire_one(
-                        params,
-                        item,
-                        ctx,
-                        &ctx.origin,
-                        &ctx.direction,
-                        &mut frame,
-                        if second {
-                            params.hit_type2
-                        } else {
-                            params.hit_type
-                        },
-                        if second {
-                            params.hit_power2[difficulty]
-                        } else {
-                            params.hit_power[difficulty]
-                        },
-                        if second {
-                            params.hit_impulse2
-                        } else {
-                            params.hit_impulse
-                        },
-                        params.fire_distance,
-                    );
-                    self.state = WeaponState::Idle;
-                }
-                return frame;
-            }
-            self.shot_timer -= dt;
-            if ctx.ready
-                && self.shot_timer <= 0.0
-                && (self.trigger_down || self.trigger2_down || self.single_shot_pending)
-            {
-                self.knife_second = self.trigger2_down && !self.trigger_down;
-                self.state = if self.knife_second {
-                    WeaponState::Fire2
-                } else {
-                    WeaponState::Fire
-                };
-                self.knife_strike_in = 0.2;
-                self.shot_timer = params.one_shot_time;
-                self.single_shot_pending = false;
-                frame.swing = true;
-                frame.swing_second = self.knife_second;
-            }
-            return frame;
+            self.update_knife(dt, params, item, ctx, &mut frame);
+        } else {
+            let shooting = self.update_gun(dt, params, item, ctx, &mut frame);
+            self.recoil.update(dt, shooting);
         }
+        frame
+    }
 
+    /// The knife's frame: an attack is a swing, and its blow lands a little after
+    /// it starts.
+    fn update_knife(
+        &mut self,
+        dt: f32,
+        params: &WeaponParams,
+        item: &mut crate::game::actor::Item,
+        ctx: &FireContext,
+        frame: &mut WeaponFrame,
+    ) {
+        if self.knife_strike_in >= 0.0 {
+            self.knife_strike_in -= dt;
+            if self.knife_strike_in < 0.0 {
+                self.shot_num = self.shot_num.wrapping_add(1);
+                let difficulty = ctx.hit_power_index();
+                let trace = if self.knife_second {
+                    Trace {
+                        origin: ctx.origin,
+                        direction: ctx.direction,
+                        kind: params.hit_type2,
+                        power: params.hit_power2[difficulty],
+                        impulse: params.hit_impulse2,
+                    }
+                } else {
+                    Trace::aimed(params, ctx.origin, ctx.direction, difficulty)
+                };
+                self.fire_one(params, item, ctx, &trace, frame);
+                self.state = WeaponState::Idle;
+            }
+            return;
+        }
+        self.shot_timer -= dt;
+        if ctx.ready
+            && self.shot_timer <= 0.0
+            && (self.trigger_down || self.trigger2_down || self.single_shot_pending)
+        {
+            self.knife_second = self.trigger2_down && !self.trigger_down;
+            self.state = if self.knife_second {
+                WeaponState::Fire2
+            } else {
+                WeaponState::Fire
+            };
+            self.knife_strike_in = 0.2;
+            self.shot_timer = params.one_shot_time;
+            self.single_shot_pending = false;
+            frame.swing = true;
+            frame.swing_second = self.knife_second;
+        }
+    }
+
+    /// A gun's frame. True while it's shooting (for the recoil).
+    fn update_gun(
+        &mut self,
+        dt: f32,
+        params: &WeaponParams,
+        item: &mut crate::game::actor::Item,
+        ctx: &FireContext,
+        frame: &mut WeaponFrame,
+    ) -> bool {
         if self.shot_timer > 0.0 {
             self.shot_timer -= dt;
         }
@@ -1659,8 +1732,7 @@ impl Weapon {
                 frame.empty_click = true; // a jammed weapon clicks
                 self.single_shot_pending = false;
             }
-            self.recoil.update(dt, false);
-            return frame;
+            return false;
         }
 
         if !firing || !ctx.ready {
@@ -1670,8 +1742,7 @@ impl Weapon {
                 self.shot_num = 0;
             }
             self.single_shot_pending = self.single_shot_pending && ctx.ready;
-            self.recoil.update(dt, false);
-            return frame;
+            return false;
         }
 
         if item.ammo <= 0 {
@@ -1683,8 +1754,7 @@ impl Weapon {
             }
             self.state = WeaponState::Idle;
             self.shot_num = 0;
-            self.recoil.update(dt, false);
-            return frame;
+            return false;
         }
 
         if self.state != WeaponState::Fire {
@@ -1694,54 +1764,8 @@ impl Weapon {
             self.start_dir = ctx.direction;
         }
 
-        // `state_Fire`: as many shots as the rate of fire allows this frame, up to the
-        // queue's size.
-        while item.ammo > 0
-            && self.shot_timer <= 0.0
-            && (self.queue_size < 0 || self.shot_num < self.queue_size)
-        {
-            if random_float(0.0, 1.0) < params.misfire_probability(item.condition) {
-                self.state = WeaponState::Misfire;
-                frame.misfire = true;
-                self.single_shot_pending = false;
-                self.shot_num = 0;
-                self.recoil.update(dt, false);
-                return frame;
-            }
-            self.single_shot_pending = false;
-            let mode_two = self.queue_size == 2 || (params.cycle_down && self.shot_num <= 1);
-            self.shot_timer += if mode_two {
-                params.mode_shot_time
-            } else {
-                params.one_shot_time
-            };
-            self.shot_num = self.shot_num.wrapping_add(1);
-            // The first `base_dispersioned_bullets_count` shots go where the queue started.
-            let from_start = self.shot_num <= params.base_dispersioned_bullets;
-            let origin = if from_start {
-                self.start_origin
-            } else {
-                ctx.origin
-            };
-            let dir = if from_start {
-                self.start_dir
-            } else {
-                ctx.direction
-            };
-            self.fire_one(
-                params,
-                item,
-                ctx,
-                &origin,
-                &dir,
-                &mut frame,
-                params.hit_type,
-                params.hit_power[difficulty],
-                params.hit_impulse,
-                params.fire_distance,
-            );
-            self.recoil.shot(self.shot_num, self.queue_size == 1);
-            item.ammo -= 1;
+        if !self.fire_queue(params, item, ctx, frame) {
+            return false;
         }
         if self.queue_size > 0 && self.shot_num >= self.queue_size {
             self.stopped_after_queue = true;
@@ -1753,8 +1777,49 @@ impl Weapon {
         if self.shot_timer < 0.0 {
             self.shot_timer = 0.0;
         }
-        self.recoil.update(dt, true);
-        frame
+        true
+    }
+
+    /// `state_Fire`: as many shots as the rate of fire allows this frame, up to the
+    /// queue's size. False when the weapon jams.
+    fn fire_queue(
+        &mut self,
+        params: &WeaponParams,
+        item: &mut crate::game::actor::Item,
+        ctx: &FireContext,
+        frame: &mut WeaponFrame,
+    ) -> bool {
+        let difficulty = ctx.hit_power_index();
+        while item.ammo > 0
+            && self.shot_timer <= 0.0
+            && (self.queue_size < 0 || self.shot_num < self.queue_size)
+        {
+            if random_float(0.0, 1.0) < params.misfire_probability(item.condition) {
+                self.state = WeaponState::Misfire;
+                frame.misfire = true;
+                self.single_shot_pending = false;
+                self.shot_num = 0;
+                return false;
+            }
+            self.single_shot_pending = false;
+            let mode_two = self.queue_size == 2 || (params.cycle_down && self.shot_num <= 1);
+            self.shot_timer += if mode_two {
+                params.mode_shot_time
+            } else {
+                params.one_shot_time
+            };
+            self.shot_num = self.shot_num.wrapping_add(1);
+            // The first `base_dispersioned_bullets_count` shots go where the queue started.
+            let trace = if self.shot_num <= params.base_dispersioned_bullets {
+                Trace::aimed(params, self.start_origin, self.start_dir, difficulty)
+            } else {
+                Trace::aimed(params, ctx.origin, ctx.direction, difficulty)
+            };
+            self.fire_one(params, item, ctx, &trace, frame);
+            self.recoil.shot(self.shot_num, self.queue_size == 1);
+            item.ammo -= 1;
+        }
+        true
     }
 }
 

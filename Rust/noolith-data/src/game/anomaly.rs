@@ -414,6 +414,19 @@ impl ZoneSettings {
         self.section = section.to_string();
         let r = Reader { ini, section };
 
+        self.load_hit(&r);
+        self.load_effects(&r);
+        self.load_postprocess(&r);
+        self.load_blowout(&r);
+        self.load_lights(&r);
+        self.load_artefacts(&r);
+        self.load_hit_power(&r);
+        self.load_kind_lines(&r);
+        true
+    }
+
+    /// The hit, what the zone ignores and how long each state lasts.
+    fn load_hit(&mut self, r: &Reader) {
         self.disable_hit_time = r.i("disable_time", -1);
         self.disable_hit_time_small = r.i("disable_time_small", -1);
         self.disable_idle_time = r.i("disable_idle_time", -1);
@@ -428,7 +441,10 @@ impl ZoneSettings {
         self.state_time[1] = r.i("awaking_time", 0);
         self.state_time[2] = r.i("blowout_time", 0);
         self.state_time[3] = r.i("accamulate_time", 0);
+    }
 
+    /// The sounds and particles of each state, and of what enters the zone.
+    fn load_effects(&mut self, r: &Reader) {
         self.idle_sound = r.str("idle_sound");
         self.accum_sound = r.str("accum_sound");
         self.awake_sound = r.str("awake_sound");
@@ -448,11 +464,14 @@ impl ZoneSettings {
         self.idle_object_particles_big = r.str("idle_big_particles");
         self.idle_object_particles_dont_stop = r.b("idle_particles_dont_stop", false);
         self.bolt_entrance_particles = r.str("bolt_entrance_particles");
+    }
 
+    /// The postprocess near the zone, from its own section.
+    fn load_postprocess(&mut self, r: &Reader) {
         self.postprocess = r.str("postprocess");
-        if !self.postprocess.is_empty() && ini.section_exist(&self.postprocess) {
+        if !self.postprocess.is_empty() && r.ini.section_exist(&self.postprocess) {
             let p = Reader {
-                ini,
+                ini: r.ini,
                 section: &self.postprocess,
             };
             self.postprocess_file = if p.has("pp_eff_name") {
@@ -463,8 +482,10 @@ impl ZoneSettings {
             self.postprocess_radius_min = p.f("radius_min", 0.0);
             self.postprocess_radius_max = p.f("radius_max", 0.0);
         }
+    }
 
-        // The blowout's moments, no later than its end.
+    /// The blowout's moments, no later than its end, and its wind.
+    fn load_blowout(&mut self, r: &Reader) {
         let blowout_time = self.state_time[2];
         let moment = |line: &str| {
             let t = r.u(line, 0);
@@ -497,7 +518,10 @@ impl ZoneSettings {
                 self.blowout_wind = false;
             }
         }
+    }
 
+    /// The blowout's light and the idle light.
+    fn load_lights(&mut self, r: &Reader) {
         self.blowout_light = r.b("blowout_light", false);
         if self.blowout_light {
             let c = r.str("light_color");
@@ -518,7 +542,11 @@ impl ZoneSettings {
             self.idle_light_volumetric = r.b("idle_light_volumetric", false);
             self.idle_light_shadow = r.b("idle_light_shadow", true);
         }
+    }
 
+    /// The artefacts a blowout spawns, with their probabilities scaled to add up
+    /// to 1.
+    fn load_artefacts(&mut self, r: &Reader) {
         self.spawn_artefacts = r.b("spawn_blowout_artefacts", false);
         if self.spawn_artefacts {
             self.artefact_spawn_probability = r.f("artefact_spawn_probability", 0.0);
@@ -547,7 +575,10 @@ impl ZoneSettings {
                 self.spawn_artefacts = false;
             }
         }
+    }
 
+    /// The secondary hit, the starting power and its attenuation.
+    fn load_hit_power(&mut self, r: &Reader) {
         self.secondary_hit = r.b("use_secondary_hit", false);
         self.secondary_hit_power = if self.secondary_hit {
             r.f("secondary_hit_power", 0.0)
@@ -560,8 +591,12 @@ impl ZoneSettings {
             -1.0
         };
         self.attenuation = r.f("attenuation", 1.0);
+    }
 
-        if kind == ZoneKind::Mincer {
+    /// The lines only some kinds of zone have (`CMincer::Load`, `CHairsZone::Load`,
+    /// `CAmebaZone::Load` and `CCampfire`).
+    fn load_kind_lines(&mut self, r: &Reader) {
+        if self.kind == ZoneKind::Mincer {
             self.throw_in_impulse = r.f("throw_in_impulse", 0.0);
             self.throw_in_impulse_alive = r.f("throw_in_impulse_alive", 0.0);
             self.throw_in_atten = r.f("throw_in_atten", 0.0);
@@ -577,22 +612,21 @@ impl ZoneSettings {
             self.throw_out_impulse = r.f("throw_out_impulse", 0.0);
             self.actor_blowout_radius_percent = r.f("actor_blowout_radius_percent", 0.5);
         }
-        if kind == ZoneKind::Hairs {
+        if self.kind == ZoneKind::Hairs {
             self.min_speed_to_react = r.f("min_speed_to_react", 0.0);
         }
-        if kind == ZoneKind::Hairs || kind == ZoneKind::Ameba {
+        if self.kind == ZoneKind::Hairs || self.kind == ZoneKind::Ameba {
             self.attack_animation_start = r.u("attack_animation_start", 0);
             self.attack_animation_end = r.u("attack_animation_end", 0);
         }
-        if kind == ZoneKind::Ameba {
+        if self.kind == ZoneKind::Ameba {
             self.max_velocity_in_zone = r.f("max_velocity_in_zone", 1.0);
         }
-        if kind == ZoneKind::Campfire {
+        if self.kind == ZoneKind::Campfire {
             self.disabled_particles = r.str("disabled_particles");
             self.enabling_particles = r.str("enabling_particles");
             self.disabled_sound = r.str("disabled_sound");
         }
-        true
     }
 }
 
@@ -910,6 +944,27 @@ impl Default for Zone {
     }
 }
 
+/// `XFORM`: `Fmatrix::setXYZ(angles)` = `setHPB(y, x, z)`, then the position.
+fn zone_xform(position: &[f32; 3], angles: &[f32; 3]) -> [f32; 12] {
+    let (h, p, b) = (angles[1], angles[0], angles[2]);
+    let (sh, ch, sp, cp, sb, cb) = (h.sin(), h.cos(), p.sin(), p.cos(), b.sin(), b.cos());
+    let (cc, cs, sc, ss) = (ch * cb, ch * sb, sh * cb, sh * sb);
+    [
+        cc - sp * ss,
+        -cp * sb,
+        sp * cs + sc,
+        sp * sc + cs,
+        cp * cb,
+        ss - sp * cc,
+        -cp * sh,
+        sp,
+        cp * ch,
+        position[0],
+        position[1],
+        position[2],
+    ]
+}
+
 impl Zone {
     // ---- Setup and geometry ----
 
@@ -932,27 +987,53 @@ impl Zone {
         self.startup_animation = spawn.startup_animation.clone();
         self.attack_animation = spawn.attack_animation.clone();
 
-        // `XFORM`: `Fmatrix::setXYZ(angles)` = `setHPB(y, x, z)`, then the position.
-        let (h, p, b) = (angles[1], angles[0], angles[2]);
-        let (sh, ch, sp, cp, sb, cb) = (h.sin(), h.cos(), p.sin(), p.cos(), b.sin(), b.cos());
-        let (cc, cs, sc, ss) = (ch * cb, ch * sb, sh * cb, sh * sb);
-        self.xform = [
-            cc - sp * ss,
-            -cp * sb,
-            sp * cs + sc,
-            sp * sc + cs,
-            cp * cb,
-            ss - sp * cc,
-            -cp * sh,
-            sp,
-            cp * ch,
-            position[0],
-            position[1],
-            position[2],
-        ];
+        self.xform = zone_xform(position, angles);
+        self.compute_bounds();
 
-        // `CCF_Shape::ComputeBounds`: one sphere is its own bounds, and anything else
-        // the sphere around their box.
+        self.max_power = if self.settings.max_start_power >= 0.0 {
+            self.settings.max_start_power
+        } else {
+            spawn.max_power
+        };
+        self.time_to_disable = spawn.disabled_time.wrapping_mul(1000);
+        self.time_to_enable = spawn.enabled_time.wrapping_mul(1000);
+        self.time_shift = spawn.start_time_shift.wrapping_mul(1000);
+        self.use_on_off = self.time_to_disable != 0 && self.time_to_enable != 0;
+
+        self.state = ZoneState::Idle;
+        self.state_time = 0;
+        self.previous_state_time = 0;
+        self.time_global = 0;
+        self.ms_remainder = 0.0;
+        self.inside.clear();
+        self.prefetched.clear();
+        self.turned_on = true;
+        self.turn_time = 0;
+        // An artefact waits in the zone for its blowout (`PrefetchArtefacts`).
+        if self.settings.spawn_artefacts && !self.settings.artefacts.is_empty() {
+            let pick = random_float(0.0, 1.0 - EPS_L);
+            let mut threshold = 0.0f32;
+            for a in &self.settings.artefacts {
+                threshold += a.1;
+                if pick < threshold {
+                    self.prefetched.push(a.0.clone());
+                    break;
+                }
+            }
+            if self.prefetched.is_empty() {
+                self.prefetched.push(
+                    self.settings.artefacts[self.settings.artefacts.len() - 1]
+                        .0
+                        .clone(),
+                );
+            }
+        }
+        true
+    }
+
+    /// `CCF_Shape::ComputeBounds`: one sphere is its own bounds, and anything else
+    /// the sphere around their box.
+    fn compute_bounds(&mut self) {
         if self.shapes.len() == 1 && self.shapes[0].kind == SpawnShapeType::Sphere {
             self.sphere_centre
                 .copy_from_slice(&self.shapes[0].sphere[..3]);
@@ -999,46 +1080,6 @@ impl Zone {
             }
             self.sphere_radius = length(&d);
         }
-
-        self.max_power = if self.settings.max_start_power >= 0.0 {
-            self.settings.max_start_power
-        } else {
-            spawn.max_power
-        };
-        self.time_to_disable = spawn.disabled_time.wrapping_mul(1000);
-        self.time_to_enable = spawn.enabled_time.wrapping_mul(1000);
-        self.time_shift = spawn.start_time_shift.wrapping_mul(1000);
-        self.use_on_off = self.time_to_disable != 0 && self.time_to_enable != 0;
-
-        self.state = ZoneState::Idle;
-        self.state_time = 0;
-        self.previous_state_time = 0;
-        self.time_global = 0;
-        self.ms_remainder = 0.0;
-        self.inside.clear();
-        self.prefetched.clear();
-        self.turned_on = true;
-        self.turn_time = 0;
-        // An artefact waits in the zone for its blowout (`PrefetchArtefacts`).
-        if self.settings.spawn_artefacts && !self.settings.artefacts.is_empty() {
-            let pick = random_float(0.0, 1.0 - EPS_L);
-            let mut threshold = 0.0f32;
-            for a in &self.settings.artefacts {
-                threshold += a.1;
-                if pick < threshold {
-                    self.prefetched.push(a.0.clone());
-                    break;
-                }
-            }
-            if self.prefetched.is_empty() {
-                self.prefetched.push(
-                    self.settings.artefacts[self.settings.artefacts.len() - 1]
-                        .0
-                        .clone(),
-                );
-            }
-        }
-        true
     }
 
     pub fn settings(&self) -> &ZoneSettings {
@@ -2634,8 +2675,12 @@ mod tests {
         assert_eq!(strtoul("-3000000000"), 1_294_967_296);
         assert_eq!(strtoul("4294967295"), 0xFFFF_FFFF);
         assert_eq!(strtoul("99999999999"), 0xFFFF_FFFF);
-        #[allow(clippy::approx_constant)]
-        let written = 6.283_185_3f32;
+    }
+
+    #[test]
+    fn the_cpps_two_pi_is_tau() {
+        // `random_direction` uses `TAU` where the C++ writes 6.2831853f.
+        let written: f32 = "6.2831853".parse().unwrap();
         assert_eq!(written.to_bits(), std::f32::consts::TAU.to_bits());
     }
 }

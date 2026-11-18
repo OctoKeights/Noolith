@@ -11,7 +11,7 @@
 //! C++ keeps a pointer to it.
 
 use crate::cpp::{clamp_f32, f32_to_u32, max_f32, min_f32};
-use crate::game::actor::{ActorRef, ItemRef};
+use crate::game::actor::{Actor, ActorRef, ItemRef};
 use crate::game::items::{HELMET_SLOT, INV_SLOT_2, INV_SLOT_3, ItemInfo, ItemKind, OUTFIT_SLOT};
 use crate::ini::get_item;
 use crate::text::{atof, strtol};
@@ -251,24 +251,17 @@ fn update_active_item(d: &HudData, actor: &ActorRef) {
     let grenades = info
         .as_ref()
         .is_some_and(|info| info.kind == ItemKind::Grenade);
-    let (cur_ammo, fmj_ammo, ap_ammo, weapon_icon) = (
-        get(&d.cur_ammo),
-        get(&d.fmj_ammo),
-        get(&d.ap_ammo),
-        get(&d.weapon_icon),
-    );
     for (s, is_ap) in [
-        (&cur_ammo, false),
-        (&fmj_ammo, false),
-        (&ap_ammo, true),
-        (&weapon_icon, false),
+        (&d.cur_ammo, false),
+        (&d.fmj_ammo, false),
+        (&d.ap_ammo, true),
+        (&d.weapon_icon, false),
     ] {
-        if let Some(s) = s {
+        if let Some(s) = get(s) {
             s.show(weapon || (grenades && !is_ap));
         }
     }
-    let fire_mode = get(&d.fire_mode);
-    if let Some(fire_mode) = &fire_mode {
+    if let Some(fire_mode) = get(&d.fire_mode) {
         fire_mode.show(weapon);
     }
     if let Some(grenade) = get(&d.grenade) {
@@ -277,50 +270,64 @@ fn update_active_item(d: &HudData, actor: &ActorRef) {
     let (Some(item), Some(info)) = (item, info) else {
         return;
     };
-    if !weapon && !grenades {
-        return;
-    }
     if grenades {
-        let section = item.borrow().section.clone();
-        let mut n = 0;
-        for i in actor.inventory.all() {
+        show_grenades(d, &actor, &item, &info);
+    } else if weapon {
+        show_weapon(d, &actor, &item, &info);
+    }
+}
+
+/// Shows an item's icon from ui\ui_icon_equipment.
+fn set_equipment_icon(icon: &Wnd, info: &ItemInfo) {
+    icon.init_texture("ui\\ui_icon_equipment");
+    icon.set_texture_rect(icon_rect(info));
+    icon.set_stretch_texture(true);
+}
+
+/// Grenades in hand: how many of the kind the actor has, and its icon.
+fn show_grenades(d: &HudData, actor: &Actor, item: &ItemRef, info: &ItemInfo) {
+    let section = item.borrow().section.clone();
+    let n = actor
+        .inventory
+        .all()
+        .iter()
+        .filter(|i| {
             let i = i.borrow();
-            if i.info
+            i.info
                 .as_ref()
                 .is_some_and(|info| info.kind == ItemKind::Grenade)
                 && i.section == section
-            {
-                n += 1;
-            }
-        }
-        if let Some(cur_ammo) = &cur_ammo {
-            cur_ammo.set_text(&n.to_string());
-        }
-        if let Some(fmj_ammo) = &fmj_ammo {
-            fmj_ammo.set_text("");
-        }
-        if let Some(weapon_icon) = &weapon_icon {
-            weapon_icon.init_texture("ui\\ui_icon_equipment");
-            weapon_icon.set_texture_rect(icon_rect(&info));
-            weapon_icon.set_stretch_texture(true);
-        }
-        return;
+        })
+        .count();
+    if let Some(cur_ammo) = get(&d.cur_ammo) {
+        cur_ammo.set_text(&n.to_string());
     }
-    if let Some(cur_ammo) = &cur_ammo {
+    if let Some(fmj_ammo) = get(&d.fmj_ammo) {
+        fmj_ammo.set_text("");
+    }
+    if let Some(weapon_icon) = get(&d.weapon_icon) {
+        set_equipment_icon(&weapon_icon, info);
+    }
+}
+
+/// A weapon in hand: the magazine, the ammo of its first two kinds, the fire
+/// mode, and the icon of the ammo it's loaded with.
+fn show_weapon(d: &HudData, actor: &Actor, item: &ItemRef, info: &ItemInfo) {
+    if let Some(cur_ammo) = get(&d.cur_ammo) {
         cur_ammo.set_text(&item.borrow().ammo.to_string());
     }
     let classes = &info.ammo_classes;
-    if let Some(fmj_ammo) = &fmj_ammo {
+    if let Some(fmj_ammo) = get(&d.fmj_ammo) {
         fmj_ammo.set_text(&actor.inventory.ammo_count(&classes[0]).to_string());
     }
-    if let Some(ap_ammo) = &ap_ammo {
+    if let Some(ap_ammo) = get(&d.ap_ammo) {
         ap_ammo.set_text(&if classes.len() > 1 {
             actor.inventory.ammo_count(&classes[1]).to_string()
         } else {
             String::new()
         });
     }
-    if let Some(fire_mode) = &fire_mode {
+    if let Some(fire_mode) = get(&d.fire_mode) {
         // The weapon's current queue size, with -1 for automatic ("A"). Before it's in
         // hand, its first mode.
         let mut mode = strtol(&get_item(&info.fire_modes, 0, ',')).0;
@@ -330,7 +337,7 @@ fn update_active_item(d: &HudData, actor: &ActorRef) {
         if actor
             .weapon
             .bound_item()
-            .is_some_and(|bound| Rc::ptr_eq(bound, &item))
+            .is_some_and(|bound| Rc::ptr_eq(bound, item))
         {
             mode = actor.weapon.fire_mode();
         }
@@ -345,10 +352,8 @@ fn update_active_item(d: &HudData, actor: &ActorRef) {
         .inventory
         .catalogue()
         .and_then(|catalogue| catalogue.get(&classes[kind as usize]));
-    if let (Some(ammo), Some(weapon_icon)) = (ammo, &weapon_icon) {
-        weapon_icon.init_texture("ui\\ui_icon_equipment");
-        weapon_icon.set_texture_rect(icon_rect(&ammo));
-        weapon_icon.set_stretch_texture(true);
+    if let (Some(ammo), Some(weapon_icon)) = (ammo, get(&d.weapon_icon)) {
+        set_equipment_icon(&weapon_icon, &ammo);
     }
 }
 
@@ -499,16 +504,16 @@ pub trait HudExt: Window {
         }
 
         for i in 0..4 {
-            let slot = format!("quick_slot{}", i);
+            let slot = format!("quick_slot{i}");
             let icon = xml_init::create_static(&xml, &slot, Some(this), 0);
             if let Some(icon) = &icon {
                 icon.set_stretch_texture(true);
                 *d.quick_counters[i].borrow_mut() =
-                    xml_init::create_static(&xml, &format!("{}:counter", slot), Some(&**icon), 0);
+                    xml_init::create_static(&xml, &format!("{slot}:counter"), Some(&**icon), 0);
             }
             *d.quick_icons[i].borrow_mut() = icon;
             *d.quick_texts[i].borrow_mut() =
-                xml_init::create_static(&xml, &format!("{}_text", slot), Some(this), 0);
+                xml_init::create_static(&xml, &format!("{slot}_text"), Some(this), 0);
         }
 
         // `CUIHudStatesWnd`: the panel in the bottom right.
@@ -683,7 +688,7 @@ pub trait HudExt: Window {
                 color_argb(100, 255, 255, 255)
             });
             if let Some(counter) = counter {
-                counter.set_text(&format!("x{}", count));
+                counter.set_text(&format!("x{count}"));
                 counter.show(true);
                 counter.set_texture_color(if count != 0 {
                     WHITE

@@ -302,7 +302,7 @@ impl Envelope {
         let mut offset = 0.0f32;
         let before = time < first.time;
         if before || time > last.time {
-            match self.behavior[if before { 0 } else { 1 }] {
+            match self.behavior[usize::from(!before)] {
                 BEHAVIOR_RESET => return 0.0,
                 BEHAVIOR_CONSTANT => return if before { first.value } else { last.value },
                 BEHAVIOR_REPEAT => time = range(time, first.time, last.time).0,

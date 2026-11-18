@@ -52,7 +52,7 @@ impl EditKeyBindData {
     }
 
     fn slot(&self) -> i32 {
-        if self.primary.get() { 0 } else { 1 }
+        i32::from(!self.primary.get())
     }
 }
 

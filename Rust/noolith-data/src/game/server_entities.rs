@@ -5,7 +5,8 @@
 //! `STATE_Read` does for the spawn's packet version. The simulation and the
 //! front end share them. Classes are added as the game logic needs them.
 
-use crate::chunks::ByteReader;
+use crate::chunks::{ByteReader, ReadError};
+use std::fmt;
 
 /// `CSE_ALifeObject`: what every A-Life object has.
 #[derive(Clone, Debug, PartialEq)]
@@ -41,7 +42,7 @@ pub fn read_alife_object_state(
     r: &mut ByteReader,
     version: u16,
     out: &mut AlifeObjectState,
-) -> Result<(), String> {
+) -> Result<(), ReadError> {
     if version >= 1 {
         if version > 24 {
             if version < 83 {
@@ -114,9 +115,34 @@ impl Default for SpawnShape {
     }
 }
 
+/// Why an object's shapes didn't read.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ShapeError {
+    Read(ReadError),
+    /// A shape that is neither a sphere nor a box: its type.
+    UnknownKind(u8),
+}
+
+impl fmt::Display for ShapeError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            ShapeError::Read(error) => error.fmt(f),
+            ShapeError::UnknownKind(_) => f.write_str("unknown shape type"),
+        }
+    }
+}
+
+impl std::error::Error for ShapeError {}
+
+impl From<ReadError> for ShapeError {
+    fn from(error: ReadError) -> Self {
+        ShapeError::Read(error)
+    }
+}
+
 /// `CSE_Shape::cform_read`. Returns an error on short data, or a shape that is
 /// neither.
-pub fn read_shapes(r: &mut ByteReader) -> Result<Vec<SpawnShape>, String> {
+pub fn read_shapes(r: &mut ByteReader) -> Result<Vec<SpawnShape>, ShapeError> {
     let mut shapes = Vec::new();
     for _ in 0..r.u8()? {
         let mut s = SpawnShape::default();
@@ -129,7 +155,7 @@ pub fn read_shapes(r: &mut ByteReader) -> Result<Vec<SpawnShape>, String> {
                 s.kind = SpawnShapeType::Box;
                 s.box_matrix = r.get()?; // r_matrix: i, j, k, c
             }
-            _ => return Err("unknown shape type".to_string()),
+            kind => return Err(ShapeError::UnknownKind(kind)),
         }
         shapes.push(s);
     }
@@ -210,7 +236,7 @@ pub fn read_zone_spawn_state(
     entity: ZoneEntity,
     out: &mut ZoneSpawnState,
 ) -> bool {
-    let mut read = || -> Result<(), String> {
+    let mut read = || -> Result<(), ShapeError> {
         let mut r = ByteReader::new(data);
         // `CSE_ALifeSpaceRestrictor`: the object, its shapes and its restrictor type.
         read_alife_object_state(&mut r, version, &mut out.object)?;
@@ -397,7 +423,7 @@ mod tests {
         // A shape that is neither a sphere nor a box.
         assert_eq!(
             read_shapes(&mut ByteReader::new(&[1, 2])).err(),
-            Some("unknown shape type".to_string())
+            Some(ShapeError::UnknownKind(2))
         );
         assert!(read_shapes(&mut ByteReader::new(&[0])).unwrap().is_empty());
     }

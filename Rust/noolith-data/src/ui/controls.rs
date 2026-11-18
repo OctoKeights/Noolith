@@ -406,43 +406,29 @@ pub fn scroll_bar_on_mouse_action(this: &dyn Window, x: f32, y: f32, mouse_actio
         part(&sb.back),
     );
     let along = if horizontal { x } else { y };
+    let start_of = |w: &Wnd| {
+        let pos = w.get_wnd_pos();
+        if horizontal { pos.x } else { pos.y }
+    };
+    let hit = |w: &Option<Wnd>| w.as_ref().is_some_and(|w| w.get_wnd_rect().contains(x, y));
     if mouse_action == msg::WINDOW_LBUTTON_DOWN {
-        if dec
-            .as_ref()
-            .is_some_and(|w| w.get_wnd_rect().contains(x, y))
-        {
+        if hit(&dec) {
             this.try_scroll_dec(true);
             return true;
         }
-        if inc
-            .as_ref()
-            .is_some_and(|w| w.get_wnd_rect().contains(x, y))
-        {
+        if hit(&inc) {
             this.try_scroll_inc(true);
             return true;
         }
         if let Some(box_) = box_.as_ref().filter(|w| w.get_wnd_rect().contains(x, y)) {
             sb.dragging.set(true);
-            sb.drag_offset.set(if horizontal {
-                x - box_.get_wnd_pos().x
-            } else {
-                y - box_.get_wnd_pos().y
-            });
+            sb.drag_offset.set(along - start_of(box_));
             return true;
         }
-        if back
-            .as_ref()
-            .is_some_and(|w| w.get_wnd_rect().contains(x, y))
-        {
+        if hit(&back) {
             // The C++ reads the box here without asking whether there is one, as there
             // always is.
-            let box_start = box_.as_ref().map_or(0.0, |b| {
-                if horizontal {
-                    b.get_wnd_pos().x
-                } else {
-                    b.get_wnd_pos().y
-                }
-            });
+            let box_start = box_.as_ref().map_or(0.0, start_of);
             if along < box_start {
                 this.try_scroll_dec(false);
             } else {
@@ -457,42 +443,7 @@ pub fn scroll_bar_on_mouse_action(this: &dyn Window, x: f32, y: f32, mouse_actio
         .zip(back.as_ref())
         .filter(|_| mouse_action == msg::WINDOW_MOUSE_MOVE && sb.dragging.get())
     {
-        let track = if horizontal {
-            back.get_width()
-        } else {
-            back.get_height()
-        };
-        let start = if horizontal {
-            back.get_wnd_pos().x
-        } else {
-            back.get_wnd_pos().y
-        };
-        let box_length = if horizontal {
-            box_.get_width()
-        } else {
-            box_.get_height()
-        };
-        let travel = max_f32(1.0, track - box_length);
-        let place = along - sb.drag_offset.get() - start;
-        let range = sb
-            .max_range
-            .get()
-            .wrapping_sub(sb.min_range.get())
-            .wrapping_sub(sb.page_size.get())
-            .max(1);
-        let before = sb.scroll_pos.get();
-        this.set_scroll_pos(
-            sb.min_range
-                .get()
-                .wrapping_add(floor(place / travel * range as f32 + 0.5)),
-        );
-        if sb.scroll_pos.get() != before {
-            this.notify(if horizontal {
-                msg::SCROLLBAR_HSCROLL
-            } else {
-                msg::SCROLLBAR_VSCROLL
-            });
-        }
+        scroll_bar_drag(this, box_, back, along);
         return true;
     } else if mouse_action == msg::WINDOW_MOUSE_WHEEL_UP {
         this.try_scroll_dec(true);
@@ -503,6 +454,39 @@ pub fn scroll_bar_on_mouse_action(this: &dyn Window, x: f32, y: f32, mouse_actio
     }
     window_on_mouse_action(this, x, y, mouse_action)
         || back.is_some_and(|w| w.get_wnd_rect().contains(x, y))
+}
+
+/// Moves a scroll bar's dragged box to the mouse, `along` the bar, and tells
+/// the bar's owner if the position changed.
+fn scroll_bar_drag(this: &dyn Window, box_: &Wnd, back: &Wnd, along: f32) {
+    let sb = data::<ScrollBarData>(this);
+    let horizontal = sb.horizontal.get();
+    let (track, start, box_length) = if horizontal {
+        (back.get_width(), back.get_wnd_pos().x, box_.get_width())
+    } else {
+        (back.get_height(), back.get_wnd_pos().y, box_.get_height())
+    };
+    let travel = max_f32(1.0, track - box_length);
+    let place = along - sb.drag_offset.get() - start;
+    let range = sb
+        .max_range
+        .get()
+        .wrapping_sub(sb.min_range.get())
+        .wrapping_sub(sb.page_size.get())
+        .max(1);
+    let before = sb.scroll_pos.get();
+    this.set_scroll_pos(
+        sb.min_range
+            .get()
+            .wrapping_add(floor(place / travel * range as f32 + 0.5)),
+    );
+    if sb.scroll_pos.get() != before {
+        this.notify(if horizontal {
+            msg::SCROLLBAR_HSCROLL
+        } else {
+            msg::SCROLLBAR_VSCROLL
+        });
+    }
 }
 
 window_type! {
@@ -2206,10 +2190,10 @@ pub trait ComboBoxExt: Window {
             *cb.list.borrow_mut() = Some(list);
         }
         let (line_frame, line, frame, list) = (
-            part(&cb.line_frame).unwrap(),
-            part(&cb.line).unwrap(),
-            part(&cb.frame).unwrap(),
-            part(&cb.list).unwrap(),
+            part(&cb.line_frame).expect("a combo box's line frame"),
+            part(&cb.line).expect("a combo box's line"),
+            part(&cb.frame).expect("a combo box's frame"),
+            part(&cb.list).expect("a combo box's list"),
         );
         // `CUIComboBox::InitComboBox`: the line is a frame line (Call of Pripyat's
         // names first, then Shadow of Chernobyl's and Clear Sky's), and the list's rows
@@ -2274,7 +2258,8 @@ pub trait ComboBoxExt: Window {
         if part(&cb.list).is_none() {
             self.init_combo_box(self.get_wnd_pos(), self.get_wnd_size().x);
         }
-        let item = part(&cb.list).unwrap().add_text_item(text);
+        let list = part(&cb.list).expect("a combo box's list");
+        let item = list.add_text_item(text);
         item.li().tag.set(tag as isize);
         if cb.current.get() < 0 {
             self.set_item_idx(0);

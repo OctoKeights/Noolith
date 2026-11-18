@@ -84,6 +84,15 @@ fn warn_missing(xml: &XmlReader, path: &str) {
     });
 }
 
+/// Loads one of the UI's files (from ui/), or `None` if it isn't there or there
+/// is no UI.
+pub fn load_ui_xml(file: &str) -> Option<XmlReader> {
+    let mut xml = XmlReader::new();
+    with_ui(|ui| ui.load_xml(&mut xml, file, "ui"))
+        .unwrap_or(false)
+        .then_some(xml)
+}
+
 /// Returns a node's colour: its `color` by name, or its a, r, g and b over the
 /// default's.
 pub fn get_color_of(xml: &XmlReader, node: Option<&XmlNode>, def: Color) -> Color {
