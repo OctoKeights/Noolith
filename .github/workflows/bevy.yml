@@ -1,0 +1,83 @@
+# Checks the Bevy viewer (Rust/noolith-bevy), a workspace of its own: formatting, Clippy and
+# its tests, and Clippy again with the DLSS code in (NVIDIA's SDK mocked, as it can't be
+# downloaded here). If it fails, please run the same in Rust/noolith-bevy and fix what it
+# reports. The viewer itself needs a GPU with ray tracing, so it isn't run here.
+#
+# The Rust version is the one the other Rust checks use: please move them on together.
+name: Bevy viewer
+
+on:
+  push:
+    paths:
+      - "Rust/noolith-bevy/**"
+      - "Rust/noolith-data/**"
+      - "Rust/ogg-rs/**"
+      - "Rust/theora-rs/**"
+      - ".github/workflows/bevy.yml"
+  pull_request:
+    paths:
+      - "Rust/noolith-bevy/**"
+      - "Rust/noolith-data/**"
+      - "Rust/ogg-rs/**"
+      - "Rust/theora-rs/**"
+      - ".github/workflows/bevy.yml"
+
+permissions:
+  contents: read
+
+env:
+  RUST_VERSION: "1.99.0"
+  CARGO_TERM_COLOR: never
+  # No debug information: it would only make the build slower and bigger.
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  CARGO_PROFILE_TEST_DEBUG: "0"
+
+jobs:
+  check:
+    name: ${{ matrix.name }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: fmt, clippy and test
+            flags: ""
+          - name: clippy with DLSS
+            flags: "--features dlss,bevy/force_disable_dlss"
+    steps:
+      - uses: actions/checkout@v6
+      - name: Install the libraries Bevy links on Linux
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libasound2-dev libudev-dev libwayland-dev libxkbcommon-dev
+      - name: Install Rust
+        run: |
+          rustup toolchain install "$RUST_VERSION" --profile minimal --component clippy,rustfmt
+          rustup default "$RUST_VERSION"
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            Rust/noolith-bevy/target
+          key: bevy-${{ matrix.flags != '' && 'dlss' || 'plain' }}-${{ env.RUST_VERSION }}-${{ hashFiles('Rust/noolith-bevy/Cargo.lock', 'Rust/noolith-bevy/Cargo.toml') }}
+          restore-keys: bevy-${{ matrix.flags != '' && 'dlss' || 'plain' }}-${{ env.RUST_VERSION }}-
+      - name: Check the formatting
+        if: matrix.flags == ''
+        working-directory: Rust/noolith-bevy
+        run: cargo fmt --check
+      - name: Run Clippy
+        working-directory: Rust/noolith-bevy
+        run: cargo clippy --all-targets ${{ matrix.flags }} -- -D warnings
+      - name: Run the tests
+        if: matrix.flags == ''
+        working-directory: Rust/noolith-bevy
+        run: cargo test
+      # The versions Cargo chose, to be committed once they build.
+      - uses: actions/upload-artifact@v4
+        if: always() && matrix.flags == ''
+        with:
+          name: noolith-bevy-Cargo.lock
+          path: Rust/noolith-bevy/Cargo.lock
+          if-no-files-found: ignore
