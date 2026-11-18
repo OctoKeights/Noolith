@@ -724,6 +724,125 @@ fn part(p: &Part) -> Option<Wnd> {
     p.borrow().clone()
 }
 
+/// The tasks' page (pda_tasks.xml): the map, its filters and buttons, and the
+/// story's and the secondary task's items.
+fn init_tasks_page(this: &dyn Window, tasks: &XmlReader) {
+    let d = data::<PdaWndData>(this);
+    let task_wnd = xml_init::create_window(tasks, "main_wnd", Some(this));
+    if let Some(task_wnd) = &task_wnd {
+        let page = &**task_wnd;
+        for s in ["background", "center_background"] {
+            create_background(tasks, s, page);
+        }
+        xml_init::create_window(tasks, "line_devider", Some(page));
+        let map: Wnd = MapWnd::new();
+        map.set_auto_delete(true);
+        page.attach_child(&map);
+        map.init_map(tasks, "map_wnd");
+        for f in [
+            "filter_treasures",
+            "filter_primary_objects",
+            "filter_secondary_tasks",
+            "filter_quest_npcs",
+        ] {
+            if let Some(c) = xml_init::create_check(tasks, f, Some(page)) {
+                c.set_check(true);
+            }
+        }
+        let task_item = |name: &str, icon: &Part, caption: &Part| {
+            if let Some(task) = xml_init::create_window(tasks, name, Some(page)) {
+                let _scope = XmlScope::new(tasks, tasks.navigate_to_node(name, 0));
+                *icon.borrow_mut() = xml_init::create_static(tasks, "t_icon", Some(&*task), 0);
+                *caption.borrow_mut() =
+                    xml_init::create_static(tasks, "t_caption", Some(&*task), 0);
+                if let Some(caption) = part(caption) {
+                    caption.set_text(&translate("st_no_active_task"));
+                }
+            }
+        };
+        task_item("storyline_task_item", &d.story_icon, &d.story_caption);
+        task_item("secondary_task_item", &d.second_icon, &d.second_caption);
+        if let Some(focus) = xml_init::create_3t_button(tasks, "btn_task_focus", Some(page), 0) {
+            focus.set_message_target(Some(&*map));
+        }
+        if let Some(nav) = xml_init::create_window(tasks, "btn_nav_parent", Some(page)) {
+            let _scope = XmlScope::new(tasks, tasks.navigate_to_node("btn_nav_parent", 0));
+            for i in 0..9 {
+                if let Some(b) =
+                    xml_init::create_3t_button(tasks, &format!("btn_nav_{i}"), Some(&*nav), 0)
+                {
+                    b.set_message_target(Some(&*map));
+                }
+            }
+        }
+        *d.map.borrow_mut() = Some(map);
+    }
+    *d.task_wnd.borrow_mut() = task_wnd;
+}
+
+/// The ranking's page (pda_ranking.xml): the actor's portrait and name, and the
+/// money.
+fn init_ranking_page(this: &dyn Window, ranking: &XmlReader) {
+    let d = data::<PdaWndData>(this);
+    let ranking_wnd = xml_init::create_window(ranking, "main_wnd", Some(this));
+    if let Some(ranking_wnd) = &ranking_wnd {
+        let page = &**ranking_wnd;
+        create_background(ranking, "background", page);
+        create_background(ranking, "down_background", page);
+        if let Some(info) = xml_init::create_window(ranking, "actor_ch_info", Some(page)) {
+            let _scope = XmlScope::new(ranking, ranking.navigate_to_node("actor_ch_info", 0));
+            *d.rank_icon.borrow_mut() = xml_init::create_static(ranking, "icon", Some(&*info), 0);
+            *d.rank_name.borrow_mut() =
+                xml_init::create_static(ranking, "name_static", Some(&*info), 0);
+            if let Some(icon) = part(&d.rank_icon) {
+                icon.set_stretch_texture(true);
+            }
+        }
+        for s in [
+            "actor_icon_over",
+            "money_caption",
+            "center_caption",
+            "monster_background",
+            "monster_icon_back",
+            "monster_over",
+            "favorite_weapon_ramka",
+            "favorite_weapon_back",
+            "favorite_weapon_over",
+            "achievements_background",
+        ] {
+            create_background(ranking, s, page);
+        }
+        *d.money_value.borrow_mut() =
+            xml_init::create_static(ranking, "money_value", Some(page), 0);
+    }
+    *d.ranking_wnd.borrow_mut() = ranking_wnd;
+}
+
+/// The logs' page (pda_logs.xml): the period and its filters and buttons.
+fn init_logs_page(this: &dyn Window, logs: &XmlReader) {
+    let d = data::<PdaWndData>(this);
+    let logs_wnd = xml_init::create_window(logs, "main_wnd", Some(this));
+    if let Some(logs_wnd) = &logs_wnd {
+        let page = &**logs_wnd;
+        for s in ["background", "center_background"] {
+            create_background(logs, s, page);
+        }
+        for s in ["center_caption", "period_caption"] {
+            xml_init::create_static(logs, s, Some(page), 0);
+        }
+        *d.period.borrow_mut() = xml_init::create_static(logs, "period", Some(page), 0);
+        for f in ["filter_news", "filter_talk"] {
+            if let Some(c) = xml_init::create_check(logs, f, Some(page)) {
+                c.set_check(true);
+            }
+        }
+        for b in ["btn_prev_period", "btn_next_period"] {
+            xml_init::create_3t_button(logs, b, Some(page), 0);
+        }
+    }
+    *d.logs_wnd.borrow_mut() = logs_wnd;
+}
+
 /// `CUIPdaWnd`'s methods that are not virtual.
 pub trait PdaWndExt: Window {
     fn pda(&self) -> &PdaWndData {
@@ -734,136 +853,22 @@ pub trait PdaWndExt: Window {
     fn init_pda(&self) -> bool {
         let this = self.as_window();
         let d = self.pda();
-        let load = |file: &str| {
-            let mut xml = XmlReader::new();
-            with_ui(|ui| ui.load_xml(&mut xml, file, "ui"))
-                .unwrap_or(false)
-                .then_some(xml)
-        };
-        let Some(xml) = load("pda.xml") else {
+        let Some(xml) = xml_init::load_ui_xml("pda.xml") else {
             return false;
         };
         xml_init::init_window(&xml, "main", 0, this, true);
         xml_init::create_static(&xml, "background_static", Some(this), 0);
 
         // The tabs' pages, under the frame's top (they're drawn in the PDA's screen).
-        if let Some(tasks) = load("pda_tasks.xml") {
-            let task_wnd = xml_init::create_window(&tasks, "main_wnd", Some(this));
-            if let Some(task_wnd) = &task_wnd {
-                let page = &**task_wnd;
-                for s in ["background", "center_background"] {
-                    create_background(&tasks, s, page);
-                }
-                xml_init::create_window(&tasks, "line_devider", Some(page));
-                let map: Wnd = MapWnd::new();
-                map.set_auto_delete(true);
-                page.attach_child(&map);
-                map.init_map(&tasks, "map_wnd");
-                for f in [
-                    "filter_treasures",
-                    "filter_primary_objects",
-                    "filter_secondary_tasks",
-                    "filter_quest_npcs",
-                ] {
-                    if let Some(c) = xml_init::create_check(&tasks, f, Some(page)) {
-                        c.set_check(true);
-                    }
-                }
-                let task_item = |name: &str, icon: &Part, caption: &Part| {
-                    if let Some(task) = xml_init::create_window(&tasks, name, Some(page)) {
-                        let _scope = XmlScope::new(&tasks, tasks.navigate_to_node(name, 0));
-                        *icon.borrow_mut() =
-                            xml_init::create_static(&tasks, "t_icon", Some(&*task), 0);
-                        *caption.borrow_mut() =
-                            xml_init::create_static(&tasks, "t_caption", Some(&*task), 0);
-                        if let Some(caption) = part(caption) {
-                            caption.set_text(&translate("st_no_active_task"));
-                        }
-                    }
-                };
-                task_item("storyline_task_item", &d.story_icon, &d.story_caption);
-                task_item("secondary_task_item", &d.second_icon, &d.second_caption);
-                if let Some(focus) =
-                    xml_init::create_3t_button(&tasks, "btn_task_focus", Some(page), 0)
-                {
-                    focus.set_message_target(Some(&*map));
-                }
-                if let Some(nav) = xml_init::create_window(&tasks, "btn_nav_parent", Some(page)) {
-                    let _scope = XmlScope::new(&tasks, tasks.navigate_to_node("btn_nav_parent", 0));
-                    for i in 0..9 {
-                        if let Some(b) = xml_init::create_3t_button(
-                            &tasks,
-                            &format!("btn_nav_{}", i),
-                            Some(&*nav),
-                            0,
-                        ) {
-                            b.set_message_target(Some(&*map));
-                        }
-                    }
-                }
-                *d.map.borrow_mut() = Some(map);
-            }
-            *d.task_wnd.borrow_mut() = task_wnd;
+        if let Some(tasks) = xml_init::load_ui_xml("pda_tasks.xml") {
+            init_tasks_page(this, &tasks);
         }
-        if let Some(ranking) = load("pda_ranking.xml") {
-            let ranking_wnd = xml_init::create_window(&ranking, "main_wnd", Some(this));
-            if let Some(ranking_wnd) = &ranking_wnd {
-                let page = &**ranking_wnd;
-                create_background(&ranking, "background", page);
-                create_background(&ranking, "down_background", page);
-                if let Some(info) = xml_init::create_window(&ranking, "actor_ch_info", Some(page)) {
-                    let _scope =
-                        XmlScope::new(&ranking, ranking.navigate_to_node("actor_ch_info", 0));
-                    *d.rank_icon.borrow_mut() =
-                        xml_init::create_static(&ranking, "icon", Some(&*info), 0);
-                    *d.rank_name.borrow_mut() =
-                        xml_init::create_static(&ranking, "name_static", Some(&*info), 0);
-                    if let Some(icon) = part(&d.rank_icon) {
-                        icon.set_stretch_texture(true);
-                    }
-                }
-                for s in [
-                    "actor_icon_over",
-                    "money_caption",
-                    "center_caption",
-                    "monster_background",
-                    "monster_icon_back",
-                    "monster_over",
-                    "favorite_weapon_ramka",
-                    "favorite_weapon_back",
-                    "favorite_weapon_over",
-                    "achievements_background",
-                ] {
-                    create_background(&ranking, s, page);
-                }
-                *d.money_value.borrow_mut() =
-                    xml_init::create_static(&ranking, "money_value", Some(page), 0);
-            }
-            *d.ranking_wnd.borrow_mut() = ranking_wnd;
+        if let Some(ranking) = xml_init::load_ui_xml("pda_ranking.xml") {
+            init_ranking_page(this, &ranking);
         }
-        if let Some(logs) = load("pda_logs.xml") {
-            let logs_wnd = xml_init::create_window(&logs, "main_wnd", Some(this));
-            if let Some(logs_wnd) = &logs_wnd {
-                let page = &**logs_wnd;
-                for s in ["background", "center_background"] {
-                    create_background(&logs, s, page);
-                }
-                for s in ["center_caption", "period_caption"] {
-                    xml_init::create_static(&logs, s, Some(page), 0);
-                }
-                *d.period.borrow_mut() = xml_init::create_static(&logs, "period", Some(page), 0);
-                for f in ["filter_news", "filter_talk"] {
-                    if let Some(c) = xml_init::create_check(&logs, f, Some(page)) {
-                        c.set_check(true);
-                    }
-                }
-                for b in ["btn_prev_period", "btn_next_period"] {
-                    xml_init::create_3t_button(&logs, b, Some(page), 0);
-                }
-            }
-            *d.logs_wnd.borrow_mut() = logs_wnd;
+        if let Some(logs) = xml_init::load_ui_xml("pda_logs.xml") {
+            init_logs_page(this, &logs);
         }
-
         // Over the pages: the noise, caption, clock, close button and the tabs.
         xml_init::create_static(&xml, "noice_static", Some(this), 0);
         *d.caption.borrow_mut() = xml_init::create_static(&xml, "caption_static", Some(this), 0);

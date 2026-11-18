@@ -960,29 +960,21 @@ fn init_common(this: &dyn Window, xml: &XmlReader) {
     apply_mode(this);
 }
 
-/// Loads one of the UI's files.
-fn load_ui_xml(file: &str) -> Option<XmlReader> {
-    let mut xml = XmlReader::new();
-    with_ui(|ui| ui.load_xml(&mut xml, file, "ui"))
-        .unwrap_or(false)
-        .then_some(xml)
-}
-
 /// Shadow of Chernobyl's three windows, from that game's own files: the
 /// inventory, the search and the trade. False without inventory_new.xml.
 fn init_soc(this: &dyn Window) -> bool {
     let d = menu(this);
-    let Some(inventory) = load_ui_xml("inventory_new.xml") else {
+    let Some(inventory) = xml_init::load_ui_xml("inventory_new.xml") else {
         return false;
     };
     d.soc_layout.set(true);
     this.set_wnd_rect(Rect::new(0.0, 0.0, 1024.0, 768.0));
-    let character_xml = load_ui_xml("trade_character.xml");
+    let character_xml = xml_init::load_ui_xml("trade_character.xml");
     init_soc_inventory(this, &inventory);
-    if let Some(carbody) = load_ui_xml("carbody_new.xml") {
+    if let Some(carbody) = xml_init::load_ui_xml("carbody_new.xml") {
         init_soc_search(this, &carbody, character_xml.as_ref());
     }
-    if let Some(trade) = load_ui_xml("trade.xml") {
+    if let Some(trade) = xml_init::load_ui_xml("trade.xml") {
         init_soc_trade(this, &trade, character_xml.as_ref());
     }
     init_sounds(d, &inventory);
