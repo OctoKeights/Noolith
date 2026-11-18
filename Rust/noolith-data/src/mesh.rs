@@ -275,8 +275,8 @@ pub fn compute_tangents(mesh: &mut Mesh) {
     // The tangents and bitangents of the triangles each vertex is in, summed.
     let mut tangents = vec![[0.0f32; 3]; count];
     let mut bitangents = vec![[0.0f32; 3]; count];
-    for triangle in mesh.indices.chunks_exact(3) {
-        let i = [0, 1, 2].map(|corner| triangle[corner] as usize);
+    for triangle in mesh.indices.as_chunks::<3>().0 {
+        let i = triangle.map(|index| index as usize);
         if i.iter().any(|&index| index >= count) {
             continue;
         }
