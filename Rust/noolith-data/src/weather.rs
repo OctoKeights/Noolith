@@ -197,43 +197,34 @@ fn has(s: &Section, line: &str) -> bool {
     s.find(line).is_some()
 }
 
-/// `sscanf(value, "%f,%f,...")`, as `CInifile`'s `r_fvector*`: returns the
-/// numbers read, up to `out.len()`.
-fn scan_floats(value: Option<&str>, out: &mut [f32]) -> usize {
+/// `sscanf(value, "%f,%f,...")` or `"%d,%d,..."`, as `CInifile`'s
+/// `r_fvector*` and `r_ivector*`: reads numbers with `parse` (which gives a
+/// number and the bytes it took) into `out` while they are separated by
+/// commas, and returns how many it read.
+fn scan<T>(value: Option<&str>, out: &mut [T], parse: fn(&str) -> (T, usize)) -> usize {
     let Some(mut p) = value else { return 0 };
     let mut n = 0;
-    while n < out.len() {
-        let (v, length) = strtof(p);
+    for slot in out.iter_mut() {
+        let (v, length) = parse(p);
         if length == 0 {
             break;
         }
-        out[n] = v;
+        *slot = v;
         n += 1;
-        if !p[length..].starts_with(',') {
+        let Some(rest) = p[length..].strip_prefix(',') else {
             break;
-        }
-        p = &p[length + 1..];
+        };
+        p = rest;
     }
     n
 }
 
-/// `sscanf(value, "%d,%d,...")`, as `r_ivector*`.
+fn scan_floats(value: Option<&str>, out: &mut [f32]) -> usize {
+    scan(value, out, strtof)
+}
+
 fn scan_ints(value: Option<&str>, out: &mut [i32]) -> usize {
-    let Some(mut p) = value else { return 0 };
-    let mut n = 0;
-    while n < out.len() {
-        let (v, length) = strtol(p);
-        if length == 0 {
-            break;
-        }
-        out[n] = v;
-        n += 1;
-        if !p[length..].starts_with(',') {
-            break;
-        }
-        p = &p[length + 1..];
-    }
-    n
+    scan(value, out, strtol)
 }
 
 /// C's `atoi`.
@@ -406,35 +397,13 @@ fn first_at_or_after(keys: &[WeatherKey], time: f32) -> usize {
 /// Reads "9:00:00" or "21:30" as seconds since midnight. Returns nothing if it
 /// isn't a time.
 pub fn parse_game_time(text: &str) -> Option<f32> {
-    let mut parts: [&str; 3] = [""; 3];
-    let mut count = 0;
-    let mut start = 0;
-    while count < 3 {
-        let colon = text[start..].find(':').map(|colon| start + colon);
-        parts[count] = &text[start..colon.unwrap_or(text.len())];
-        count += 1;
-        let Some(colon) = colon else { break };
-        start = colon + 1;
-        if count == 3 {
-            return None; // more than three parts
-        }
-    }
-    if count < 2
-        || !is_digits(parts[0])
-        || !is_digits(parts[1])
-        || (count == 3 && !is_digits(parts[2]))
-    {
+    let parts: Vec<&str> = text.split(':').collect();
+    if !(2..=3).contains(&parts.len()) || !parts.iter().all(|part| is_digits(part)) {
         return None;
     }
-    Some(
-        atoi(parts[0]) as f32 * 3600.0
-            + atoi(parts[1]) as f32 * 60.0
-            + if count == 3 {
-                atoi(parts[2]) as f32
-            } else {
-                0.0
-            },
-    )
+    let number = |part: &str| atoi(part) as f32;
+    let seconds = parts.get(2).map_or(0.0, |part| number(part));
+    Some(number(parts[0]) * 3600.0 + number(parts[1]) * 60.0 + seconds)
 }
 
 /// `Fvector::setHP(heading, pitch)`: returns the direction with that heading
