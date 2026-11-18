@@ -380,7 +380,7 @@ use noolith_data::game::post_process::{
     Envelope, PostProcessAnimation, PostProcessEffectors, PostProcessInfo,
 };
 use noolith_data::game::server_entities::{
-    AlifeObjectState, SpawnShape, SpawnShapeType, ZoneEntity, ZoneSpawnState,
+    AlifeObjectState, ShapeError, SpawnShape, SpawnShapeType, ZoneEntity, ZoneSpawnState,
     read_alife_object_state, read_shapes, read_zone_spawn_state,
 };
 use noolith_data::game::shapes::RestrictorShapes;
@@ -6024,11 +6024,12 @@ fn dump_zone_state(data: &[u8], version: u16, out: &mut Vec<u8>) {
     let mut shapes = Vec::new();
     let mut r = ByteReader::new(data);
     let mut failed = String::new();
-    let read =
-        read_alife_object_state(&mut r, version, &mut object).and_then(|()| read_shapes(&mut r));
+    let read = read_alife_object_state(&mut r, version, &mut object)
+        .map_err(ShapeError::from)
+        .and_then(|()| read_shapes(&mut r));
     match read {
         Ok(read) => shapes = read,
-        Err(error) => failed = error,
+        Err(error) => failed = error.to_string(),
     }
     out.extend_from_slice(
         format!(
