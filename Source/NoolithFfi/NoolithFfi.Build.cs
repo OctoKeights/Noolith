@@ -59,8 +59,9 @@ public class NoolithFfi : ModuleRules
 		ProcessStartInfo Start = new ProcessStartInfo(Cargo, "build --release -p noolith-ffi");
 		Start.WorkingDirectory = Rust;
 		// The script engine calls the LuaJIT the NoolithScript module compiles and exports: the
-		// library is built without one of its own.
-		Start.EnvironmentVariables["NOOLITH_LUAJIT_EXTERNAL"] = "1";
+		// library is built without one of its own. (Environment, not EnvironmentVariables: that
+		// one is a StringDictionary, from an assembly the rules aren't compiled against.)
+		Start.Environment["NOOLITH_LUAJIT_EXTERNAL"] = "1";
 		Start.UseShellExecute = false;
 		Start.RedirectStandardOutput = true;
 		Start.RedirectStandardError = true;
