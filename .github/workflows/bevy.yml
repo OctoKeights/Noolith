@@ -64,10 +64,10 @@ jobs:
       - name: Run the tests
         working-directory: Rust/noolith-bevy
         run: cargo test
-      # The versions Cargo chose, to be committed once they build.
-      - uses: actions/upload-artifact@v4
+      # Until the viewer's Cargo.lock is committed, the one Cargo chose goes into the log, to be
+      # committed once it builds.
+      - name: Show the Cargo.lock Cargo chose
         if: always()
-        with:
-          name: noolith-bevy-Cargo.lock
-          path: Rust/noolith-bevy/Cargo.lock
-          if-no-files-found: ignore
+        run: |
+          git ls-files --error-unmatch Rust/noolith-bevy/Cargo.lock > /dev/null 2>&1 ||
+            cat Rust/noolith-bevy/Cargo.lock
