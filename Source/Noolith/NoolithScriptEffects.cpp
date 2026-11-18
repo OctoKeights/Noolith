@@ -2,7 +2,7 @@
 
 #include "Components/AudioComponent.h"
 #include "Engine/World.h"
-#include "Noolith.h"
+#include "NoolithLog.h"
 #include "NoolithParticles.h"
 #include "NoolithSound.h"
 

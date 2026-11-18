@@ -1,5 +1,5 @@
 #include "NoolithSettings.h"
-#include "Noolith.h"
+#include "NoolithLog.h"
 
 #include "Engine/Engine.h"
 #include "GameFramework/GameUserSettings.h"

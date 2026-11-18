@@ -1,5 +1,5 @@
 #include "NoolithEnvironment.h"
-#include "Noolith.h"
+#include "NoolithLog.h"
 #include "NoolithAssetSubsystem.h"
 #include "NoolithSettings.h"
 

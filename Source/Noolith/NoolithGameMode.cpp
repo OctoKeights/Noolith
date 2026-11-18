@@ -1,5 +1,5 @@
 #include "NoolithGameMode.h"
-#include "Noolith.h"
+#include "NoolithLog.h"
 #include "NoolithCharacter.h"
 #include "NoolithDebugHUD.h"
 #include "NoolithSettings.h"

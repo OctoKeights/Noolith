@@ -3,7 +3,7 @@
 #include "NoolithImportedAssets.h"
 #include "NoolithCharacter.h"
 #include "NoolithConversion.h"
-#include "Noolith.h"
+#include "NoolithLog.h"
 #include "NoolithDebugHUD.h"
 #include "NoolithEnvironment.h"
 #include "NoolithLevelActor.h"

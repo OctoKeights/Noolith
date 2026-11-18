@@ -1,5 +1,5 @@
 #include "NoolithMeshLoader.h"
-#include "Noolith.h"
+#include "NoolithLog.h"
 #include "NoolithProgress.h"
 
 #include "Engine/StaticMesh.h"

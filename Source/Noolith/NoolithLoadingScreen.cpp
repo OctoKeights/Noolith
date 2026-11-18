@@ -1,5 +1,5 @@
 #include "NoolithLoadingScreen.h"
-#include "Noolith.h"
+#include "NoolithLog.h"
 #include "NoolithCharacter.h"
 #include "NoolithConversion.h"
 #include "NoolithGameUi.h"

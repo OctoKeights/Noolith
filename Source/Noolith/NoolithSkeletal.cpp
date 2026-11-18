@@ -1,5 +1,5 @@
 #include "NoolithSkeletal.h"
-#include "Noolith.h"
+#include "NoolithLog.h"
 #include "NoolithAssetSubsystem.h"
 #include "NoolithMeshLoader.h"
 

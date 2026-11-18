@@ -7,7 +7,7 @@
 
 #if WITH_EDITOR
 
-#include "Noolith.h"
+#include "NoolithLog.h"
 #include "NoolithGameMode.h"
 #include "NoolithTestBootstrap.h"
 #include "NoolithMenuGameMode.h"

@@ -14,7 +14,7 @@
 #include "Misc/Paths.h"
 #include "Misc/ScopeExit.h"
 #include "EngineUtils.h"
-#include "Noolith.h"
+#include "NoolithLog.h"
 #include "NoolithAssetSubsystem.h"
 #include "NoolithProgress.h"
 #include "NoolithCombat.h"

@@ -12,7 +12,7 @@
 
 #if WITH_EDITOR
 
-#include "Noolith.h"
+#include "NoolithLog.h"
 #include "NoolithImportedAssets.h"
 #include "NoolithProgress.h"
 
