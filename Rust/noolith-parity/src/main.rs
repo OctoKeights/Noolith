@@ -2270,7 +2270,7 @@ fn dump_conversion(
         }
         Err(error) => {
             out.extend_from_slice(b"threw ");
-            escape(&error, out);
+            escape(&error.to_string(), out);
             out.push(b'\n');
         }
     }

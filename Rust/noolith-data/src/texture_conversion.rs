@@ -13,23 +13,89 @@
 //!                       parameters from .thm files and textures.ltx
 //! ```
 
-use crate::file_io::write_file_atomic;
+use crate::file_io::{WriteError, write_file_atomic};
 use crate::game_install::Edition;
 use crate::json::{json_escape, merge_index_entries};
 use crate::ltx::Ltx;
-use crate::parallel::parallel_each;
+use crate::parallel::parallel_map;
 use crate::paths::{normalize_game_path, path_from_utf8, wildcard_match};
 use crate::text::{format_g, from_game_bytes, strtof, to_game_bytes, to_utf8};
 use crate::texture::{
-    NTEX_VERSION, TextureImage, TextureKind, TextureParams, TextureRole, guess_texture_role,
-    is_srgb_role, read_dds, read_thm, write_ntex,
+    DdsError, NTEX_VERSION, TextureImage, TextureKind, TextureParams, TextureRole,
+    guess_texture_role, is_srgb_role, read_dds, read_thm, write_ntex,
 };
-use crate::texture_enhance::{TextureEnhanceOptions, enhance_texture};
-use crate::vfs::{Vfs, VfsFile};
+use crate::texture_enhance::{EnhanceError, TextureEnhanceOptions, enhance_texture};
+use crate::vfs::{Vfs, VfsError, VfsFile};
 use std::collections::BTreeMap;
+use std::fmt::{self, Write};
 use std::path::Path;
-use std::sync::Mutex;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Mutex, PoisonError};
+
+/// Why a texture, or the textures' run, could not be converted. The messages
+/// are those of what failed.
+#[derive(Debug)]
+pub enum TextureError {
+    /// A file could not be read from the install.
+    Vfs(VfsError),
+    Dds(DdsError),
+    Enhance(EnhanceError),
+    /// A .ntex file or the index could not be written.
+    Write(WriteError),
+}
+
+impl fmt::Display for TextureError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            TextureError::Vfs(error) => error.fmt(f),
+            TextureError::Dds(error) => error.fmt(f),
+            TextureError::Enhance(error) => error.fmt(f),
+            TextureError::Write(error) => error.fmt(f),
+        }
+    }
+}
+
+impl std::error::Error for TextureError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            TextureError::Vfs(error) => Some(error),
+            TextureError::Dds(error) => Some(error),
+            TextureError::Enhance(error) => Some(error),
+            TextureError::Write(error) => Some(error),
+        }
+    }
+}
+
+impl From<VfsError> for TextureError {
+    fn from(error: VfsError) -> TextureError {
+        TextureError::Vfs(error)
+    }
+}
+
+impl From<DdsError> for TextureError {
+    fn from(error: DdsError) -> TextureError {
+        TextureError::Dds(error)
+    }
+}
+
+impl From<EnhanceError> for TextureError {
+    fn from(error: EnhanceError) -> TextureError {
+        TextureError::Enhance(error)
+    }
+}
+
+impl From<WriteError> for TextureError {
+    fn from(error: WriteError) -> TextureError {
+        TextureError::Write(error)
+    }
+}
+
+/// For the callers that still report errors as text.
+impl From<TextureError> for String {
+    fn from(error: TextureError) -> String {
+        error.to_string()
+    }
+}
 
 /// What `progress` is called with: how many textures are done, and how many
 /// there are.
@@ -109,58 +175,124 @@ fn game_to_utf8(text: &str) -> String {
     to_utf8(&to_game_bytes(text))
 }
 
-/// Reads textures.ltx files (\[association\] for detail textures, and
-/// \[specification\] for bump and material).
+/// Reads a textures.ltx file (\[association\] for detail textures, and
+/// \[specification\] for bump and material) into `params`, and returns how many
+/// lines it read.
 fn apply_textures_ltx(
     text: &[u8],
     key_prefix: &str,
     params: &mut BTreeMap<String, TextureParams>,
-    count: &mut usize,
-) {
+) -> usize {
     // The C++ reads the file as UTF-8 text, in bytes: here those bytes, each as a
     // char.
     let ltx = Ltx::new(&from_game_bytes(to_utf8(text).as_bytes()));
-    if let Some(assoc) = ltx.find("association") {
-        for (name, value) in assoc {
-            // "detail\detail_grnd_grass, 5.000000 usage[diffuse_or_bump]".
-            let p = params
-                .entry(format!("{key_prefix}{}", texture_key(name)))
-                .or_default();
-            let comma = value.find(',');
-            p.detail_name = key_from_texture_name(&value[..comma.unwrap_or(value.len())]);
-            if let Some(comma) = comma {
-                p.detail_scale = strtof(&value[comma + 1..]).0;
-            }
-            for usage in ["diffuse_or_bump", "bump", "diffuse"] {
-                if value.contains(&format!("usage[{usage}]")) {
-                    p.detail_usage = usage.to_string();
-                    break;
-                }
-            }
-            *count += 1;
+    let key = |name: &str| format!("{key_prefix}{}", texture_key(name));
+    let mut count = 0;
+    for (name, value) in ltx.find("association").into_iter().flatten() {
+        // "detail\detail_grnd_grass, 5.000000 usage[diffuse_or_bump]".
+        let p = params.entry(key(name)).or_default();
+        count += 1;
+        let (detail, scale) = match value.split_once(',') {
+            Some((detail, scale)) => (detail, Some(scale)),
+            None => (value.as_str(), None),
+        };
+        p.detail_name = key_from_texture_name(detail);
+        if let Some(scale) = scale {
+            p.detail_scale = strtof(scale).0;
+        }
+        if let Some(usage) = ["diffuse_or_bump", "bump", "diffuse"]
+            .into_iter()
+            .find(|usage| value.contains(&format!("usage[{usage}]")))
+        {
+            p.detail_usage = usage.to_string();
         }
     }
-    if let Some(spec) = ltx.find("specification") {
-        for (name, value) in spec {
-            // "bump_mode[use:wood\wood_board1_bump], material[2.00]".
-            let p = params
-                .entry(format!("{key_prefix}{}", texture_key(name)))
-                .or_default();
-            if let Some(found) = value.find("bump_mode[use:") {
-                let start = found + "bump_mode[use:".len();
-                let end = value[start..]
-                    .find(']')
-                    .map_or(value.len(), |end| start + end);
-                p.bump_name = key_from_texture_name(&value[start..end]);
-            }
-            if let Some(mat) = value.find("material[") {
-                p.material = Some(strtof(&value[mat + 9..]).0);
-            }
-            *count += 1;
+    for (name, value) in ltx.find("specification").into_iter().flatten() {
+        // "bump_mode[use:wood\wood_board1_bump], material[2.00]".
+        let p = params.entry(key(name)).or_default();
+        count += 1;
+        if let Some((_, bump)) = value.split_once("bump_mode[use:") {
+            p.bump_name =
+                key_from_texture_name(bump.split_once(']').map_or(bump, |(bump, _)| bump));
         }
+        if let Some((_, material)) = value.split_once("material[") {
+            p.material = Some(strtof(material).0);
+        }
+    }
+    count
+}
+
+/// Puts a .thm file's parameters over what textures.ltx gave, where the .thm
+/// file has them (it is more specific). Its texture names are relative to
+/// textures\.
+fn apply_thm(p: &mut TextureParams, thm: TextureParams) {
+    if thm.thm_type.is_some() {
+        p.thm_type = thm.thm_type;
+    }
+    if !thm.bump_name.is_empty() {
+        p.bump_name = key_from_texture_name(&thm.bump_name);
+    }
+    if !thm.detail_name.is_empty() {
+        p.detail_name = key_from_texture_name(&thm.detail_name);
+        p.detail_scale = thm.detail_scale;
+    }
+    if thm.material.is_some() {
+        p.material = thm.material;
     }
 }
 
+/// Every texture's parameters, by key: textures.ltx first, then .thm files on
+/// top.
+struct ParamsIndex {
+    params: BTreeMap<String, TextureParams>,
+    from_ltx: usize,
+    from_thm: usize,
+}
+
+impl ParamsIndex {
+    fn read(vfs: &Vfs) -> Result<ParamsIndex, VfsError> {
+        let mut index = ParamsIndex {
+            params: BTreeMap::new(),
+            from_ltx: 0,
+            from_thm: 0,
+        };
+        for (path, file) in vfs.files() {
+            if !wildcard_match("*textures.ltx", path) {
+                continue;
+            }
+            let data = vfs.read(file)?;
+            // Names in textures\textures.ltx are relative to textures\, and those in
+            // levels\x\textures.ltx to that level.
+            let dir = path.rfind('\\').map_or("", |slash| &path[..=slash]);
+            index.from_ltx += apply_textures_ltx(&data, &texture_key(dir), &mut index.params);
+        }
+        for (path, file) in vfs.files() {
+            if !wildcard_match("*.thm", path) {
+                continue;
+            }
+            if let Some(thm) = read_thm(&vfs.read(file)?) {
+                apply_thm(index.params.entry(texture_key(path)).or_default(), thm);
+                index.from_thm += 1;
+            }
+        }
+        Ok(index)
+    }
+
+    /// Returns the key a texture's parameters are under, if it has any. Level
+    /// textures are found by their name relative to textures\ too (X-Ray looks
+    /// in $level$ first): "levels/zaton/terrain/terrain_zaton" has its
+    /// textures.ltx entry as "terrain\terrain_zaton".
+    fn key_of(&self, key: &str) -> Option<String> {
+        if self.params.contains_key(key) {
+            return Some(key.to_string());
+        }
+        let (_, in_level) = key.strip_prefix("levels/")?.split_once('/')?;
+        let by_name = format!("textures/{in_level}");
+        self.params.contains_key(&by_name).then_some(by_name)
+    }
+}
+
+/// A converted texture, as its index entry needs it.
 struct Converted {
     key: String,
     file: String,
@@ -169,6 +301,121 @@ struct Converted {
     role: TextureRole,
     /// The key of its parameters in the map, if it has any.
     params: Option<String>,
+    bytes_in: u64,
+    bytes_out: u64,
+}
+
+/// Converts one texture to `<out_root>/<key>.ntex`. A texture that is
+/// enhanced counts in `enhanced`, even if it then can't be written.
+fn convert_texture(
+    vfs: &Vfs,
+    file: &VfsFile,
+    params: &ParamsIndex,
+    out_root: &Path,
+    options: &TextureConversionOptions,
+    enhanced: &AtomicUsize,
+) -> Result<Converted, TextureError> {
+    let dds = vfs.read(file)?;
+    let mut image = read_dds(&dds)?;
+    let key = texture_key(&file.path);
+    let found = params.key_of(&key);
+    let role = guess_texture_role(
+        &file.path,
+        found.as_ref().and_then(|found| params.params.get(found)),
+        image.kind,
+    );
+    let name = format!("{key}.ntex");
+    if enhance_texture(&mut image, role, &options.enhance)? {
+        enhanced.fetch_add(1, Ordering::SeqCst);
+    }
+    let ntex = write_ntex(&image, role);
+    write_file_atomic(&out_root.join(path_from_utf8(&name)), &ntex)?;
+    image.data = Vec::new();
+    Ok(Converted {
+        key,
+        file: name,
+        info: image,
+        role,
+        params: found,
+        bytes_in: dds.len() as u64,
+        bytes_out: ntex.len() as u64,
+    })
+}
+
+/// Returns a texture's entry in textures.json.
+fn index_entry(c: &Converted, params: &ParamsIndex) -> String {
+    let im = &c.info;
+    // Writing to a String can't fail.
+    let mut json = format!(
+        "{{\"file\": \"{}\", \"format\": \"{}\", \"source\": \"{}\", \"kind\": \"{}\", \"width\": {}, \"height\": {}",
+        json_escape(&game_to_utf8(&c.file)),
+        im.format.name(),
+        im.source_format,
+        im.kind.name(),
+        im.width,
+        im.height
+    );
+    if im.kind == TextureKind::Volume {
+        let _ = write!(json, ", \"depth\": {}", im.depth);
+    }
+    let _ = write!(
+        json,
+        ", \"mips\": {}, \"role\": \"{}\", \"srgb\": {}, \"alpha\": {}",
+        im.mips.len(),
+        c.role.name(),
+        is_srgb_role(c.role),
+        im.has_alpha
+    );
+    if let Some(p) = c.params.as_ref().and_then(|found| params.params.get(found)) {
+        if !p.bump_name.is_empty() {
+            let _ = write!(
+                json,
+                ", \"bump\": \"{}\"",
+                json_escape(&game_to_utf8(&p.bump_name))
+            );
+        }
+        if !p.detail_name.is_empty() {
+            let _ = write!(
+                json,
+                ", \"detail\": \"{}\", \"detailScale\": {}",
+                json_escape(&game_to_utf8(&p.detail_name)),
+                format_float(p.detail_scale)
+            );
+        }
+        if !p.detail_usage.is_empty() {
+            let _ = write!(json, ", \"detailUsage\": \"{}\"", p.detail_usage);
+        }
+        if let Some(material) = p.material {
+            let _ = write!(json, ", \"material\": {}", format_float(material));
+        }
+    }
+    json += "}";
+    json
+}
+
+/// Writes textures.json: the format, version, game and edition, and the
+/// entries by key.
+fn write_textures_index(
+    path: &Path,
+    vfs: &Vfs,
+    entries: &BTreeMap<String, String>,
+) -> Result<(), WriteError> {
+    let g = vfs.install();
+    let edition = if g.edition == Edition::Enhanced {
+        "enhanced"
+    } else {
+        "original"
+    };
+    let mut json = format!(
+        "{{\n  \"format\": \"noolith-textures\",\n  \"version\": {NTEX_VERSION},\n  \"game\": \"{}\",\n  \"edition\": \"{edition}\",\n  \"textures\": {{",
+        g.game.short(),
+    );
+    for (i, (key, entry)) in entries.iter().enumerate() {
+        let separator = if i == 0 { "\n" } else { ",\n" };
+        let _ = write!(json, "{separator}    \"{}\": {entry}", json_escape(key));
+    }
+    json += "\n  }\n}\n";
+    write_file_atomic(path, json.as_bytes())
 }
 
 /// Converts the textures of an install that match `options.pattern` into
@@ -179,135 +426,39 @@ pub fn convert_textures(
     vfs: &Vfs,
     out_root: &Path,
     options: &TextureConversionOptions,
-) -> Result<TextureConversionReport, String> {
-    let mut report = TextureConversionReport::default();
+) -> Result<TextureConversionReport, TextureError> {
+    let params = ParamsIndex::read(vfs)?;
+    let mut report = TextureConversionReport {
+        params_from_ltx: params.from_ltx,
+        params_from_thm: params.from_thm,
+        ..TextureConversionReport::default()
+    };
 
-    // 1. Texture parameters: textures.ltx first, then .thm files (more specific) on
-    //    top.
-    let mut params: BTreeMap<String, TextureParams> = BTreeMap::new();
-    for (path, file) in vfs.files() {
-        if !wildcard_match("*textures.ltx", path) {
-            continue;
-        }
-        let data = vfs.read(file)?;
-        // Names in textures\textures.ltx are relative to textures\, and those in
-        // levels\x\textures.ltx to that level.
-        let dir = &path[..path.rfind('\\').map_or(0, |slash| slash + 1)];
-        apply_textures_ltx(
-            &data,
-            &texture_key(dir),
-            &mut params,
-            &mut report.params_from_ltx,
-        );
-    }
-    for (path, file) in vfs.files() {
-        if !wildcard_match("*.thm", path) {
-            continue;
-        }
-        if let Some(mut thm) = read_thm(&vfs.read(file)?) {
-            if !thm.bump_name.is_empty() {
-                thm.bump_name = key_from_texture_name(&thm.bump_name);
-            }
-            if !thm.detail_name.is_empty() {
-                thm.detail_name = key_from_texture_name(&thm.detail_name);
-            }
-            let p = params.entry(texture_key(path)).or_default();
-            if thm.thm_type.is_some() {
-                p.thm_type = thm.thm_type;
-            }
-            if !thm.bump_name.is_empty() {
-                p.bump_name = thm.bump_name;
-            }
-            if !thm.detail_name.is_empty() {
-                p.detail_name = thm.detail_name;
-                p.detail_scale = thm.detail_scale;
-            }
-            if thm.material.is_some() {
-                p.material = thm.material;
-            }
-            report.params_from_thm += 1;
-        }
-    }
-
-    // 2. Convert in parallel.
+    // Convert in parallel.
     let work: Vec<&VfsFile> = vfs
         .files()
         .iter()
         .filter(|(path, _)| wildcard_match("*.dds", path) && wildcard_match(&options.pattern, path))
         .map(|(_, file)| file)
         .collect();
-
-    let results: Vec<Mutex<Option<Result<Converted, String>>>> =
-        (0..work.len()).map(|_| Mutex::new(None)).collect();
     let done = AtomicUsize::new(0);
-    let bytes_in = AtomicU64::new(0);
-    let bytes_out = AtomicU64::new(0);
     let enhanced = AtomicUsize::new(0);
     let progress_mutex = Mutex::new(());
-    let params = &params;
-
-    let convert = |file: &VfsFile| -> Result<Converted, String> {
-        let dds = vfs.read(file)?;
-        let mut image = read_dds(&dds)?;
-        let key = texture_key(&file.path);
-        let mut found = params.contains_key(&key).then(|| key.clone());
-        if found.is_none() && key.starts_with("levels/") {
-            // Level textures are found by their name relative to textures\ too (X-Ray looks
-            // in $level$ first): "levels/zaton/terrain/terrain_zaton" has its textures.ltx
-            // entry as "terrain\terrain_zaton".
-            if let Some(slash) = key[7..].find('/') {
-                let by_name = format!("textures/{}", &key[7 + slash + 1..]);
-                found = params.contains_key(&by_name).then_some(by_name);
-            }
-        }
-        let role = guess_texture_role(
-            &file.path,
-            found.as_ref().and_then(|found| params.get(found)),
-            image.kind,
-        );
-        let name = format!("{key}.ntex");
-        if enhance_texture(&mut image, role, &options.enhance)? {
-            enhanced.fetch_add(1, Ordering::SeqCst);
-        }
-
-        let ntex = write_ntex(&image, role);
-        write_file_atomic(&out_root.join(path_from_utf8(&name)), &ntex)?;
-
-        bytes_in.fetch_add(dds.len() as u64, Ordering::SeqCst);
-        bytes_out.fetch_add(ntex.len() as u64, Ordering::SeqCst);
-        image.data = Vec::new();
-        Ok(Converted {
-            key,
-            file: name,
-            info: image,
-            role,
-            params: found,
-        })
-    };
-    parallel_each(work.len(), options.threads, |i| {
+    let results = parallel_map(work.len(), options.threads, |i| {
         let file = work[i];
-        let result = convert(file).map_err(|error| format!("{}: {error}", file.path));
-        *results[i]
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(result);
+        let result = convert_texture(vfs, file, &params, out_root, options, &enhanced)
+            .map_err(|error| format!("{}: {error}", file.path));
         let n = done.fetch_add(1, Ordering::SeqCst) + 1;
         if let Some(progress) = options.progress {
             let _lock = progress_mutex
                 .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
+                .unwrap_or_else(PoisonError::into_inner);
             progress(n, work.len());
         }
+        result
     });
 
-    // 3. Index.
-    let results: Vec<Result<Converted, String>> = results
-        .into_iter()
-        .map(|slot| {
-            slot.into_inner()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .unwrap_or_else(|| Err(String::new()))
-        })
-        .collect();
+    // The index.
     let mut index: BTreeMap<&str, &Converted> = BTreeMap::new();
     for result in &results {
         match result {
@@ -318,6 +469,8 @@ pub fn convert_textures(
             Ok(converted) => {
                 index.insert(&converted.key, converted);
                 report.converted += 1;
+                report.bytes_in += converted.bytes_in;
+                report.bytes_out += converted.bytes_out;
                 *report
                     .source_formats
                     .entry(converted.info.source_format.clone())
@@ -329,56 +482,11 @@ pub fn convert_textures(
             }
         }
     }
-    report.bytes_in = bytes_in.into_inner();
-    report.bytes_out = bytes_out.into_inner();
     report.enhanced = enhanced.into_inner();
-
-    let mut entries: BTreeMap<String, String> = BTreeMap::new();
-    for (key, c) in &index {
-        let im = &c.info;
-        let mut json = format!(
-            "{{\"file\": \"{}\", \"format\": \"{}\", \"source\": \"{}\", \"kind\": \"{}\", \"width\": {}, \"height\": {}",
-            json_escape(&game_to_utf8(&c.file)),
-            im.format.name(),
-            im.source_format,
-            im.kind.name(),
-            im.width,
-            im.height
-        );
-        if im.kind == TextureKind::Volume {
-            json += &format!(", \"depth\": {}", im.depth);
-        }
-        json += &format!(
-            ", \"mips\": {}, \"role\": \"{}\", \"srgb\": {}, \"alpha\": {}",
-            im.mips.len(),
-            c.role.name(),
-            is_srgb_role(c.role),
-            im.has_alpha
-        );
-        if let Some(p) = c.params.as_ref().and_then(|found| params.get(found)) {
-            if !p.bump_name.is_empty() {
-                json += &format!(
-                    ", \"bump\": \"{}\"",
-                    json_escape(&game_to_utf8(&p.bump_name))
-                );
-            }
-            if !p.detail_name.is_empty() {
-                json += &format!(
-                    ", \"detail\": \"{}\", \"detailScale\": {}",
-                    json_escape(&game_to_utf8(&p.detail_name)),
-                    format_float(p.detail_scale)
-                );
-            }
-            if !p.detail_usage.is_empty() {
-                json += &format!(", \"detailUsage\": \"{}\"", p.detail_usage);
-            }
-            if let Some(material) = p.material {
-                json += &format!(", \"material\": {}", format_float(material));
-            }
-        }
-        json += "}";
-        entries.insert(game_to_utf8(key), json);
-    }
+    let mut entries: BTreeMap<String, String> = index
+        .iter()
+        .map(|(key, c)| (game_to_utf8(key), index_entry(c, &params)))
+        .collect();
     // A run limited to a pattern keeps the other textures of the existing index.
     let index_path = out_root.join("textures.json");
     if options.pattern != "*" && options.pattern != "*.dds" {
@@ -390,25 +498,7 @@ pub fn convert_textures(
             &mut entries,
         );
     }
-
-    let g = vfs.install();
-    let mut json = format!(
-        "{{\n  \"format\": \"noolith-textures\",\n  \"version\": {NTEX_VERSION},\n  \"game\": \"{}\",\n  \"edition\": \"{}\",\n  \"textures\": {{",
-        g.game.short(),
-        if g.edition == Edition::Enhanced {
-            "enhanced"
-        } else {
-            "original"
-        }
-    );
-    let mut first = true;
-    for (key, entry) in &entries {
-        json += if first { "\n" } else { ",\n" };
-        json += &format!("    \"{}\": {entry}", json_escape(key));
-        first = false;
-    }
-    json += "\n  }\n}\n";
-    write_file_atomic(&index_path, json.as_bytes())?;
+    write_textures_index(&index_path, vfs, &entries)?;
     Ok(report)
 }
 
@@ -443,9 +533,7 @@ mod tests {
         let text = b"[association]\nwood\\wood_board1 = detail\\detail_wood, 5.5 usage[diffuse_or_bump]\nprop\\x = detail\\d2\n\
             [specification]\nwood\\wood_board1 = bump_mode[use:wood\\wood_board1_bump], material[2.25]\nprop\\y = bump_mode[use:prop\\y_bump\n";
         let mut params = BTreeMap::new();
-        let mut count = 0;
-        apply_textures_ltx(text, "textures/", &mut params, &mut count);
-        assert_eq!(count, 4);
+        assert_eq!(apply_textures_ltx(text, "textures/", &mut params), 4);
         let board = &params["textures/wood/wood_board1"];
         assert_eq!(
             (
