@@ -1,0 +1,98 @@
+//! From the converted data's space to Bevy's.
+//!
+//! The converter writes Unreal space: centimetres, X forward, Y right and Z
+//! up, left-handed as X-Ray is. Bevy's is metres, X right, Y up and -Z
+//! forward, right-handed: X-Ray's axes with Z turned round. That is a mirror,
+//! so triangles wind the other way round and tangents' signs turn over.
+
+use bevy::math::{Mat3, Mat4, Vec3};
+use bevy::prelude::Transform;
+
+/// A direction, from Unreal space to Bevy's.
+pub fn direction(unreal: [f32; 3]) -> Vec3 {
+    Vec3::new(unreal[1], unreal[2], -unreal[0])
+}
+
+/// A position, from Unreal space (cm) to Bevy's (m).
+pub fn position(unreal: [f32; 3]) -> Vec3 {
+    direction(unreal) / 100.0
+}
+
+/// A tangent with its bitangent's sign in w.
+pub fn tangent(unreal: [f32; 4]) -> [f32; 4] {
+    let axis = direction([unreal[0], unreal[1], unreal[2]]);
+    [axis.x, axis.y, axis.z, -unreal[3]]
+}
+
+/// Unreal's axes as Bevy's directions.
+fn axes() -> Mat3 {
+    Mat3::from_cols(
+        direction([1.0, 0.0, 0.0]),
+        direction([0.0, 1.0, 0.0]),
+        direction([0.0, 0.0, 1.0]),
+    )
+}
+
+/// A tree's transform, from level.json's 3x4 in Unreal space: the X, Y and Z
+/// axes, then the translation.
+pub fn instance(matrix: &[f32; 12]) -> Transform {
+    let row = |i: usize| Vec3::new(matrix[i * 3], matrix[i * 3 + 1], matrix[i * 3 + 2]);
+    let linear = axes() * Mat3::from_cols(row(0), row(1), row(2)) * axes().transpose();
+    let translation = position([matrix[9], matrix[10], matrix[11]]);
+    Transform::from_matrix(Mat4::from_cols(
+        linear.x_axis.extend(0.0),
+        linear.y_axis.extend(0.0),
+        linear.z_axis.extend(0.0),
+        translation.extend(1.0),
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn near(a: Vec3, b: Vec3) -> bool {
+        (a - b).length() < 1e-4
+    }
+
+    #[test]
+    fn unreal_axes_in_bevy() {
+        // Unreal's forward is Bevy's -Z, its right Bevy's X, and its up Bevy's Y.
+        assert_eq!(direction([1.0, 0.0, 0.0]), Vec3::NEG_Z);
+        assert_eq!(direction([0.0, 1.0, 0.0]), Vec3::X);
+        assert_eq!(direction([0.0, 0.0, 1.0]), Vec3::Y);
+        assert_eq!(position([100.0, 200.0, 300.0]), Vec3::new(2.0, 3.0, -1.0));
+    }
+
+    #[test]
+    fn a_tree_stands_where_unreal_puts_it() {
+        // A turn of 90 degrees about Unreal's up, a scale of 2 and a move.
+        let matrix = [
+            0.0, 2.0, 0.0, -2.0, 0.0, 0.0, 0.0, 0.0, 2.0, 1000.0, -500.0, 250.0,
+        ];
+        let transform = instance(&matrix);
+        for point in [[0.0, 0.0, 0.0], [100.0, 0.0, 0.0], [30.0, -40.0, 50.0]] {
+            // Unreal's row vectors: the point times the axes, plus the translation.
+            let moved = [0, 1, 2].map(|j| {
+                point[0] * matrix[j]
+                    + point[1] * matrix[3 + j]
+                    + point[2] * matrix[6 + j]
+                    + matrix[9 + j]
+            });
+            assert!(near(
+                transform.transform_point(position(point)),
+                position(moved)
+            ));
+        }
+    }
+
+    #[test]
+    fn bitangents_point_the_same_way() {
+        // Bevy's bitangent is cross(normal, tangent) * w, as Unreal's is.
+        let (normal, axis, sign) = ([0.0, 0.0, 1.0], [1.0, 0.0, 0.0], 1.0f32);
+        let unreal = Vec3::from(normal).cross(Vec3::from(axis)) * sign;
+        let bevy = tangent([axis[0], axis[1], axis[2], sign]);
+        let bitangent = direction(normal).cross(Vec3::new(bevy[0], bevy[1], bevy[2])) * bevy[3];
+        assert!(near(bitangent, direction(unreal.to_array())));
+    }
+}

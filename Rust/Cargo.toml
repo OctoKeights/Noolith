@@ -2,6 +2,8 @@
 [workspace]
 resolver = "2"
 members = ["noolith-converter", "noolith-data", "noolith-ffi", "noolith-parity", "noolith-script", "ogg-rs", "theora-rs"]
+# The Bevy viewer is a workspace of its own (see its Cargo.toml).
+exclude = ["noolith-bevy"]
 
 [workspace.package]
 version = "0.1.0"
