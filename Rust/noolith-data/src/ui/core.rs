@@ -475,6 +475,75 @@ fn read_glyph_table(
     true
 }
 
+/// The font's texture for the screen height: texture800 up to 600 lines,
+/// texture up to 1024, and otherwise texture1600, each falling back to the next
+/// smaller one that exists.
+fn font_texture(fonts_ltx: &Ini, section: &str, screen_height: f32) -> Option<String> {
+    const KEYS: [&str; 3] = ["texture800", "texture", "texture1600"];
+    let index = if screen_height <= 600.0 {
+        0
+    } else if screen_height <= 1024.0 {
+        1
+    } else {
+        2
+    };
+    let mut texture_name = String::new();
+    for key in KEYS[..=index].iter().rev() {
+        if !texture_name.is_empty() {
+            break;
+        }
+        if let Some(t) = fonts_ltx.read_string(section, key) {
+            texture_name = t.to_string();
+        }
+    }
+    (!texture_name.is_empty()).then_some(texture_name)
+}
+
+/// A character table of equal cells. [font_size] with a width: a grid of cells
+/// that size, `cpl` to a line (`CGameFont::Initialize`'s last case, Call of
+/// Pripyat's HUD fonts). Or [char widths]: a 16 by 16 grid of cells the font's
+/// height. False when the table has neither.
+fn read_cell_glyphs(table: &Ini, font: &mut Font) -> bool {
+    let cell_width = table.read_string("font_size", "width");
+    let has_widths = table.find_section("char widths").is_some();
+    if let (false, Some(cell_width)) = (has_widths, cell_width) {
+        let w = atof(cell_width) as f32;
+        let per_line = table.read_string("font_size", "cpl").map_or(16, strtoul);
+        font.height = table
+            .read_string("font_size", "height")
+            .map_or(w, |h| atof(h) as f32);
+        if let Some(interval) = table.read_string("font_size", "interval") {
+            font.interval = atof(interval) as f32;
+        }
+        font.glyphs = vec![Glyph::default(); 256];
+        if per_line > 0 {
+            for code in 0..256u32 {
+                let g = &mut font.glyphs[code as usize];
+                g.x = (code % per_line) as f32 * w;
+                g.y = (code / per_line) as f32 * font.height;
+                g.width = w;
+            }
+        }
+        return true;
+    }
+    if !has_widths {
+        return false;
+    }
+    if let Some(h) = table.read_string("char widths", "height") {
+        font.height = atof(h) as f32;
+    }
+    font.glyphs = vec![Glyph::default(); 256];
+    for code in 0..256u32 {
+        let g = &mut font.glyphs[code as usize];
+        g.x = (code % 16) as f32 * font.height;
+        g.y = (code / 16) as f32 * font.height;
+        if let Some(w) = table.read_string("char widths", &code.to_string()) {
+            g.width = atof(w) as f32;
+        }
+    }
+    true
+}
+
 impl FontManager {
     /// Loads the fonts for a screen height, picking texture800, texture or
     /// texture1600 as X-Ray does.
@@ -492,29 +561,9 @@ impl FontManager {
             if !fonts_ltx.section_exist(section) {
                 continue;
             }
-            // The texture for the screen height: texture800 up to 600 lines, texture up to
-            // 1024, and otherwise texture1600, each falling back to the next smaller one
-            // that exists.
-            const KEYS: [&str; 3] = ["texture800", "texture", "texture1600"];
-            let index = if screen_height <= 600.0 {
-                0
-            } else if screen_height <= 1024.0 {
-                1
-            } else {
-                2
-            };
-            let mut texture_name = String::new();
-            for key in KEYS[..=index].iter().rev() {
-                if !texture_name.is_empty() {
-                    break;
-                }
-                if let Some(t) = fonts_ltx.read_string(section, key) {
-                    texture_name = t.to_string();
-                }
-            }
-            if texture_name.is_empty() {
+            let Some(texture_name) = font_texture(&fonts_ltx, section, screen_height) else {
                 continue;
-            }
+            };
             // The character table: <texture><prefix>.ini, or without the language prefix.
             let mut font = Font {
                 name: xml_name.to_string(),
@@ -536,49 +585,13 @@ impl FontManager {
             if read_glyph_table(&table, &mut font, "mb_symbol_coords", 65536, true) {
                 font.multibyte = true;
                 font.glyphs[usize::from(b' ')].width = 0.0;
-            } else if !read_glyph_table(&table, &mut font, "symbol_coords", 256, false) {
-                // [font_size] with a width: a grid of equal cells, `cpl` to a line
-                // (`CGameFont::Initialize`'s last case, Call of Pripyat's HUD fonts).
-                let cell_width = table.read_string("font_size", "width");
-                let has_widths = table.find_section("char widths").is_some();
-                if let (false, Some(cell_width)) = (has_widths, cell_width) {
-                    let w = atof(cell_width) as f32;
-                    let per_line = table.read_string("font_size", "cpl").map_or(16, strtoul);
-                    font.height = table
-                        .read_string("font_size", "height")
-                        .map_or(w, |h| atof(h) as f32);
-                    if let Some(interval) = table.read_string("font_size", "interval") {
-                        font.interval = atof(interval) as f32;
-                    }
-                    font.glyphs = vec![Glyph::default(); 256];
-                    if per_line > 0 {
-                        for code in 0..256u32 {
-                            let g = &mut font.glyphs[code as usize];
-                            g.x = (code % per_line) as f32 * w;
-                            g.y = (code / per_line) as f32 * font.height;
-                            g.width = w;
-                        }
-                    }
-                } else if !has_widths {
-                    self.warnings.push(format!(
-                        "font {xml_name}: {chosen}.ini has no character table"
-                    ));
-                    continue;
-                } else {
-                    // [char widths]: a 16 by 16 grid of cells the font's height.
-                    if let Some(h) = table.read_string("char widths", "height") {
-                        font.height = atof(h) as f32;
-                    }
-                    font.glyphs = vec![Glyph::default(); 256];
-                    for code in 0..256u32 {
-                        let g = &mut font.glyphs[code as usize];
-                        g.x = (code % 16) as f32 * font.height;
-                        g.y = (code / 16) as f32 * font.height;
-                        if let Some(w) = table.read_string("char widths", &code.to_string()) {
-                            g.width = atof(w) as f32;
-                        }
-                    }
-                }
+            } else if !read_glyph_table(&table, &mut font, "symbol_coords", 256, false)
+                && !read_cell_glyphs(&table, &mut font)
+            {
+                self.warnings.push(format!(
+                    "font {xml_name}: {chosen}.ini has no character table"
+                ));
+                continue;
             }
             if let Some(size) = fonts_ltx.read_string(section, "size") {
                 let sz = atof(size) as f32;
