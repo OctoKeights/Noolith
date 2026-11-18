@@ -82,7 +82,7 @@ module named in it.
 | Crate | State |
 |---|---|
 | All | On the 2024 edition (Nov 2026) |
-| `noolith-data` | The foundations are done: `chunks` (a typed `ReadError`, one iterator over chunks), `compression`, `text` (one scanner for C's number parsing), `cpp` (one naming scheme for the casts, `clamp_f32` moved here), `archive` and `vfs` (typed `ArchiveError` and `VfsError`, `FileData`), `paths`, `file_io` (a typed `WriteError`), `json` (spans, one loop for arrays and objects), `ini` and `ltx` (`load_text` split into X-Ray's steps, `list_items`) and `game_install`. Next: the formats, starting with textures, meshes, OGF and animations |
+| `noolith-data` | The foundations are done: `chunks` (a typed `ReadError`, one iterator over chunks), `compression`, `text` (one scanner for C's number parsing), `cpp` (one naming scheme for the casts, `clamp_f32` moved here), `archive` and `vfs` (typed `ArchiveError` and `VfsError`, `FileData`), `paths`, `file_io` (a typed `WriteError`), `json` (spans, one loop for arrays and objects), `ini` and `ltx` (`load_text` split into X-Ray's steps, `list_items`) and `game_install`. So are the formats: every reader has a typed error with the C++'s messages (`DdsError`, `EnhanceError`, `SoundError`, `VideoError`, `OgfError`, `MotionError`, `LevelError`, `DetailsError`, `GraphError`, or `ReadError` where nothing else can fail), the functions of over a hundred lines are split into their steps, and `parallel_for` is generic over its error, with `parallel_each` and `parallel_map`. Next: the converter (`conversion`, `texture_conversion`), then `game/` and `ui/` |
 | `noolith-script` | |
 | `noolith-ffi` | |
 | `noolith-converter` | |
