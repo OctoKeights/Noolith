@@ -3,7 +3,7 @@
 //! xrCore/FMesh.hpp, Layers/xrRender/FVisual.cpp, FProgressive.cpp,
 //! FHierrarhyVisual.cpp, SkeletonX.cpp and SkeletonCustom.cpp).
 
-use crate::chunks::ByteReader;
+use crate::chunks::{ByteReader, ReadError};
 use crate::mesh::{
     BlendMode, MATERIAL_TWO_SIDED, Mesh, MeshBone, MeshMaterial, NmeshSection, NmeshSkin,
     NmeshVertex, compute_tangents, shader_blend_from_shader, to_unreal, to_unreal_dir,
@@ -11,6 +11,57 @@ use crate::mesh::{
 use crate::paths::normalize_game_path;
 use crate::text::{from_game_bytes, lower};
 use crate::texture_conversion::texture_key;
+use std::fmt;
+
+/// Why an OGF model could not be read. The messages are the C++'s.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum OgfError {
+    /// The file ends early, or a chunk it needs is missing.
+    Read(ReadError),
+    UnsupportedVersion(u8),
+    UnsupportedVertexFormat(u32),
+    /// The sliding window (the highest level of detail) reaches past the
+    /// indices.
+    SlidingWindowOutside,
+    /// An index past the vertices.
+    IndexOutOfRange,
+    /// Models inside models more than eight deep.
+    TooDeep,
+    UnsupportedModelType(u8),
+}
+
+impl fmt::Display for OgfError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            OgfError::Read(error) => error.fmt(f),
+            OgfError::UnsupportedVersion(version) => write!(f, "unsupported OGF version {version}"),
+            OgfError::UnsupportedVertexFormat(format) => {
+                write!(f, "unsupported OGF vertex format {format}")
+            }
+            OgfError::SlidingWindowOutside => {
+                f.write_str("OGF sliding window outside the index buffer")
+            }
+            OgfError::IndexOutOfRange => f.write_str("OGF index out of range"),
+            OgfError::TooDeep => f.write_str("OGF nesting too deep"),
+            OgfError::UnsupportedModelType(kind) => write!(f, "unsupported OGF model type {kind}"),
+        }
+    }
+}
+
+impl std::error::Error for OgfError {}
+
+impl From<ReadError> for OgfError {
+    fn from(error: ReadError) -> OgfError {
+        OgfError::Read(error)
+    }
+}
+
+/// For the callers that still report errors as text.
+impl From<OgfError> for String {
+    fn from(error: OgfError) -> String {
+        error.to_string()
+    }
+}
 
 /// Model types (the OGF header's "type").
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -72,19 +123,19 @@ struct Header {
     kind: OgfType,
 }
 
-fn read_header(r: &ByteReader) -> Result<Header, String> {
+fn read_header(r: &ByteReader) -> Result<Header, OgfError> {
     let mut h = r.require_chunk(OGF_HEADER, "OGF_HEADER")?;
     let version = h.u8()?;
     let kind = OgfType(h.u8()?);
     h.u16()?; // shader id
     if version != 4 && version != 3 {
-        return Err(format!("unsupported OGF version {version}"));
+        return Err(OgfError::UnsupportedVersion(version));
     }
     Ok(Header { kind })
 }
 
 fn is_skinned_format(format: u32) -> bool {
-    format == FVF_1L || format == FVF_2L || format == FVF_3L || format == FVF_4L
+    matches!(format, FVF_1L | FVF_2L | FVF_3L | FVF_4L)
 }
 
 fn set_vertex(
@@ -135,129 +186,116 @@ fn to_weight(w: f32) -> u8 {
 
 fn make_skin(bones: &[u16; 4], weights: &[f32; 4], count: usize) -> NmeshSkin {
     let mut s = NmeshSkin::default();
-    let mut sum = 0i32;
-    for i in 0..count {
-        s.bones[i] = bones[i];
-        s.weights[i] = to_weight(weights[i]);
-        sum += i32::from(s.weights[i]);
+    s.bones[..count].copy_from_slice(&bones[..count]);
+    for (out, &weight) in s.weights.iter_mut().zip(weights).take(count) {
+        *out = to_weight(weight);
     }
-    // Make the weights add up to exactly 255, adjusting the largest.
-    let mut largest = 0;
-    for i in 1..count {
+    let sum: i32 = s.weights[..count]
+        .iter()
+        .map(|&weight| i32::from(weight))
+        .sum();
+    // Make the weights add up to exactly 255, adjusting the largest (the first of
+    // the largest).
+    let largest = (1..count).fold(0, |largest, i| {
         if s.weights[i] > s.weights[largest] {
-            largest = i;
+            i
+        } else {
+            largest
         }
-    }
+    });
     s.weights[largest] = (i32::from(s.weights[largest]) + (255 - sum)).clamp(0, 255) as u8;
     s
 }
 
-/// Reads a geometry leaf: vertices, indices and the first sliding window
-/// (highest detail), if present.
-fn read_leaf(
-    r: &ByteReader,
-    header: Header,
-    out: &mut Mesh,
-    material: &MeshMaterial,
-) -> Result<(), String> {
-    let mut vr = r.require_chunk(OGF_VERTICES, "OGF_VERTICES")?;
-    let format = vr.u32()?;
-    let count = vr.u32()? as usize;
-    let mut part = Mesh::default();
-    let skinned = is_skinned_format(format)
-        || ((1..=4).contains(&format)
-            && (header.kind == OgfType::SKELETON_GEOM_PM
-                || header.kind == OgfType::SKELETON_GEOM_ST));
-    if skinned {
-        let links: usize = if format == FVF_2L || format == 2 {
-            2
-        } else if format == FVF_3L || format == 3 {
-            3
-        } else if format == FVF_4L || format == 4 {
-            4
-        } else {
-            1
-        };
-        // `vertBoned1W`..`4W` (SkeletonX.cpp): bone indices, P, N, T, B, weights and
-        // uv.
-        let stride = if links == 1 {
-            60
-        } else {
-            2 * links + 48 + 4 * (links - 1) + 8
-        };
-        vr.need_items(count, stride)?;
-        part.vertices.reserve(count);
-        part.skin.reserve(count);
-        for _ in 0..count {
-            let mut bones = [0u16; 4];
-            let mut weights = [1.0f32, 0.0, 0.0, 0.0];
-            let (p, n, t, b): ([f32; 3], [f32; 3], [f32; 3], [f32; 3]);
-            let uv: [f32; 2];
-            if links == 1 {
-                (p, n, t, b, uv) = (vr.get()?, vr.get()?, vr.get()?, vr.get()?, vr.get()?);
-                bones[0] = vr.u32()? as u16;
-            } else if links == 2 {
-                bones[0] = vr.u16()?;
-                bones[1] = vr.u16()?;
-                (p, n, t, b) = (vr.get()?, vr.get()?, vr.get()?, vr.get()?);
-                let w = vr.f32()?;
-                uv = vr.get()?;
-                weights[0] = 1.0 - w;
-                weights[1] = w;
-            } else {
-                for bone in bones.iter_mut().take(links) {
-                    *bone = vr.u16()?;
-                }
-                (p, n, t, b) = (vr.get()?, vr.get()?, vr.get()?, vr.get()?);
-                let mut last = 1.0f32;
-                for weight in weights.iter_mut().take(links - 1) {
-                    *weight = vr.f32()?;
-                    last -= *weight;
-                }
-                weights[links - 1] = last;
-                uv = vr.get()?;
-            }
-            part.vertices
-                .push(set_vertex(p, n, Some((t, b)), uv[0], uv[1]));
-            part.skin.push(make_skin(&bones, &weights, links));
+/// Reads a skinned vertex (`vertBoned1W`..`4W`, SkeletonX.cpp) of `links`
+/// bones: bone indices, P, N, T, B, weights and uv (in that order for two
+/// bones and more; one bone's index comes last, as a u32).
+fn read_skinned_vertex(
+    vr: &mut ByteReader,
+    links: usize,
+) -> Result<(NmeshVertex, NmeshSkin), ReadError> {
+    let mut bones = [0u16; 4];
+    let mut weights = [1.0f32, 0.0, 0.0, 0.0];
+    let (p, n, t, b): ([f32; 3], [f32; 3], [f32; 3], [f32; 3]);
+    let uv: [f32; 2];
+    match links {
+        1 => {
+            (p, n, t, b, uv) = (vr.get()?, vr.get()?, vr.get()?, vr.get()?, vr.get()?);
+            bones[0] = vr.u32()? as u16;
         }
-    } else {
-        // A static D3D FVF vertex.
-        if format & D3DFVF_XYZ == 0 {
-            return Err(format!("unsupported OGF vertex format {format}"));
+        2 => {
+            bones[0] = vr.u16()?;
+            bones[1] = vr.u16()?;
+            (p, n, t, b) = (vr.get()?, vr.get()?, vr.get()?, vr.get()?);
+            let w = vr.f32()?;
+            uv = vr.get()?;
+            weights[0] = 1.0 - w;
+            weights[1] = w;
         }
-        let has = |bit: u32| format & bit != 0;
-        let tex_count = ((format >> 8) & 0xF) as usize;
-        let stride = 12
-            + if has(D3DFVF_NORMAL) { 12 } else { 0 }
-            + if has(D3DFVF_PSIZE) { 4 } else { 0 }
-            + if has(D3DFVF_DIFFUSE) { 4 } else { 0 }
-            + if has(D3DFVF_SPECULAR) { 4 } else { 0 }
-            + 8 * tex_count;
-        vr.need_items(count, stride)?;
-        part.vertices.reserve(count);
-        for _ in 0..count {
-            let p: [f32; 3] = vr.get()?;
-            let mut n = [0.0f32, 1.0, 0.0];
-            let mut uv = [0.0f32; 2];
-            if has(D3DFVF_NORMAL) {
-                n = vr.get()?;
+        _ => {
+            for bone in bones.iter_mut().take(links) {
+                *bone = vr.u16()?;
             }
-            for bit in [D3DFVF_PSIZE, D3DFVF_DIFFUSE, D3DFVF_SPECULAR] {
-                if has(bit) {
-                    vr.skip(4)?;
-                }
+            (p, n, t, b) = (vr.get()?, vr.get()?, vr.get()?, vr.get()?);
+            let mut last = 1.0f32;
+            for weight in weights.iter_mut().take(links - 1) {
+                *weight = vr.f32()?;
+                last -= *weight;
             }
-            for k in 0..tex_count {
-                let tc: [f32; 2] = vr.get()?;
-                if k == 0 {
-                    uv = tc;
-                }
-            }
-            part.vertices.push(set_vertex(p, n, None, uv[0], uv[1]));
+            weights[links - 1] = last;
+            uv = vr.get()?;
         }
     }
+    Ok((
+        set_vertex(p, n, Some((t, b)), uv[0], uv[1]),
+        make_skin(&bones, &weights, links),
+    ))
+}
 
+/// Reads a static D3D FVF vertex: its position, the normal if it has one, and
+/// the first of its texture coordinates.
+fn read_static_vertex(vr: &mut ByteReader, format: u32) -> Result<NmeshVertex, ReadError> {
+    let has = |bit: u32| format & bit != 0;
+    let p: [f32; 3] = vr.get()?;
+    let n = if has(D3DFVF_NORMAL) {
+        vr.get()?
+    } else {
+        [0.0f32, 1.0, 0.0]
+    };
+    for bit in [D3DFVF_PSIZE, D3DFVF_DIFFUSE, D3DFVF_SPECULAR] {
+        if has(bit) {
+            vr.skip(4)?;
+        }
+    }
+    let mut uv = [0.0f32; 2];
+    for k in 0..(format >> 8) & 0xF {
+        let tc: [f32; 2] = vr.get()?;
+        if k == 0 {
+            uv = tc;
+        }
+    }
+    Ok(set_vertex(p, n, None, uv[0], uv[1]))
+}
+
+/// The bytes of a static D3D FVF vertex.
+fn static_vertex_stride(format: u32) -> usize {
+    let optional = [
+        (D3DFVF_NORMAL, 12),
+        (D3DFVF_PSIZE, 4),
+        (D3DFVF_DIFFUSE, 4),
+        (D3DFVF_SPECULAR, 4),
+    ];
+    let present: usize = optional
+        .iter()
+        .filter(|(bit, _)| format & bit != 0)
+        .map(|(_, size)| size)
+        .sum();
+    12 + present + 8 * ((format >> 8) & 0xF) as usize
+}
+
+/// Reads a leaf's indices: those of its first sliding window (the highest
+/// level of detail), if it has one, or all of them.
+fn read_indices(r: &ByteReader, vertex_count: usize) -> Result<Vec<u32>, OgfError> {
     let mut ir = r.require_chunk(OGF_INDICES, "OGF_INDICES")?;
     let index_count = ir.u32()? as usize;
     let indices: Vec<u16> = ir.array(index_count)?;
@@ -270,15 +308,67 @@ fn read_leaf(
             used = usize::from(swi.u16()?) * 3;
         }
     }
-    if first + used > index_count {
-        return Err("OGF sliding window outside the index buffer".to_string());
-    }
-    for &index in &indices[first..first + used] {
-        if usize::from(index) >= count {
-            return Err("OGF index out of range".to_string());
+    let window = indices
+        .get(first..first + used)
+        .ok_or(OgfError::SlidingWindowOutside)?;
+    window
+        .iter()
+        .map(|&index| {
+            (usize::from(index) < vertex_count)
+                .then_some(u32::from(index))
+                .ok_or(OgfError::IndexOutOfRange)
+        })
+        .collect()
+}
+
+/// Reads a geometry leaf: vertices, indices and the first sliding window
+/// (highest detail), if present.
+fn read_leaf(
+    r: &ByteReader,
+    header: Header,
+    out: &mut Mesh,
+    material: &MeshMaterial,
+) -> Result<(), OgfError> {
+    let mut vr = r.require_chunk(OGF_VERTICES, "OGF_VERTICES")?;
+    let format = vr.u32()?;
+    let count = vr.u32()? as usize;
+    let mut part = Mesh::default();
+    let skinned = is_skinned_format(format)
+        || ((1..=4).contains(&format)
+            && matches!(
+                header.kind,
+                OgfType::SKELETON_GEOM_PM | OgfType::SKELETON_GEOM_ST
+            ));
+    if skinned {
+        let links: usize = match format {
+            FVF_2L | 2 => 2,
+            FVF_3L | 3 => 3,
+            FVF_4L | 4 => 4,
+            _ => 1,
+        };
+        let stride = if links == 1 {
+            60
+        } else {
+            2 * links + 48 + 4 * (links - 1) + 8
+        };
+        vr.need_items(count, stride)?;
+        part.vertices.reserve(count);
+        part.skin.reserve(count);
+        for _ in 0..count {
+            let (vertex, skin) = read_skinned_vertex(&mut vr, links)?;
+            part.vertices.push(vertex);
+            part.skin.push(skin);
         }
-        part.indices.push(u32::from(index));
+    } else {
+        if format & D3DFVF_XYZ == 0 {
+            return Err(OgfError::UnsupportedVertexFormat(format));
+        }
+        vr.need_items(count, static_vertex_stride(format))?;
+        part.vertices = (0..count)
+            .map(|_| read_static_vertex(&mut vr, format))
+            .collect::<Result<_, _>>()?;
     }
+    part.indices = read_indices(r, count)?;
     part.sections.push(NmeshSection {
         first_index: 0,
         index_count: part.indices.len() as u32,
@@ -303,7 +393,7 @@ fn hpb_rows(h: f32, p: f32, b: f32) -> [[f32; 3]; 3] {
     ]
 }
 
-fn read_skeleton(r: &ByteReader, out: &mut Mesh) -> Result<(), String> {
+fn read_skeleton(r: &ByteReader, out: &mut Mesh) -> Result<(), ReadError> {
     let Some(mut names) = r.chunk(OGF_S_BONE_NAMES) else {
         return Ok(());
     };
@@ -361,9 +451,9 @@ fn read_visual(
     out: &mut Mesh,
     info: &mut OgfModelInfo,
     depth: u32,
-) -> Result<(), String> {
+) -> Result<(), OgfError> {
     if depth > 8 {
-        return Err("OGF nesting too deep".to_string());
+        return Err(OgfError::TooDeep);
     }
     let header = read_header(r)?;
     if depth == 0 {
@@ -384,7 +474,10 @@ fn read_visual(
             info.parts += 1;
         }
         OgfType::HIERARCHY | OgfType::SKELETON_ANIM | OgfType::SKELETON_RIGID | OgfType::LOD => {
-            if header.kind == OgfType::SKELETON_ANIM || header.kind == OgfType::SKELETON_RIGID {
+            if matches!(
+                header.kind,
+                OgfType::SKELETON_ANIM | OgfType::SKELETON_RIGID
+            ) {
                 info.skeleton = true;
                 read_skeleton(r, out)?;
                 if let Some(user_data) = r.chunk(OGF_S_USERDATA) {
@@ -396,7 +489,7 @@ fn read_visual(
                         if i != 0 {
                             info.motion_refs.push(',');
                         }
-                        info.motion_refs += &refs.string_z();
+                        info.motion_refs.push_str(&refs.string_z());
                     }
                 } else if let Some(mut refs) = r.chunk(OGF_S_MOTION_REFS) {
                     info.motion_refs = refs.string_z();
@@ -405,13 +498,11 @@ fn read_visual(
             let Some(children) = r.chunk(OGF_CHILDREN) else {
                 return Ok(());
             };
-            let mut id = 0u32;
-            while let Some(child) = children.chunk(id) {
+            for child in (0u32..).map_while(|id| children.chunk(id)) {
                 read_visual(&child, out, info, depth + 1)?;
-                id += 1;
             }
         }
-        other => return Err(format!("unsupported OGF model type {}", other.0)),
+        other => return Err(OgfError::UnsupportedModelType(other.0)),
     }
     Ok(())
 }
@@ -493,7 +584,7 @@ pub fn xray_rotation_to_unreal_quat(r: &[[f32; 3]; 3]) -> [f32; 4] {
 /// Reads a standalone OGF file into a single mesh. Every geometry part becomes
 /// a section with its own material, and the highest level of detail is used.
 /// Skinned models keep their bones and weights (the vertices are in bind pose).
-pub fn read_ogf(file: &[u8]) -> Result<(Mesh, OgfModelInfo), String> {
+pub fn read_ogf(file: &[u8]) -> Result<(Mesh, OgfModelInfo), OgfError> {
     let mut info = OgfModelInfo::default();
     let mut mesh = Mesh::default();
     read_visual(&ByteReader::new(file), &mut mesh, &mut info, 0)?;
@@ -575,11 +666,14 @@ impl Default for BonePhysics {
 
 /// Reads the bones' physics of a skeleton OGF, in OGF bone order, or none for a
 /// model without a skeleton. Returns an error on a broken file.
-pub fn read_ogf_physics(file: &[u8]) -> Result<Vec<BonePhysics>, String> {
+pub fn read_ogf_physics(file: &[u8]) -> Result<Vec<BonePhysics>, OgfError> {
     let mut out = Vec::new();
     let r = ByteReader::new(file);
     let header = read_header(&r)?;
-    if header.kind != OgfType::SKELETON_ANIM && header.kind != OgfType::SKELETON_RIGID {
+    if !matches!(
+        header.kind,
+        OgfType::SKELETON_ANIM | OgfType::SKELETON_RIGID
+    ) {
         return Ok(out);
     }
     let (Some(mut names), Some(mut ik)) = (r.chunk(OGF_S_BONE_NAMES), r.chunk(OGF_S_IKDATA)) else {
@@ -777,15 +871,19 @@ mod tests {
         );
 
         assert_eq!(
-            read_ogf(b"junk").err(),
+            read_ogf(b"junk").err().map(|error| error.to_string()),
             Some("missing chunk: OGF_HEADER".to_string())
         );
         assert_eq!(
-            read_ogf(&chunk(OGF_HEADER, &[2, 0, 0, 0])).err(),
+            read_ogf(&chunk(OGF_HEADER, &[2, 0, 0, 0]))
+                .err()
+                .map(|error| error.to_string()),
             Some("unsupported OGF version 2".to_string())
         );
         assert_eq!(
-            read_ogf(&chunk(OGF_HEADER, &[4, 8, 0, 0])).err(),
+            read_ogf(&chunk(OGF_HEADER, &[4, 8, 0, 0]))
+                .err()
+                .map(|error| error.to_string()),
             Some("unsupported OGF model type 8".to_string())
         );
         assert!(read_ogf_physics(&leaf(false)).unwrap().is_empty());
@@ -941,7 +1039,7 @@ mod tests {
         ]
         .concat();
         assert_eq!(
-            read_ogf_physics(&cut).err(),
+            read_ogf_physics(&cut).err().map(|error| error.to_string()),
             Some("unexpected end of data".to_string())
         );
         assert!(read_ogf(&cut).is_err());
