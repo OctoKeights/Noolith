@@ -13,7 +13,7 @@
 //! Positions and transforms are in Unreal space (cm), like the rest of the
 //! converted data.
 
-use crate::chunks::ByteReader;
+use crate::chunks::{ByteReader, ReadError};
 use crate::mesh::to_unreal;
 use crate::text::from_game_bytes;
 
@@ -118,7 +118,7 @@ pub fn xray_angles_to_unreal(angles: &[f32; 3], position: &[f32; 3]) -> [f32; 12
 /// `CSE_Abstract::Spawn_Read` past the header: game type, script version,
 /// client data and spawn id, then the entity's state with its size (which
 /// counts the size itself).
-fn read_state(r: &mut ByteReader, version: u16) -> Result<Vec<u8>, String> {
+fn read_state(r: &mut ByteReader, version: u16) -> Result<Vec<u8>, ReadError> {
     if version > 120 {
         r.u16()?;
     }
@@ -153,7 +153,7 @@ fn read_state(r: &mut ByteReader, version: u16) -> Result<Vec<u8>, String> {
     Ok(Vec::new())
 }
 
-fn read_object(mut r: ByteReader) -> Result<Option<SpawnObject>, String> {
+fn read_object(mut r: ByteReader) -> Result<Option<SpawnObject>, ReadError> {
     if r.u16()? != M_SPAWN {
         return Ok(None);
     }
@@ -199,10 +199,24 @@ pub fn read_level_spawn(data: &[u8]) -> Vec<SpawnObject> {
         .collect()
 }
 
+/// Reads one static particle: [u16 game types if version > 0], stringZ effect
+/// and Fmatrix (4x4 floats, row-major).
+fn read_static_particle(mut r: ByteReader, version: u32) -> Result<StaticParticle, ReadError> {
+    if version > 0 {
+        r.u16()?;
+    }
+    let effect = r.string_z();
+    let mut m: [f32; 16] = r.get()?;
+    m[13] += 0.01; // as the game does
+    Ok(StaticParticle {
+        effect,
+        transform: xray_matrix_to_unreal(&m),
+    })
+}
+
+/// Parses level.ps_static (Level_load.cpp): an optional chunk 0 holding a u32
+/// version, then a particle per chunk. Particles that don't decode are skipped.
 pub fn read_static_particles(data: &[u8]) -> Vec<StaticParticle> {
-    // Level_load.cpp: an optional chunk 0 holding a u32 version, then per chunk
-    // [u16 game types if version > 0], stringZ effect and Fmatrix (4x4 floats,
-    // row-major).
     let mut out = Vec::new();
     let mut version = 0u32;
     for (id, mut r) in ByteReader::new(data).chunks_with_ids() {
@@ -210,19 +224,7 @@ pub fn read_static_particles(data: &[u8]) -> Vec<StaticParticle> {
             version = r.u32().unwrap_or(0);
             continue;
         }
-        let mut read = || -> Result<StaticParticle, String> {
-            if version > 0 {
-                r.u16()?;
-            }
-            let effect = r.string_z();
-            let mut m: [f32; 16] = r.get()?;
-            m[13] += 0.01; // as the game does
-            Ok(StaticParticle {
-                effect,
-                transform: xray_matrix_to_unreal(&m),
-            })
-        };
-        if let Ok(particle) = read() {
+        if let Ok(particle) = read_static_particle(r, version) {
             out.push(particle);
         }
     }
