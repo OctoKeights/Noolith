@@ -1755,7 +1755,8 @@ impl ParticleEffect {
         }
     }
 
-    /// `PA_Restore`: brings particles back to their B positions and velocities over the time left.
+    /// `PA_Restore`: brings particles back to their B positions and velocities
+    /// over the time left.
     fn restore(&mut self, a: &mut PAction, dt: f32) {
         if a.f[0] <= 0.0 {
             for m in &mut self.particles {
