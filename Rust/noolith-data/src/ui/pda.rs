@@ -446,6 +446,47 @@ pub trait MapWndExt: Window {
 
 impl<T: Window + ?Sized> MapWndExt for T {}
 
+/// Adds a quad of a texture (by its name in the texture list, or else a file)
+/// to the frame.
+fn map_quad(texture: &str, screen: Rect, color: Color, angle: f32) {
+    with_ui(|ui| {
+        let (file, texels) = match ui.textures.find(texture) {
+            Some(t) => (t.file.clone(), t.rect),
+            None => (texture.to_string(), Rect::new(0.0, 0.0, -1.0, -1.0)),
+        };
+        ui.add_quad(DrawQuad {
+            texture: file,
+            texels,
+            screen,
+            color,
+            angle,
+            ..DrawQuad::default()
+        });
+    });
+}
+
+/// Where a point of a level (X-Ray's x and z) is on the screen.
+fn level_to_screen(d: &MapWndData, f: &Rect, l: &LevelMap, x: f32, z: f32) -> Vec2 {
+    let u = (x - l.bound.x1) / max_f32(0.001, l.bound.width());
+    let v = (l.bound.y2 - z) / max_f32(0.001, l.bound.height());
+    to_screen(
+        d,
+        f,
+        l.global.x1 + u * l.global.width(),
+        l.global.y1 + v * l.global.height(),
+    )
+}
+
+/// The rectangle of a size centred on a point.
+fn rect_around(p: Vec2, size: Vec2) -> Rect {
+    Rect::new(
+        p.x - size.x / 2.0,
+        p.y - size.y / 2.0,
+        p.x + size.x / 2.0,
+        p.y + size.y / 2.0,
+    )
+}
+
 pub fn map_wnd_draw(this: &dyn Window) {
     let d = data::<MapWndData>(this);
     if !crate::ui::core::has_ui() {
@@ -464,61 +505,43 @@ pub fn map_wnd_draw(this: &dyn Window) {
     }
     let f = frame_abs(this);
     with_ui(|ui| ui.push_scissor(&f));
-    let quad = |texture: &str, screen: Rect, color: Color, angle: f32| {
-        with_ui(|ui| {
-            let (file, texels) = match ui.textures.find(texture) {
-                Some(t) => (t.file.clone(), t.rect),
-                None => (texture.to_string(), Rect::new(0.0, 0.0, -1.0, -1.0)),
-            };
-            ui.add_quad(DrawQuad {
-                texture: file,
-                texels,
-                screen,
-                color,
-                angle,
-                ..DrawQuad::default()
-            });
-        });
-    };
+    let levels = d.levels.borrow().clone();
+    draw_map_textures(d, &f, &levels);
+    draw_map_spots(d, &f, &levels);
+    draw_map_actor(d, &f, &levels);
+    with_ui(|ui| ui.pop_scissor());
+    for c in this.children() {
+        if c.is_shown() && c.get_custom_draw() {
+            c.draw();
+        }
+    }
+}
+
+/// The global map, and each level's map on it.
+fn draw_map_textures(d: &MapWndData, f: &Rect, levels: &[LevelMap]) {
     let bound = d.global_bound.get();
     let (g1, g2) = (
-        to_screen(d, &f, bound.x1, bound.y1),
-        to_screen(d, &f, bound.x2, bound.y2),
+        to_screen(d, f, bound.x1, bound.y1),
+        to_screen(d, f, bound.x2, bound.y2),
     );
-    quad(
+    map_quad(
         &d.global_texture.borrow(),
         Rect::new(g1.x, g1.y, g2.x, g2.y),
         WHITE,
         0.0,
     );
-    let levels = d.levels.borrow().clone();
-    for l in &levels {
+    for l in levels {
         let (a, b) = (
-            to_screen(d, &f, l.global.x1, l.global.y1),
-            to_screen(d, &f, l.global.x2, l.global.y2),
+            to_screen(d, f, l.global.x1, l.global.y1),
+            to_screen(d, f, l.global.x2, l.global.y2),
         );
-        quad(&l.texture, Rect::new(a.x, a.y, b.x, b.y), WHITE, 0.0);
+        map_quad(&l.texture, Rect::new(a.x, a.y, b.x, b.y), WHITE, 0.0);
     }
-    let on_level = |l: &LevelMap, x: f32, z: f32| {
-        let u = (x - l.bound.x1) / max_f32(0.001, l.bound.width());
-        let v = (l.bound.y2 - z) / max_f32(0.001, l.bound.height());
-        to_screen(
-            d,
-            &f,
-            l.global.x1 + u * l.global.width(),
-            l.global.y1 + v * l.global.height(),
-        )
-    };
-    let around = |p: Vec2, size: Vec2| {
-        Rect::new(
-            p.x - size.x / 2.0,
-            p.y - size.y / 2.0,
-            p.x + size.x / 2.0,
-            p.y + size.y / 2.0,
-        )
-    };
-    // The map's locations (`CMapLocation::UpdateSpot` on the level map), each by
-    // its type's spot.
+}
+
+/// The map's locations (`CMapLocation::UpdateSpot` on the level map), each by
+/// its type's spot.
+fn draw_map_spots(d: &MapWndData, f: &Rect, levels: &[LevelMap]) {
     let spots = d.spots.borrow().clone();
     for spot in &spots {
         let look = look_of(d, &spot.kind);
@@ -526,43 +549,37 @@ pub fn map_wnd_draw(this: &dyn Window) {
             continue;
         }
         if let Some(l) = levels.iter().find(|l| l.name == spot.level) {
-            quad(
-                &look.texture,
-                around(on_level(l, spot.x, spot.z), look.size),
-                look.color,
-                0.0,
-            );
+            let p = level_to_screen(d, f, l, spot.x, spot.z);
+            map_quad(&look.texture, rect_around(p, look.size), look.color, 0.0);
         }
     }
-    // The actor where they are on their level (`CUICustomMap::ConvertRealToLocal`:
-    // x right, z up).
+}
+
+/// The actor where they are on their level (`CUICustomMap::ConvertRealToLocal`:
+/// x right, z up).
+fn draw_map_actor(d: &MapWndData, f: &Rect, levels: &[LevelMap]) {
     let actor = d.actor.borrow().clone();
-    if let Some(actor) = actor {
-        let (level, position, heading) = {
-            let actor = actor.borrow();
-            (actor.level.clone(), actor.position, actor.heading)
-        };
-        for l in levels.iter().filter(|l| l.name == level) {
-            let p = on_level(l, position[0], position[2]);
-            quad(
-                &d.arrow_texture.borrow(),
-                around(p, d.arrow_size.get()),
-                WHITE,
-                heading,
-            );
-            quad(
-                &d.actor_texture.borrow(),
-                around(p, d.actor_size.get()),
-                WHITE,
-                0.0,
-            );
-        }
-    }
-    with_ui(|ui| ui.pop_scissor());
-    for c in this.children() {
-        if c.is_shown() && c.get_custom_draw() {
-            c.draw();
-        }
+    let Some(actor) = actor else {
+        return;
+    };
+    let (level, position, heading) = {
+        let actor = actor.borrow();
+        (actor.level.clone(), actor.position, actor.heading)
+    };
+    for l in levels.iter().filter(|l| l.name == level) {
+        let p = level_to_screen(d, f, l, position[0], position[2]);
+        map_quad(
+            &d.arrow_texture.borrow(),
+            rect_around(p, d.arrow_size.get()),
+            WHITE,
+            heading,
+        );
+        map_quad(
+            &d.actor_texture.borrow(),
+            rect_around(p, d.actor_size.get()),
+            WHITE,
+            0.0,
+        );
     }
 }
 
