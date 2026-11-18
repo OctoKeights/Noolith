@@ -472,6 +472,17 @@ pub struct Motion {
     pub jumped: bool,
 }
 
+/// How fast the artefacts on the belt restore each thing, a second (their
+/// `*_restore_speed` lines, added up).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct RestoreSpeeds {
+    pub health: f32,
+    pub radiation: f32,
+    pub power: f32,
+    pub bleeding: f32,
+    pub satiety: f32,
+}
+
 // ---- ActorCondition ----
 
 #[derive(Clone, Debug, PartialEq)]
@@ -773,7 +784,6 @@ impl ActorCondition {
     /// Runs a frame: `dt` seconds of the game's clock (the time factor applied) and
     /// `real_dt` seconds of real time (the boosters run in it), with the load
     /// carried against the most it can.
-    #[allow(clippy::too_many_arguments)]
     pub fn update(
         &mut self,
         dt: f32,
@@ -781,11 +791,7 @@ impl ActorCondition {
         motion: &Motion,
         weight: f32,
         max_weight: f32,
-        restore_health: f32,
-        restore_radiation: f32,
-        restore_power: f32,
-        restore_bleeding: f32,
-        restore_satiety: f32,
+        restore: &RestoreSpeeds,
     ) {
         self.invulnerable_left = max_f32(0.0, self.invulnerable_left - real_dt);
         if self.is_dead() || dt <= 0.0 {
@@ -840,7 +846,7 @@ impl ActorCondition {
         // Satiety (`UpdateSatiety`): hunger comes slowly, and fed, health and stamina
         // come back.
         if self.satiety > 0.0 {
-            self.satiety = clamp01(self.satiety - self.satiety_v * dt + restore_satiety * dt);
+            self.satiety = clamp01(self.satiety - self.satiety_v * dt + restore.satiety * dt);
         }
         let satiety_k = (self.satiety - self.satiety_critical)
             / (if self.satiety >= self.satiety_critical {
@@ -854,16 +860,16 @@ impl ActorCondition {
         // The boosters and the artefacts' restore speeds
         // (`CActorCondition::BoostParameters` adds them to the rates).
         delta_health +=
-            (self.health_restore_v + self.boost_value("health_restore") + restore_health) * dt;
-        self.power += (self.boost_value("power_restore") + restore_power) * dt;
-        self.radiation -= (self.boost_value("radiation_restore") + restore_radiation) * dt;
+            (self.health_restore_v + self.boost_value("health_restore") + restore.health) * dt;
+        self.power += (self.boost_value("power_restore") + restore.power) * dt;
+        self.radiation -= (self.boost_value("radiation_restore") + restore.radiation) * dt;
         // Wounds and radiation (`UpdateHealth`, `UpdateRadiation`): the wounds bleed,
         // then close a little (`wound_incarnation_v`, the `bleeding_restore` booster,
         // the artefacts' `bleeding_restore_speed`).
         self.bleeding = self.wounds.bleeding_speed();
         delta_health -= self.bleeding * self.bleeding_v * dt;
         self.wounds.heal(
-            (self.wound_incarnation_v + self.boost_value("bleeding_restore") + restore_bleeding)
+            (self.wound_incarnation_v + self.boost_value("bleeding_restore") + restore.bleeding)
                 * dt,
             self.rules.min_wound_size,
         );
@@ -1049,8 +1055,14 @@ impl Actor {
         self.helmet_armor = WornArmor::default();
         self.money = f32_to_i32(catalogue.float("actor", "money", 0.0));
 
-        // The actor's `specific_character` (gameplay\character_desc_general.xml in all
-        // three games).
+        let supplies = self.read_specific_character(read_config);
+        self.spawn_supplies(&supplies);
+        self.fill_quick_slots();
+    }
+
+    /// Reads the actor's `specific_character` (gameplay\character_desc_general.xml
+    /// in all three games): the profile, and returns the supplies it starts with.
+    fn read_specific_character(&mut self, read_config: Option<&ConfigReader<'_>>) -> String {
         let mut supplies = String::new();
         for file in [
             "gameplay/character_desc_general.xml",
@@ -1062,10 +1074,10 @@ impl Actor {
             let Some(root) = parse_xml(&text) else {
                 continue;
             };
-            for node in &root.children {
-                if node.name != "specific_character" || node.attribute("id") != Some("actor") {
-                    continue;
-                }
+            let actor = root.children.iter().find(|node| {
+                node.name == "specific_character" && node.attribute("id") == Some("actor")
+            });
+            if let Some(node) = actor {
                 if let Some(n) = node.child("name", 0) {
                     self.name = n.text.clone();
                 }
@@ -1087,15 +1099,17 @@ impl Actor {
                 if let Some(n) = node.child("supplies", 0) {
                     supplies = n.text.clone();
                 }
-                break;
             }
             if !supplies.is_empty() {
                 break;
             }
         }
+        supplies
+    }
 
-        // `spawn_supplies`: "[spawn] \n section [= count[, cond=x, ...]] \n ..." (with
-        // the \n written out).
+    /// `spawn_supplies`: "[spawn] \n section [= count[, cond=x, ...]] \n ..." (with
+    /// the \n written out).
+    fn spawn_supplies(&mut self, supplies: &str) {
         let text = supplies.replace("\\n", "\n");
         for line in text.split('\n') {
             let line = trim(line.split(';').next().unwrap_or(""));
@@ -1124,8 +1138,11 @@ impl Actor {
                 }
             }
         }
-        // The quick slots start with the first medicine and food carried, as a new game
-        // shows them.
+    }
+
+    /// The quick slots start with the first medicine and food carried, as a new
+    /// game shows them.
+    fn fill_quick_slots(&mut self) {
         let mut q = 0;
         for i in self.inventory.all() {
             let i = i.borrow();
@@ -1176,22 +1193,20 @@ impl Actor {
         let was_dead = self.condition.is_dead();
         let weight = self.inventory.total_weight();
         let max_weight = self.max_carry_weight();
-        let health = self.belt_property("health_restore_speed");
-        let radiation = self.belt_property("radiation_restore_speed");
-        let power = self.belt_property("power_restore_speed");
-        let bleeding = self.belt_property("bleeding_restore_speed");
-        let satiety = self.belt_property("satiety_restore_speed");
+        let restore = RestoreSpeeds {
+            health: self.belt_property("health_restore_speed"),
+            radiation: self.belt_property("radiation_restore_speed"),
+            power: self.belt_property("power_restore_speed"),
+            bleeding: self.belt_property("bleeding_restore_speed"),
+            satiety: self.belt_property("satiety_restore_speed"),
+        };
         self.condition.update(
             game_seconds,
             real_seconds,
             motion,
             weight,
             max_weight,
-            health,
-            radiation,
-            power,
-            bleeding,
-            satiety,
+            &restore,
         );
         self.just_died = !was_dead && self.condition.is_dead();
     }
