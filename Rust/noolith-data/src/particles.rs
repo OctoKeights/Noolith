@@ -216,7 +216,8 @@ pub struct PDomain {
 pub struct PAction {
     pub kind: u32,
     pub flags: u32,
-    /// For a source: position, velocity, rot, size and colour. Others use \[0\].
+    /// For a source: position, velocity, rot, size and colour. Others use
+    /// \[0\].
     pub domain: [PDomain; 5],
     pub vec: [PVec; 3],
     pub f: [f32; 8],
@@ -608,9 +609,111 @@ fn read_domain(r: &mut ByteReader) -> Result<PDomain, ReadError> {
     })
 }
 
-/// particle_actions_collection_io.cpp. `soc_target_color` is for Shadow of
-/// Chernobyl's `PATargetColor`, which has no time range. Returns the actions if
-/// the list reads to its end, or nothing if it does not.
+/// One parameter of an action, as the file stores it: a domain, a vector, a
+/// float or the action's whole number, each in its slot.
+#[derive(Clone, Copy)]
+enum Param {
+    Domain(usize),
+    Vec(usize),
+    F(usize),
+    U,
+}
+
+/// The parameters of an action of `kind`, in file order (after its kind,
+/// flags and kind again), or `None` for a kind effects don't use. Shadow of
+/// Chernobyl's target colour has no time range.
+fn action_params(kind: u32, soc_target_color: bool) -> Option<&'static [Param]> {
+    use Param::{Domain, F, U, Vec};
+    Some(match kind {
+        // Avoid: position; look_ahead, magnitude and epsilon. Bounce: position;
+        // oneMinusFriction, resilience and cutoffSqr.
+        PA_AVOID | PA_BOUNCE => &[Domain(0), F(0), F(1), F(2)],
+        PA_COPY_VERTEX_B => &[U], // copy_pos
+        // Damping: damping; vlowSqr and vhighSqr.
+        PA_DAMPING => &[Vec(0), F(0), F(1)],
+        // Explosion: center; velocity, magnitude, stdev, age and epsilon.
+        PA_EXPLOSION => &[Vec(0), F(0), F(1), F(2), F(3), F(4)],
+        // Magnitude, epsilon and max_radius.
+        PA_FOLLOW | PA_GRAVITATE | PA_MATCH_VELOCITY => &[F(0), F(1), F(2)],
+        PA_GRAVITY => &[Vec(0)], // direction
+        // Jet: center; acc; magnitude, epsilon and max_radius.
+        PA_JET => &[Vec(0), Domain(0), F(0), F(1), F(2)],
+        // Kill old: age_limit; kill_less_than.
+        PA_KILL_OLD => &[F(0), U],
+        PA_MOVE => &[],
+        // OrbitLine: p, axis; magnitude, epsilon and max_radius. Vortex: center, axis;
+        // magnitude, epsilon and max_radius.
+        PA_ORBIT_LINE | PA_VORTEX => &[Vec(0), Vec(1), F(0), F(1), F(2)],
+        // Center; magnitude, epsilon and max_radius.
+        PA_ORBIT_POINT | PA_SCATTER => &[Vec(0), F(0), F(1), F(2)],
+        PA_RANDOM_ACCEL | PA_RANDOM_DISPLACE | PA_RANDOM_VELOCITY => &[Domain(0)],
+        PA_RESTORE => &[F(0)], // time_left
+        // Kill_inside; position or velocity.
+        PA_SINK | PA_SINK_VELOCITY => &[U, Domain(0)],
+        // Position, velocity, rot, size and colour; alpha, particle_rate, age and
+        // age_sigma; parent_vel; parent_motion.
+        PA_SOURCE => &[
+            Domain(0),
+            Domain(1),
+            Domain(2),
+            Domain(3),
+            Domain(4),
+            F(0),
+            F(1),
+            F(2),
+            F(3),
+            Vec(0),
+            F(4),
+        ],
+        // Min_speed and max_speed.
+        PA_SPEED_LIMIT => &[F(0), F(1)],
+        // Target colour: color; alpha, scale, timeFrom and timeTo.
+        PA_TARGET_COLOR if soc_target_color => &[Vec(0), F(0), F(1)],
+        PA_TARGET_COLOR => &[Vec(0), F(0), F(1), F(2), F(3)],
+        // Target size: size and scale.
+        PA_TARGET_SIZE => &[Vec(0), Vec(1)],
+        // Rot; scale, or velocity; scale.
+        PA_TARGET_ROTATE | PA_TARGET_ROTATE_D | PA_TARGET_VELOCITY | PA_TARGET_VELOCITY_D => {
+            &[Vec(0), F(0)]
+        }
+        // Turbulence: frequency, octaves, magnitude, epsilon and offset (age: f[3], at
+        // run time).
+        PA_TURBULENCE => &[F(0), U, F(1), F(2), Vec(0)],
+        _ => return None,
+    })
+}
+
+/// Reads one action: its kind, flags, kind again and parameters. Returns
+/// `None` for a kind effects don't use.
+fn read_action(r: &mut ByteReader, soc_target_color: bool) -> Result<Option<PAction>, ReadError> {
+    let mut a = PAction {
+        kind: r.u32()?,
+        flags: r.u32()?,
+        ..Default::default()
+    };
+    r.u32()?; // type again
+    let Some(params) = action_params(a.kind, soc_target_color) else {
+        return Ok(None);
+    };
+    if a.kind == PA_TARGET_COLOR {
+        a.f[3] = 1.0; // timeTo, where the file has no time range
+    }
+    for &param in params {
+        match param {
+            Param::Domain(slot) => a.domain[slot] = read_domain(r)?,
+            Param::Vec(slot) => a.vec[slot] = read_vec(r)?,
+            Param::F(slot) => a.f[slot] = r.f32()?,
+            Param::U => a.u = r.u32()?,
+        }
+    }
+    Ok(Some(a))
+}
+
+/// Reads an effect's action list (particle_actions_collection_io.cpp): a
+/// count, then the actions. `soc_target_color` is for Shadow of Chernobyl's
+/// `PATargetColor`, which has no time range. Returns the actions if the list
+/// reads to its end, or nothing if it does not, or holds more than 256 actions
+/// or a kind effects don't use.
 fn read_actions(
     mut r: ByteReader,
     soc_target_color: bool,
@@ -624,129 +727,9 @@ fn read_actions(
         return Ok(None);
     }
     for _ in 0..count {
-        let mut a = PAction {
-            kind: r.u32()?,
-            flags: r.u32()?,
-            ..Default::default()
+        let Some(a) = read_action(&mut r, soc_target_color)? else {
+            return Ok(None);
         };
-        r.u32()?; // type again
-        match a.kind {
-            // Avoid: position; look_ahead, magnitude and epsilon. Bounce: position;
-            // oneMinusFriction, resilience and cutoffSqr.
-            PA_AVOID | PA_BOUNCE => {
-                a.domain[0] = read_domain(&mut r)?;
-                a.f[0] = r.f32()?;
-                a.f[1] = r.f32()?;
-                a.f[2] = r.f32()?;
-            }
-            PA_COPY_VERTEX_B => a.u = r.u32()?, // copy_pos
-            // Damping: damping; vlowSqr and vhighSqr.
-            PA_DAMPING => {
-                a.vec[0] = read_vec(&mut r)?;
-                a.f[0] = r.f32()?;
-                a.f[1] = r.f32()?;
-            }
-            // Explosion: center; velocity, magnitude, stdev, age and epsilon.
-            PA_EXPLOSION => {
-                a.vec[0] = read_vec(&mut r)?;
-                for i in 0..5 {
-                    a.f[i] = r.f32()?;
-                }
-            }
-            // Magnitude, epsilon and max_radius.
-            PA_FOLLOW | PA_GRAVITATE | PA_MATCH_VELOCITY => {
-                for i in 0..3 {
-                    a.f[i] = r.f32()?;
-                }
-            }
-            PA_GRAVITY => a.vec[0] = read_vec(&mut r)?, // direction
-            // Jet: center; acc; magnitude, epsilon and max_radius.
-            PA_JET => {
-                a.vec[0] = read_vec(&mut r)?;
-                a.domain[0] = read_domain(&mut r)?;
-                for i in 0..3 {
-                    a.f[i] = r.f32()?;
-                }
-            }
-            // Kill old: age_limit; kill_less_than.
-            PA_KILL_OLD => {
-                a.f[0] = r.f32()?;
-                a.u = r.u32()?;
-            }
-            PA_MOVE => {}
-            // OrbitLine: p, axis; magnitude, epsilon and max_radius. Vortex: center, axis;
-            // magnitude, epsilon and max_radius.
-            PA_ORBIT_LINE | PA_VORTEX => {
-                a.vec[0] = read_vec(&mut r)?;
-                a.vec[1] = read_vec(&mut r)?;
-                for i in 0..3 {
-                    a.f[i] = r.f32()?;
-                }
-            }
-            // Center; magnitude, epsilon and max_radius.
-            PA_ORBIT_POINT | PA_SCATTER => {
-                a.vec[0] = read_vec(&mut r)?;
-                for i in 0..3 {
-                    a.f[i] = r.f32()?;
-                }
-            }
-            PA_RANDOM_ACCEL | PA_RANDOM_DISPLACE | PA_RANDOM_VELOCITY => {
-                a.domain[0] = read_domain(&mut r)?
-            }
-            PA_RESTORE => a.f[0] = r.f32()?, // time_left
-            // Kill_inside; position or velocity.
-            PA_SINK | PA_SINK_VELOCITY => {
-                a.u = r.u32()?;
-                a.domain[0] = read_domain(&mut r)?;
-            }
-            PA_SOURCE => {
-                for i in 0..5 {
-                    a.domain[i] = read_domain(&mut r)?; // position, velocity, rot, size, colour
-                }
-                for i in 0..4 {
-                    a.f[i] = r.f32()?; // alpha, particle_rate, age, age_sigma
-                }
-                a.vec[0] = read_vec(&mut r)?; // parent_vel
-                a.f[4] = r.f32()?; // parent_motion
-            }
-            // Min_speed and max_speed.
-            PA_SPEED_LIMIT => {
-                a.f[0] = r.f32()?;
-                a.f[1] = r.f32()?;
-            }
-            // Target colour: color; alpha, scale, timeFrom and timeTo.
-            PA_TARGET_COLOR => {
-                a.vec[0] = read_vec(&mut r)?;
-                a.f[0] = r.f32()?;
-                a.f[1] = r.f32()?;
-                a.f[2] = 0.0;
-                a.f[3] = 1.0;
-                if !soc_target_color {
-                    a.f[2] = r.f32()?;
-                    a.f[3] = r.f32()?;
-                }
-            }
-            // Target size: size and scale.
-            PA_TARGET_SIZE => {
-                a.vec[0] = read_vec(&mut r)?;
-                a.vec[1] = read_vec(&mut r)?;
-            }
-            // Rot; scale, or velocity; scale.
-            PA_TARGET_ROTATE | PA_TARGET_ROTATE_D | PA_TARGET_VELOCITY | PA_TARGET_VELOCITY_D => {
-                a.vec[0] = read_vec(&mut r)?;
-                a.f[0] = r.f32()?;
-            }
-            // Turbulence: frequency, octaves, magnitude, epsilon and offset (age: f[3], at
-            // run time).
-            PA_TURBULENCE => {
-                a.f[0] = r.f32()?;
-                a.u = r.u32()?;
-                a.f[1] = r.f32()?;
-                a.f[2] = r.f32()?;
-                a.vec[0] = read_vec(&mut r)?;
-            }
-            _ => return Ok(None),
-        }
         out.push(a);
     }
     Ok(r.at_end().then_some(out))
@@ -1017,11 +1000,14 @@ fn read_group(c: &ByteReader) -> Result<Option<ParticleGroupDef>, ReadError> {
 }
 
 impl ParticleLibrary {
-    /// Parses particles.xr. Effects whose action lists don't decode are skipped.
+    /// Parses particles.xr. Effects whose action lists don't decode are
+    /// skipped.
     ///
     /// The effects and the groups are kept in the order of their names. Where a
-    /// file has two of one name, they stay in the file's order, so the first is the
-    /// one found. The C++ sorts with `std::sort`, which does not say which of two
+    /// file has two of one name, they stay in the file's order, so the first is
+    /// the
+    /// one found. The C++ sorts with `std::sort`, which does not say which of
+    /// two
     /// equal names comes first.
     pub fn load(&mut self, data: &[u8]) {
         self.effects.clear();
@@ -1047,7 +1033,8 @@ impl ParticleLibrary {
         self.groups.sort_by(|a, b| a.name.cmp(&b.name));
     }
 
-    /// Returns where the effect of a name is in [`ParticleLibrary::effect_at`]'s
+    /// Returns where the effect of a name is in
+    /// [`ParticleLibrary::effect_at`]'s
     /// order, for the graphics card's tables. In any case, with `\` or `/`.
     pub fn find_effect_index(&self, name: &str) -> Option<usize> {
         let k = key(name);
@@ -1202,6 +1189,369 @@ pub struct ParticleEffect {
     pub ray_pick: Option<ParticleRayPick>,
 }
 
+/// `PA_Avoid`'s settings for one step.
+#[derive(Clone, Copy)]
+struct Avoid {
+    position: PDomain,
+    look_ahead: f32,
+    epsilon: f32,
+    /// The magnitude times the step.
+    magdt: f32,
+    dt: f32,
+}
+
+impl Avoid {
+    fn new(a: &PAction, dt: f32) -> Avoid {
+        let (look_ahead, magnitude, epsilon) = (a.f[0], a.f[1], a.f[2]);
+        Avoid {
+            position: a.domain[0],
+            look_ahead,
+            epsilon,
+            magdt: magnitude * dt,
+            dt,
+        }
+    }
+
+    /// Steers particles away from a plane ahead of them.
+    fn plane(self, particles: &mut [Particle]) {
+        let Avoid {
+            position,
+            look_ahead,
+            epsilon,
+            magdt,
+            ..
+        } = self;
+        for m in particles.iter_mut() {
+            let dist = dot(m.pos, position.p2) + position.radius1;
+            if look_ahead < P_MAXFLOAT && (dist.is_nan() || dist >= look_ahead) {
+                continue;
+            }
+            let vm = length(m.vel);
+            let vn = m.vel / vm;
+            let tmp = (position.p2 * (magdt / (dist * dist + epsilon))) + vn;
+            m.vel = tmp * (vm / length(tmp));
+        }
+    }
+
+    /// Steers particles away from a rectangle or triangle ahead of them.
+    fn flat(self, particles: &mut [Particle]) {
+        let Avoid {
+            position,
+            look_ahead,
+            epsilon,
+            magdt,
+            dt,
+            ..
+        } = self;
+        let (u, v) = (position.u, position.v);
+        let un = u / position.radius1_sqr;
+        let vn = v / position.radius2_sqr;
+        let fnorm = normalize_safe(v - u);
+        let wx = u.y * v.z - u.z * v.y;
+        let wy = u.z * v.x - u.x * v.z;
+        let wz = u.x * v.y - u.y * v.x;
+        let det = 1.0
+            / (wz * u.x * v.y - wz * u.y * v.x - u.z * wx * v.y - u.x * v.z * wy
+                + v.z * wx * u.y
+                + u.z * v.x * wy);
+        let s1 = PVec::new(
+            v.y * wz - v.z * wy,
+            v.z * wx - v.x * wz,
+            v.x * wy - v.y * wx,
+        ) * det;
+        let s2 = PVec::new(
+            u.y * wz - u.z * wy,
+            u.z * wx - u.x * wz,
+            u.x * wy - u.y * wx,
+        ) * -det;
+        for m in particles.iter_mut() {
+            let pnext = m.pos + m.vel * dt * look_ahead;
+            let distold = dot(m.pos, position.p2) + position.radius1;
+            let distnew = dot(pnext, position.p2) + position.radius1;
+            if distold * distnew >= 0.0 {
+                continue;
+            }
+            let nv = dot(position.p2, m.vel);
+            let t = -distold / nv;
+            let phit = m.pos + m.vel * t;
+            let offset = phit - position.p1;
+            let upos = dot(offset, s1);
+            let vpos = dot(offset, s2);
+            let s;
+            if position.kind == PD_RECTANGLE {
+                if upos < 0.0 || vpos < 0.0 || upos > 1.0 || vpos > 1.0 {
+                    continue;
+                }
+                let uofs = (un * dot(un, offset)) - offset;
+                let udist_sqr = length2(uofs);
+                let vofs = (vn * dot(vn, offset)) - offset;
+                let vdist_sqr = length2(vofs);
+                let foffset = (u + v) - offset;
+                let fofs = (un * dot(un, foffset)) - foffset;
+                let fdist_sqr = length2(fofs);
+                // Sic: `un`, as in the game.
+                let gofs = (un * dot(un, foffset)) - foffset;
+                let gdist_sqr = length2(gofs);
+                if udist_sqr <= vdist_sqr && udist_sqr <= fdist_sqr && udist_sqr <= gdist_sqr {
+                    s = uofs;
+                } else if vdist_sqr <= fdist_sqr && vdist_sqr <= gdist_sqr {
+                    s = vofs;
+                } else if fdist_sqr <= gdist_sqr {
+                    s = fofs;
+                } else {
+                    s = gofs;
+                }
+            } else {
+                if upos < 0.0 || vpos < 0.0 || (upos + vpos) > 1.0 {
+                    continue;
+                }
+                let uofs = (un * dot(un, offset)) - offset;
+                let udist_sqr = length2(uofs);
+                let vofs = (vn * dot(vn, offset)) - offset;
+                let vdist_sqr = length2(vofs);
+                let foffset = offset - u;
+                let fofs = (fnorm * dot(fnorm, foffset)) - foffset;
+                let fdist_sqr = length2(fofs);
+                if udist_sqr <= vdist_sqr && udist_sqr <= fdist_sqr {
+                    s = uofs;
+                } else if vdist_sqr <= fdist_sqr {
+                    s = vofs;
+                } else {
+                    s = fofs;
+                }
+            }
+            let s = normalize_safe(s);
+            let vm = length(m.vel);
+            let vnorm = m.vel / vm;
+            let tmp = (s * (magdt / (t * t + epsilon))) + vnorm;
+            m.vel = tmp * (vm / length(tmp));
+        }
+    }
+
+    /// Steers particles away from a disc ahead of them.
+    fn disc(self, particles: &mut [Particle]) {
+        let Avoid {
+            position,
+            look_ahead,
+            epsilon,
+            magdt,
+            dt,
+            ..
+        } = self;
+        let r1_sqr = position.radius1 * position.radius1;
+        let r2_sqr = position.radius2 * position.radius2;
+        for m in particles.iter_mut() {
+            let pnext = m.pos + m.vel * dt * look_ahead;
+            let distold = dot(m.pos, position.p2) + position.radius1_sqr;
+            let distnew = dot(pnext, position.p2) + position.radius1_sqr;
+            if distold * distnew >= 0.0 {
+                continue;
+            }
+            let nv = dot(position.p2, m.vel);
+            let t = -distold / nv;
+            let phit = m.pos + m.vel * t;
+            let offset = phit - position.p1;
+            let rad = length2(offset);
+            if rad > r1_sqr || rad < r2_sqr {
+                continue;
+            }
+            let s = normalize_safe(offset);
+            let vm = length(m.vel);
+            let vnorm = m.vel / vm;
+            let tmp = (s * (magdt / (t * t + epsilon))) + vnorm;
+            m.vel = tmp * (vm / length(tmp));
+        }
+    }
+
+    /// Steers particles away from a sphere ahead of them.
+    fn sphere(self, particles: &mut [Particle]) {
+        let Avoid {
+            position,
+            look_ahead,
+            epsilon,
+            magdt,
+            ..
+        } = self;
+        let r_sqr = position.radius1 * position.radius1;
+        for m in particles.iter_mut() {
+            let vm = length(m.vel);
+            let vnorm = m.vel / vm;
+            let l = position.p1 - m.pos;
+            let v = dot(l, vnorm);
+            let disc = r_sqr - dot(l, l) + v * v;
+            if disc < 0.0 {
+                continue;
+            }
+            let t = v - disc.sqrt();
+            if t < 0.0 || t > (vm * look_ahead) {
+                continue;
+            }
+            let c = normalize_safe(cross(vnorm, l));
+            let s = cross(vnorm, c);
+            let tmp = (s * (magdt / (t * t + epsilon))) + vnorm;
+            m.vel = tmp * (vm / length(tmp));
+        }
+    }
+}
+
+/// `PA_Bounce`'s settings for one step.
+#[derive(Clone, Copy)]
+struct Bounce {
+    position: PDomain,
+    one_minus_friction: f32,
+    resilience: f32,
+    cutoff_sqr: f32,
+    dt: f32,
+}
+
+impl Bounce {
+    fn new(a: &PAction, dt: f32) -> Bounce {
+        Bounce {
+            position: a.domain[0],
+            one_minus_friction: a.f[0],
+            resilience: a.f[1],
+            cutoff_sqr: a.f[2],
+            dt,
+        }
+    }
+
+    /// Bounces a particle whose velocity's part along the surface's normal is
+    /// `vn`: back with the resilience, and along the surface with the friction
+    /// unless it is slower than the cutoff.
+    fn respond(self, m: &mut Particle, vn: PVec) {
+        let vt = m.vel - vn;
+        if length2(vt) <= self.cutoff_sqr {
+            m.vel = vt - vn * self.resilience;
+        } else {
+            m.vel = vt * self.one_minus_friction - vn * self.resilience;
+        }
+    }
+
+    /// Bounces particles off a rectangle or triangle they are about to cross.
+    fn flat(self, particles: &mut [Particle]) {
+        let Bounce { position, dt, .. } = self;
+        let (u, v) = (position.u, position.v);
+        let wx = u.y * v.z - u.z * v.y;
+        let wy = u.z * v.x - u.x * v.z;
+        let wz = u.x * v.y - u.y * v.x;
+        let det = 1.0
+            / (wz * u.x * v.y - wz * u.y * v.x - u.z * wx * v.y - u.x * v.z * wy
+                + v.z * wx * u.y
+                + u.z * v.x * wy);
+        let s1 = PVec::new(
+            v.y * wz - v.z * wy,
+            v.z * wx - v.x * wz,
+            v.x * wy - v.y * wx,
+        ) * det;
+        let s2 = PVec::new(
+            u.y * wz - u.z * wy,
+            u.z * wx - u.x * wz,
+            u.x * wy - u.y * wx,
+        ) * -det;
+        for m in particles.iter_mut() {
+            let pnext = m.pos + m.vel * dt;
+            let distold = dot(m.pos, position.p2) + position.radius1;
+            let distnew = dot(pnext, position.p2) + position.radius1;
+            if distold * distnew >= 0.0 {
+                continue;
+            }
+            let nv = dot(position.p2, m.vel);
+            let t = -distold / nv;
+            let phit = m.pos + m.vel * t;
+            let offset = phit - position.p1;
+            let upos = dot(offset, s1);
+            let vpos = dot(offset, s2);
+            let outside = if position.kind == PD_TRIANGLE {
+                upos < 0.0 || vpos < 0.0 || (upos + vpos) > 1.0
+            } else {
+                !(upos.is_nan() || (0.0..=1.0).contains(&upos))
+                    || !(vpos.is_nan() || (0.0..=1.0).contains(&vpos))
+            };
+            if outside {
+                continue;
+            }
+            let nmag = if position.kind == PD_TRIANGLE {
+                nv
+            } else {
+                dot(m.vel, position.p2)
+            };
+            self.respond(m, position.p2 * nmag);
+        }
+    }
+
+    /// Bounces particles off a disc they are about to cross.
+    fn disc(self, particles: &mut [Particle]) {
+        let Bounce { position, dt, .. } = self;
+        let r1_sqr = position.radius1 * position.radius1;
+        let r2_sqr = position.radius2 * position.radius2;
+        for m in particles.iter_mut() {
+            let pnext = m.pos + m.vel * dt;
+            let distold = dot(m.pos, position.p2) + position.radius1_sqr;
+            let distnew = dot(pnext, position.p2) + position.radius1_sqr;
+            if distold * distnew >= 0.0 {
+                continue;
+            }
+            let nv = dot(position.p2, m.vel);
+            let t = -distold / nv;
+            let phit = m.pos + m.vel * t;
+            let offset = phit - position.p1;
+            let rad = length2(offset);
+            if rad > r1_sqr || rad < r2_sqr {
+                continue;
+            }
+            self.respond(m, position.p2 * nv);
+        }
+    }
+
+    /// Bounces particles off a plane they are about to cross.
+    fn plane(self, particles: &mut [Particle]) {
+        let Bounce { position, dt, .. } = self;
+        for m in particles.iter_mut() {
+            let pnext = m.pos + m.vel * dt;
+            let distold = dot(m.pos, position.p2) + position.radius1;
+            let distnew = dot(pnext, position.p2) + position.radius1;
+            if distold * distnew >= 0.0 {
+                continue;
+            }
+            let nmag = dot(m.vel, position.p2);
+            self.respond(m, position.p2 * nmag);
+        }
+    }
+
+    /// Bounces particles off a sphere they are about to cross.
+    fn sphere(self, particles: &mut [Particle], count: u32, rnd: impl Fn(u32) -> ParticleRandom) {
+        let Bounce {
+            position,
+            one_minus_friction,
+            resilience,
+            cutoff_sqr,
+            dt,
+        } = self;
+        for i in 0..count {
+            let m = &mut particles[i as usize];
+            // `Within()` of a sphere draws nothing. This is kept for symmetry.
+            let mut r = rnd(i);
+            let pnext = m.pos + m.vel * dt;
+            if within(&position, pnext, &mut r) {
+                let pinside = within(&position, m.pos, &mut r);
+                let n = normalize_safe(m.pos - position.p1);
+                let nmag = dot(m.vel, n);
+                let vn = n * nmag;
+                let vt = m.vel - vn;
+                if pinside {
+                    if nmag < 0.0 {
+                        m.vel = vt - vn;
+                    }
+                } else if length2(vt) <= cutoff_sqr {
+                    m.vel = vt - vn * resilience;
+                } else {
+                    m.vel = vt * one_minus_friction - vn * resilience;
+                }
+            }
+        }
+    }
+}
+
 impl ParticleEffect {
     pub fn new(def: &Arc<ParticleEffectDef>, seed: u32) -> ParticleEffect {
         ParticleEffect {
@@ -1266,11 +1616,14 @@ impl ParticleEffect {
         self.playing
     }
 
-    /// `CParticleEffect::UpdateParent` (`bXFORM = FALSE`): an X-Ray row-major 4x4
+    /// `CParticleEffect::UpdateParent` (`bXFORM = FALSE`): an X-Ray row-major
+    /// 4x4
     /// (rows i, j, k, c) and velocity.
     ///
-    /// In `CParticleManager::Transform`, actions with `ALLOW_ROTATE` take the full
-    /// transform, and the rest only its translation. Each action's `Transform()`
+    /// In `CParticleManager::Transform`, actions with `ALLOW_ROTATE` take the
+    /// full
+    /// transform, and the rest only its translation. Each action's
+    /// `Transform()`
     /// builds its world copy again from the stored (local) one.
     pub fn update_parent(&mut self, full: &[f32; 16], vel: PVec) {
         let translation = [
@@ -1315,7 +1668,8 @@ impl ParticleEffect {
         self.on_frame_with(frame_dt, &mut NoEvents);
     }
 
-    /// The same, telling `events` of every particle born and removed on the way.
+    /// The same, telling `events` of every particle born and removed on the
+    /// way.
     pub fn on_frame_with(&mut self, frame_dt: u32, events: &mut dyn ParticleEvents) {
         if !self.playing {
             return;
@@ -1370,7 +1724,8 @@ impl ParticleEffect {
         }
     }
 
-    /// `ParticleEffect::Add`, with the birth callbacks: `OnEffectParticleBirth`,
+    /// `ParticleEffect::Add`, with the birth callbacks:
+    /// `OnEffectParticleBirth`,
     /// then the group's.
     /// The new particle comes with its frame and flags 0, which the effect then
     /// sets.
@@ -1398,7 +1753,8 @@ impl ParticleEffect {
         self.particles.push(p);
     }
 
-    /// `ParticleEffect::Remove`: the last particle takes the removed one's place
+    /// `ParticleEffect::Remove`: the last particle takes the removed one's
+    /// place
     /// ("не менять правило удаления !!! (dependence ParticleGroup)").
     fn remove(&mut self, i: u32, events: &mut dyn ParticleEvents) {
         if self.particles.is_empty() {
@@ -1478,279 +1834,24 @@ impl ParticleEffect {
 
     /// `PA_Avoid`: steers particles away from a domain they are heading into.
     fn avoid(&mut self, a: &PAction, dt: f32) {
-        let position = a.domain[0];
-        let (look_ahead, magnitude, epsilon) = (a.f[0], a.f[1], a.f[2]);
-        let magdt = magnitude * dt;
-        match position.kind {
-            PD_PLANE => {
-                for m in &mut self.particles {
-                    let dist = dot(m.pos, position.p2) + position.radius1;
-                    if look_ahead < P_MAXFLOAT && (dist.is_nan() || dist >= look_ahead) {
-                        continue;
-                    }
-                    let vm = length(m.vel);
-                    let vn = m.vel / vm;
-                    let tmp = (position.p2 * (magdt / (dist * dist + epsilon))) + vn;
-                    m.vel = tmp * (vm / length(tmp));
-                }
-            }
-            PD_RECTANGLE | PD_TRIANGLE => {
-                let (u, v) = (position.u, position.v);
-                let un = u / position.radius1_sqr;
-                let vn = v / position.radius2_sqr;
-                let fnorm = normalize_safe(v - u);
-                let wx = u.y * v.z - u.z * v.y;
-                let wy = u.z * v.x - u.x * v.z;
-                let wz = u.x * v.y - u.y * v.x;
-                let det = 1.0
-                    / (wz * u.x * v.y - wz * u.y * v.x - u.z * wx * v.y - u.x * v.z * wy
-                        + v.z * wx * u.y
-                        + u.z * v.x * wy);
-                let s1 = PVec::new(
-                    v.y * wz - v.z * wy,
-                    v.z * wx - v.x * wz,
-                    v.x * wy - v.y * wx,
-                ) * det;
-                let s2 = PVec::new(
-                    u.y * wz - u.z * wy,
-                    u.z * wx - u.x * wz,
-                    u.x * wy - u.y * wx,
-                ) * -det;
-                for m in &mut self.particles {
-                    let pnext = m.pos + m.vel * dt * look_ahead;
-                    let distold = dot(m.pos, position.p2) + position.radius1;
-                    let distnew = dot(pnext, position.p2) + position.radius1;
-                    if distold * distnew >= 0.0 {
-                        continue;
-                    }
-                    let nv = dot(position.p2, m.vel);
-                    let t = -distold / nv;
-                    let phit = m.pos + m.vel * t;
-                    let offset = phit - position.p1;
-                    let upos = dot(offset, s1);
-                    let vpos = dot(offset, s2);
-                    let s;
-                    if position.kind == PD_RECTANGLE {
-                        if upos < 0.0 || vpos < 0.0 || upos > 1.0 || vpos > 1.0 {
-                            continue;
-                        }
-                        let uofs = (un * dot(un, offset)) - offset;
-                        let udist_sqr = length2(uofs);
-                        let vofs = (vn * dot(vn, offset)) - offset;
-                        let vdist_sqr = length2(vofs);
-                        let foffset = (u + v) - offset;
-                        let fofs = (un * dot(un, foffset)) - foffset;
-                        let fdist_sqr = length2(fofs);
-                        // Sic: `un`, as in the game.
-                        let gofs = (un * dot(un, foffset)) - foffset;
-                        let gdist_sqr = length2(gofs);
-                        if udist_sqr <= vdist_sqr
-                            && udist_sqr <= fdist_sqr
-                            && udist_sqr <= gdist_sqr
-                        {
-                            s = uofs;
-                        } else if vdist_sqr <= fdist_sqr && vdist_sqr <= gdist_sqr {
-                            s = vofs;
-                        } else if fdist_sqr <= gdist_sqr {
-                            s = fofs;
-                        } else {
-                            s = gofs;
-                        }
-                    } else {
-                        if upos < 0.0 || vpos < 0.0 || (upos + vpos) > 1.0 {
-                            continue;
-                        }
-                        let uofs = (un * dot(un, offset)) - offset;
-                        let udist_sqr = length2(uofs);
-                        let vofs = (vn * dot(vn, offset)) - offset;
-                        let vdist_sqr = length2(vofs);
-                        let foffset = offset - u;
-                        let fofs = (fnorm * dot(fnorm, foffset)) - foffset;
-                        let fdist_sqr = length2(fofs);
-                        if udist_sqr <= vdist_sqr && udist_sqr <= fdist_sqr {
-                            s = uofs;
-                        } else if vdist_sqr <= fdist_sqr {
-                            s = vofs;
-                        } else {
-                            s = fofs;
-                        }
-                    }
-                    let s = normalize_safe(s);
-                    let vm = length(m.vel);
-                    let vnorm = m.vel / vm;
-                    let tmp = (s * (magdt / (t * t + epsilon))) + vnorm;
-                    m.vel = tmp * (vm / length(tmp));
-                }
-            }
-            PD_DISC => {
-                let r1_sqr = position.radius1 * position.radius1;
-                let r2_sqr = position.radius2 * position.radius2;
-                for m in &mut self.particles {
-                    let pnext = m.pos + m.vel * dt * look_ahead;
-                    let distold = dot(m.pos, position.p2) + position.radius1_sqr;
-                    let distnew = dot(pnext, position.p2) + position.radius1_sqr;
-                    if distold * distnew >= 0.0 {
-                        continue;
-                    }
-                    let nv = dot(position.p2, m.vel);
-                    let t = -distold / nv;
-                    let phit = m.pos + m.vel * t;
-                    let offset = phit - position.p1;
-                    let rad = length2(offset);
-                    if rad > r1_sqr || rad < r2_sqr {
-                        continue;
-                    }
-                    let s = normalize_safe(offset);
-                    let vm = length(m.vel);
-                    let vnorm = m.vel / vm;
-                    let tmp = (s * (magdt / (t * t + epsilon))) + vnorm;
-                    m.vel = tmp * (vm / length(tmp));
-                }
-            }
-            PD_SPHERE => {
-                let r_sqr = position.radius1 * position.radius1;
-                for m in &mut self.particles {
-                    let vm = length(m.vel);
-                    let vnorm = m.vel / vm;
-                    let l = position.p1 - m.pos;
-                    let v = dot(l, vnorm);
-                    let disc = r_sqr - dot(l, l) + v * v;
-                    if disc < 0.0 {
-                        continue;
-                    }
-                    let t = v - disc.sqrt();
-                    if t < 0.0 || t > (vm * look_ahead) {
-                        continue;
-                    }
-                    let c = normalize_safe(cross(vnorm, l));
-                    let s = cross(vnorm, c);
-                    let tmp = (s * (magdt / (t * t + epsilon))) + vnorm;
-                    m.vel = tmp * (vm / length(tmp));
-                }
-            }
+        let avoid = Avoid::new(a, dt);
+        match avoid.position.kind {
+            PD_PLANE => avoid.plane(&mut self.particles),
+            PD_RECTANGLE | PD_TRIANGLE => avoid.flat(&mut self.particles),
+            PD_DISC => avoid.disc(&mut self.particles),
+            PD_SPHERE => avoid.sphere(&mut self.particles),
             _ => {}
         }
     }
 
     /// `PA_Bounce`: bounces particles off a domain.
     fn bounce(&mut self, a: &PAction, dt: f32, count: u32, rnd: impl Fn(u32) -> ParticleRandom) {
-        let position = a.domain[0];
-        let (one_minus_friction, resilience, cutoff_sqr) = (a.f[0], a.f[1], a.f[2]);
-        let respond = |m: &mut Particle, vn: PVec| {
-            let vt = m.vel - vn;
-            if length2(vt) <= cutoff_sqr {
-                m.vel = vt - vn * resilience;
-            } else {
-                m.vel = vt * one_minus_friction - vn * resilience;
-            }
-        };
-        match position.kind {
-            PD_TRIANGLE | PD_RECTANGLE => {
-                let (u, v) = (position.u, position.v);
-                let wx = u.y * v.z - u.z * v.y;
-                let wy = u.z * v.x - u.x * v.z;
-                let wz = u.x * v.y - u.y * v.x;
-                let det = 1.0
-                    / (wz * u.x * v.y - wz * u.y * v.x - u.z * wx * v.y - u.x * v.z * wy
-                        + v.z * wx * u.y
-                        + u.z * v.x * wy);
-                let s1 = PVec::new(
-                    v.y * wz - v.z * wy,
-                    v.z * wx - v.x * wz,
-                    v.x * wy - v.y * wx,
-                ) * det;
-                let s2 = PVec::new(
-                    u.y * wz - u.z * wy,
-                    u.z * wx - u.x * wz,
-                    u.x * wy - u.y * wx,
-                ) * -det;
-                for m in &mut self.particles {
-                    let pnext = m.pos + m.vel * dt;
-                    let distold = dot(m.pos, position.p2) + position.radius1;
-                    let distnew = dot(pnext, position.p2) + position.radius1;
-                    if distold * distnew >= 0.0 {
-                        continue;
-                    }
-                    let nv = dot(position.p2, m.vel);
-                    let t = -distold / nv;
-                    let phit = m.pos + m.vel * t;
-                    let offset = phit - position.p1;
-                    let upos = dot(offset, s1);
-                    let vpos = dot(offset, s2);
-                    let outside = if position.kind == PD_TRIANGLE {
-                        upos < 0.0 || vpos < 0.0 || (upos + vpos) > 1.0
-                    } else {
-                        !(upos.is_nan() || (0.0..=1.0).contains(&upos))
-                            || !(vpos.is_nan() || (0.0..=1.0).contains(&vpos))
-                    };
-                    if outside {
-                        continue;
-                    }
-                    let nmag = if position.kind == PD_TRIANGLE {
-                        nv
-                    } else {
-                        dot(m.vel, position.p2)
-                    };
-                    respond(m, position.p2 * nmag);
-                }
-            }
-            PD_DISC => {
-                let r1_sqr = position.radius1 * position.radius1;
-                let r2_sqr = position.radius2 * position.radius2;
-                for m in &mut self.particles {
-                    let pnext = m.pos + m.vel * dt;
-                    let distold = dot(m.pos, position.p2) + position.radius1_sqr;
-                    let distnew = dot(pnext, position.p2) + position.radius1_sqr;
-                    if distold * distnew >= 0.0 {
-                        continue;
-                    }
-                    let nv = dot(position.p2, m.vel);
-                    let t = -distold / nv;
-                    let phit = m.pos + m.vel * t;
-                    let offset = phit - position.p1;
-                    let rad = length2(offset);
-                    if rad > r1_sqr || rad < r2_sqr {
-                        continue;
-                    }
-                    respond(m, position.p2 * nv);
-                }
-            }
-            PD_PLANE => {
-                for m in &mut self.particles {
-                    let pnext = m.pos + m.vel * dt;
-                    let distold = dot(m.pos, position.p2) + position.radius1;
-                    let distnew = dot(pnext, position.p2) + position.radius1;
-                    if distold * distnew >= 0.0 {
-                        continue;
-                    }
-                    let nmag = dot(m.vel, position.p2);
-                    respond(m, position.p2 * nmag);
-                }
-            }
-            PD_SPHERE => {
-                for i in 0..count {
-                    let m = &mut self.particles[i as usize];
-                    // `Within()` of a sphere draws nothing. This is kept for symmetry.
-                    let mut r = rnd(i);
-                    let pnext = m.pos + m.vel * dt;
-                    if within(&position, pnext, &mut r) {
-                        let pinside = within(&position, m.pos, &mut r);
-                        let n = normalize_safe(m.pos - position.p1);
-                        let nmag = dot(m.vel, n);
-                        let vn = n * nmag;
-                        let vt = m.vel - vn;
-                        if pinside {
-                            if nmag < 0.0 {
-                                m.vel = vt - vn;
-                            }
-                        } else if length2(vt) <= cutoff_sqr {
-                            m.vel = vt - vn * resilience;
-                        } else {
-                            m.vel = vt * one_minus_friction - vn * resilience;
-                        }
-                    }
-                }
-            }
+        let bounce = Bounce::new(a, dt);
+        match bounce.position.kind {
+            PD_TRIANGLE | PD_RECTANGLE => bounce.flat(&mut self.particles),
+            PD_DISC => bounce.disc(&mut self.particles),
+            PD_PLANE => bounce.plane(&mut self.particles),
+            PD_SPHERE => bounce.sphere(&mut self.particles, count, rnd),
             _ => {}
         }
     }
@@ -1837,6 +1938,364 @@ impl ParticleEffect {
         }
     }
 
+    /// `PA_CopyVertexB`: copies the particles' positions to their B positions,
+    /// if it is to.
+    fn copy_vertex_b(&mut self, a: &PAction) {
+        if a.u != 0 {
+            for m in &mut self.particles {
+                m.pos_b = m.pos;
+            }
+        }
+    }
+
+    /// `PA_Damping`: slows the particles whose speed is in its range.
+    fn damping(&mut self, a: &PAction, dt: f32) {
+        let scale = PVec::new(
+            1.0 - (1.0 - a.vec[0].x) * dt,
+            1.0 - (1.0 - a.vec[0].y) * dt,
+            1.0 - (1.0 - a.vec[0].z) * dt,
+        );
+        for m in &mut self.particles {
+            let v_sqr = length2(m.vel);
+            if v_sqr >= a.f[0] && v_sqr <= a.f[1] {
+                m.vel.x *= scale.x;
+                m.vel.y *= scale.y;
+                m.vel.z *= scale.z;
+            }
+        }
+    }
+
+    /// `PA_Explosion`: pushes the particles away from a centre, with a wave
+    /// that grows with its age.
+    fn explosion(&mut self, a: &mut PAction, dt: f32) {
+        let radius = a.f[0] * a.f[3]; // velocity * age
+        let magdt = a.f[1] * dt;
+        let one_over_sigma = 1.0 / a.f[2];
+        let inexp = -0.5 * (one_over_sigma * one_over_sigma);
+        let outexp = ONEOVERSQRT2PI * one_over_sigma;
+        for m in &mut self.particles {
+            let dir = m.pos - a.vec[0];
+            let dist_sqr = length2(dir);
+            let dist = dist_sqr.sqrt();
+            let dist_from_wave_sqr = (radius - dist) * (radius - dist);
+            let gd = (dist_from_wave_sqr * inexp).exp() * outexp;
+            m.vel = m.vel + dir * (gd * magdt / ((dist + EPS) * (dist_sqr + a.f[4])));
+        }
+        a.f[3] += dt;
+    }
+
+    /// `PA_Follow`: accelerates each particle towards the next one.
+    fn follow(&mut self, a: &PAction, dt: f32, count: u32) {
+        let (magdt, epsilon, max_radius_sqr) = (a.f[0] * dt, a.f[1], a.f[2] * a.f[2]);
+        // `p_count - 1` is unsigned in the game, so 0 particles would wrap.
+        for i in 0..count.saturating_sub(1) as usize {
+            let tohim = self.particles[i + 1].pos - self.particles[i].pos;
+            let tohimlen_sqr = length2(tohim);
+            if max_radius_sqr < P_MAXFLOAT
+                && (tohimlen_sqr.is_nan() || tohimlen_sqr >= max_radius_sqr)
+            {
+                continue;
+            }
+            let m = &mut self.particles[i];
+            m.vel = m.vel + tohim * (magdt / (tohimlen_sqr.sqrt() * (tohimlen_sqr + epsilon)));
+        }
+    }
+
+    /// `PA_Gravitate` and `PA_MatchVelocity`: accelerates each pair of
+    /// particles towards each other, or towards each other's velocity.
+    fn gravitate(&mut self, a: &PAction, dt: f32, count: u32) {
+        let (magdt, epsilon, max_radius_sqr) = (a.f[0] * dt, a.f[1], a.f[2] * a.f[2]);
+        for i in 0..count as usize {
+            for j in i + 1..count as usize {
+                let tohim = self.particles[j].pos - self.particles[i].pos;
+                let mut tohimlen_sqr = length2(tohim);
+                if a.kind == PA_GRAVITATE {
+                    tohimlen_sqr += EPS_S;
+                }
+                if max_radius_sqr < P_MAXFLOAT
+                    && (tohimlen_sqr.is_nan() || tohimlen_sqr >= max_radius_sqr)
+                {
+                    continue;
+                }
+                let acc = if a.kind == PA_GRAVITATE {
+                    tohim * (magdt / (tohimlen_sqr.sqrt() * (tohimlen_sqr + epsilon)))
+                } else {
+                    self.particles[j].vel * (magdt / (tohimlen_sqr + epsilon))
+                };
+                self.particles[i].vel = self.particles[i].vel + acc;
+                self.particles[j].vel = self.particles[j].vel - acc;
+            }
+        }
+    }
+
+    /// `PA_Gravity`: accelerates the particles in a direction.
+    fn gravity(&mut self, a: &PAction, dt: f32) {
+        let ddir = a.vec[0] * dt;
+        for m in &mut self.particles {
+            m.vel = m.vel + ddir;
+        }
+    }
+
+    /// `PA_Jet`: accelerates the particles near a centre by an acceleration
+    /// from a domain.
+    fn jet(&mut self, a: &PAction, dt: f32, count: u32, rnd: impl Fn(u32) -> ParticleRandom) {
+        let (magdt, epsilon, max_radius_sqr) = (a.f[0] * dt, a.f[1], a.f[2] * a.f[2]);
+        for i in 0..count {
+            let m = &mut self.particles[i as usize];
+            let dir = m.pos - a.vec[0];
+            let r_sqr = length2(dir);
+            if max_radius_sqr < P_MAXFLOAT && (r_sqr.is_nan() || r_sqr >= max_radius_sqr) {
+                continue;
+            }
+            let mut r = rnd(i);
+            let accel = generate(&a.domain[0], &mut r);
+            m.vel = m.vel + accel * (magdt / (r_sqr + epsilon));
+        }
+    }
+
+    /// `PA_KillOld`: kills the particles past (or short of) an age.
+    fn kill_old(
+        &mut self,
+        a: &PAction,
+        count: u32,
+        tm_max: &mut f32,
+        events: &mut dyn ParticleEvents,
+    ) {
+        *tm_max = a.f[0];
+        let mut i = count as i32 - 1;
+        while i >= 0 {
+            if (self.particles[i as usize].age < a.f[0]) == (a.u != 0) {
+                self.remove(i as u32, events);
+            }
+            i -= 1;
+        }
+    }
+
+    /// `PA_Move`: ages the particles and moves them by their velocity.
+    fn move_particles(&mut self, dt: f32) {
+        for m in &mut self.particles {
+            m.age += dt;
+            m.pos_b = m.pos;
+            m.pos = m.pos + m.vel * dt;
+        }
+    }
+
+    /// `PA_OrbitLine`: accelerates the particles towards a line.
+    fn orbit_line(&mut self, a: &PAction, dt: f32) {
+        let (magdt, epsilon, max_radius_sqr) = (a.f[0] * dt, a.f[1], a.f[2] * a.f[2]);
+        for m in &mut self.particles {
+            let f = m.pos - a.vec[0];
+            let w = a.vec[1] * dot(f, a.vec[1]);
+            let into = w - f;
+            let r_sqr = length2(into);
+            if max_radius_sqr < P_MAXFLOAT && (r_sqr.is_nan() || r_sqr >= max_radius_sqr) {
+                continue;
+            }
+            m.vel = m.vel + into * (magdt / (r_sqr.sqrt() + (r_sqr + epsilon)));
+        }
+    }
+
+    /// `PA_OrbitPoint`: accelerates the particles towards a point.
+    fn orbit_point(&mut self, a: &PAction, dt: f32) {
+        let (magdt, epsilon, max_radius_sqr) = (a.f[0] * dt, a.f[1], a.f[2] * a.f[2]);
+        for m in &mut self.particles {
+            let dir = a.vec[0] - m.pos;
+            let r_sqr = length2(dir);
+            if max_radius_sqr < P_MAXFLOAT && (r_sqr.is_nan() || r_sqr >= max_radius_sqr) {
+                continue;
+            }
+            m.vel = m.vel + dir * (magdt / (r_sqr.sqrt() + (r_sqr + epsilon)));
+        }
+    }
+
+    /// `PA_Scatter`: accelerates the particles away from a point.
+    fn scatter(&mut self, a: &PAction, dt: f32) {
+        let (magdt, epsilon, max_radius_sqr) = (a.f[0] * dt, a.f[1], a.f[2] * a.f[2]);
+        for m in &mut self.particles {
+            let dir = m.pos - a.vec[0];
+            let r_sqr = length2(dir);
+            if max_radius_sqr < P_MAXFLOAT && (r_sqr.is_nan() || r_sqr >= max_radius_sqr) {
+                continue;
+            }
+            let accel = dir / r_sqr.sqrt();
+            m.vel = m.vel + accel * (magdt / (r_sqr + epsilon));
+        }
+    }
+
+    /// `PA_RandomAccel`: accelerates the particles by an acceleration from a
+    /// domain.
+    fn random_accel(
+        &mut self,
+        a: &PAction,
+        dt: f32,
+        count: u32,
+        rnd: impl Fn(u32) -> ParticleRandom,
+    ) {
+        for i in 0..count {
+            let mut r = rnd(i);
+            let m = &mut self.particles[i as usize];
+            m.vel = m.vel + generate(&a.domain[0], &mut r) * dt;
+        }
+    }
+
+    /// `PA_RandomDisplace`: moves the particles by an offset from a domain.
+    fn random_displace(
+        &mut self,
+        a: &PAction,
+        dt: f32,
+        count: u32,
+        rnd: impl Fn(u32) -> ParticleRandom,
+    ) {
+        for i in 0..count {
+            let mut r = rnd(i);
+            let m = &mut self.particles[i as usize];
+            m.pos = m.pos + generate(&a.domain[0], &mut r) * dt;
+        }
+    }
+
+    /// `PA_RandomVelocity`: gives the particles a velocity from a domain.
+    fn random_velocity(&mut self, a: &PAction, count: u32, rnd: impl Fn(u32) -> ParticleRandom) {
+        for i in 0..count {
+            let mut r = rnd(i);
+            self.particles[i as usize].vel = generate(&a.domain[0], &mut r);
+        }
+    }
+
+    /// `PA_Sink` and `PA_SinkVelocity`: kills the particles whose position or
+    /// velocity is inside (or outside) a domain.
+    fn sink(
+        &mut self,
+        a: &PAction,
+        count: u32,
+        rnd: impl Fn(u32) -> ParticleRandom,
+        events: &mut dyn ParticleEvents,
+    ) {
+        let mut i = count as i32 - 1;
+        while i >= 0 {
+            let mut r = rnd(i as u32);
+            let m = &self.particles[i as usize];
+            if within(
+                &a.domain[0],
+                if a.kind == PA_SINK { m.pos } else { m.vel },
+                &mut r,
+            ) == (a.u != 0)
+            {
+                self.remove(i as u32, events);
+            }
+            i -= 1;
+        }
+    }
+
+    /// `PA_SpeedLimit`: keeps the particles' speeds between a minimum and a
+    /// maximum.
+    fn speed_limit(&mut self, a: &PAction) {
+        let min_sqr = a.f[0] * a.f[0];
+        let max_sqr = a.f[1] * a.f[1];
+        for m in &mut self.particles {
+            let s_sqr = length2(m.vel);
+            if s_sqr < min_sqr && s_sqr != 0.0 {
+                m.vel = m.vel * (a.f[0] / s_sqr.sqrt());
+            } else if s_sqr > max_sqr {
+                m.vel = m.vel * (a.f[1] / s_sqr.sqrt());
+            }
+        }
+    }
+
+    /// `PA_TargetColor`: moves the particles' colour towards a target, in a
+    /// part of their lives.
+    fn target_color(&mut self, a: &PAction, dt: f32, tm_max: f32) {
+        let scale_fac = a.f[1] * dt;
+        for m in &mut self.particles {
+            if m.age < a.f[2] * tm_max || m.age > a.f[3] * tm_max {
+                continue;
+            }
+            let (r, g, b, al) = (m.r(), m.g(), m.b(), m.a()); // Fcolor::set(u32)
+            m.color = particle_color(
+                al + (a.f[0] - al) * scale_fac,
+                r + (a.vec[0].x - r) * scale_fac,
+                g + (a.vec[0].y - g) * scale_fac,
+                b + (a.vec[0].z - b) * scale_fac,
+            );
+        }
+    }
+
+    /// `PA_TargetSize`: moves the particles' size towards a target.
+    fn target_size(&mut self, a: &PAction, dt: f32) {
+        let (sx, sy, sz) = (a.vec[1].x * dt, a.vec[1].y * dt, a.vec[1].z * dt);
+        for m in &mut self.particles {
+            let mut dif = a.vec[0] - m.size;
+            dif.x *= sx;
+            dif.y *= sy;
+            dif.z *= sz;
+            m.size = m.size + dif;
+        }
+    }
+
+    /// `PA_TargetRotate`: moves the particles' rotation towards a target.
+    fn target_rotate(&mut self, a: &PAction, dt: f32) {
+        let scale_fac = a.f[0] * dt;
+        let r = a.vec[0].x.abs();
+        for m in &mut self.particles {
+            let sign = if m.rot >= 0.0 { scale_fac } else { -scale_fac };
+            let dif = (r - m.rot.abs()) * sign;
+            m.rot += dif;
+        }
+    }
+
+    /// `PA_TargetVelocity`: moves the particles' velocity towards a target.
+    fn target_velocity(&mut self, a: &PAction, dt: f32) {
+        let scale_fac = a.f[0] * dt;
+        for m in &mut self.particles {
+            m.vel = m.vel + (a.vec[0] - m.vel) * scale_fac;
+        }
+    }
+
+    /// `PA_Vortex`: turns the particles about an axis.
+    fn vortex(&mut self, a: &PAction, dt: f32) {
+        let (magdt, epsilon, max_radius_sqr) = (a.f[0] * dt, a.f[1], a.f[2] * a.f[2]);
+        for m in &mut self.particles {
+            let offset = m.pos - a.vec[0];
+            let r_sqr = length2(offset);
+            if max_radius_sqr < P_MAXFLOAT && r_sqr > max_radius_sqr {
+                continue;
+            }
+            let r = r_sqr.sqrt();
+            let offnorm = offset / r;
+            let axis_proj = dot(offnorm, a.vec[1]);
+            let w = a.vec[1] * axis_proj;
+            let u = offnorm - w;
+            let v = cross(a.vec[1], u);
+            let theta = magdt / (r_sqr + epsilon);
+            let s = theta.sin();
+            let c = theta.cos();
+            let offset = (u * c + v * s + w) * r;
+            m.pos = offset + a.vec[0];
+        }
+    }
+
+    /// `PA_Turbulence`: pushes the particles along a noise field.
+    fn turbulence(&mut self, a: &mut PAction, dt: f32) {
+        a.f[3] += dt; // age
+        let (frequency, magnitude, epsilon) = (a.f[0], a.f[1], a.f[2]);
+        let octaves = a.u as i32;
+        for m in &mut self.particles {
+            let pv = m.pos + a.vec[0] * a.f[3];
+            let vx = PVec::new(pv.x + epsilon, pv.y, pv.z);
+            let vy = PVec::new(pv.x, pv.y + epsilon, pv.z);
+            let vz = PVec::new(pv.x, pv.y, pv.z + epsilon);
+            let d = particle_fractal_sum3(pv, frequency, octaves);
+            let dx = particle_fractal_sum3(vx, frequency, octaves);
+            let dy = particle_fractal_sum3(vy, frequency, octaves);
+            let dz = particle_fractal_sum3(vz, frequency, octaves);
+            let dd = (PVec::new(dx, dy, dz) - PVec::new(d, d, d)) * magnitude;
+            // The game's SSE sums the squares as (x + z) + y.
+            let vmo = ((m.vel.x * m.vel.x + m.vel.z * m.vel.z) + m.vel.y * m.vel.y).sqrt();
+            m.vel = m.vel + dd;
+            let vmn = ((m.vel.x * m.vel.x + m.vel.z * m.vel.z) + m.vel.y * m.vel.y).sqrt();
+            m.vel = m.vel * (vmo / vmn);
+        }
+    }
+
     fn execute(&mut self, index: u32, dt: f32, tm_max: &mut f32, events: &mut dyn ParticleEvents) {
         // The action is worked on as a copy and put back, as what it keeps between
         // steps is in it.
@@ -1847,289 +2306,31 @@ impl ParticleEffect {
         match a.kind {
             PA_AVOID => self.avoid(&a, dt),
             PA_BOUNCE => self.bounce(&a, dt, count, rnd),
-            PA_COPY_VERTEX_B => {
-                if a.u != 0 {
-                    for m in &mut self.particles {
-                        m.pos_b = m.pos;
-                    }
-                }
-            }
-            PA_DAMPING => {
-                let scale = PVec::new(
-                    1.0 - (1.0 - a.vec[0].x) * dt,
-                    1.0 - (1.0 - a.vec[0].y) * dt,
-                    1.0 - (1.0 - a.vec[0].z) * dt,
-                );
-                for m in &mut self.particles {
-                    let v_sqr = length2(m.vel);
-                    if v_sqr >= a.f[0] && v_sqr <= a.f[1] {
-                        m.vel.x *= scale.x;
-                        m.vel.y *= scale.y;
-                        m.vel.z *= scale.z;
-                    }
-                }
-            }
-            PA_EXPLOSION => {
-                let radius = a.f[0] * a.f[3]; // velocity * age
-                let magdt = a.f[1] * dt;
-                let one_over_sigma = 1.0 / a.f[2];
-                let inexp = -0.5 * (one_over_sigma * one_over_sigma);
-                let outexp = ONEOVERSQRT2PI * one_over_sigma;
-                for m in &mut self.particles {
-                    let dir = m.pos - a.vec[0];
-                    let dist_sqr = length2(dir);
-                    let dist = dist_sqr.sqrt();
-                    let dist_from_wave_sqr = (radius - dist) * (radius - dist);
-                    let gd = (dist_from_wave_sqr * inexp).exp() * outexp;
-                    m.vel = m.vel + dir * (gd * magdt / ((dist + EPS) * (dist_sqr + a.f[4])));
-                }
-                a.f[3] += dt;
-            }
-            PA_FOLLOW => {
-                let (magdt, epsilon, max_radius_sqr) = (a.f[0] * dt, a.f[1], a.f[2] * a.f[2]);
-                // `p_count - 1` is unsigned in the game, so 0 particles would wrap.
-                for i in 0..count.saturating_sub(1) as usize {
-                    let tohim = self.particles[i + 1].pos - self.particles[i].pos;
-                    let tohimlen_sqr = length2(tohim);
-                    if max_radius_sqr < P_MAXFLOAT
-                        && (tohimlen_sqr.is_nan() || tohimlen_sqr >= max_radius_sqr)
-                    {
-                        continue;
-                    }
-                    let m = &mut self.particles[i];
-                    m.vel =
-                        m.vel + tohim * (magdt / (tohimlen_sqr.sqrt() * (tohimlen_sqr + epsilon)));
-                }
-            }
-            PA_GRAVITATE | PA_MATCH_VELOCITY => {
-                let (magdt, epsilon, max_radius_sqr) = (a.f[0] * dt, a.f[1], a.f[2] * a.f[2]);
-                for i in 0..count as usize {
-                    for j in i + 1..count as usize {
-                        let tohim = self.particles[j].pos - self.particles[i].pos;
-                        let mut tohimlen_sqr = length2(tohim);
-                        if a.kind == PA_GRAVITATE {
-                            tohimlen_sqr += EPS_S;
-                        }
-                        if max_radius_sqr < P_MAXFLOAT
-                            && (tohimlen_sqr.is_nan() || tohimlen_sqr >= max_radius_sqr)
-                        {
-                            continue;
-                        }
-                        let acc = if a.kind == PA_GRAVITATE {
-                            tohim * (magdt / (tohimlen_sqr.sqrt() * (tohimlen_sqr + epsilon)))
-                        } else {
-                            self.particles[j].vel * (magdt / (tohimlen_sqr + epsilon))
-                        };
-                        self.particles[i].vel = self.particles[i].vel + acc;
-                        self.particles[j].vel = self.particles[j].vel - acc;
-                    }
-                }
-            }
-            PA_GRAVITY => {
-                let ddir = a.vec[0] * dt;
-                for m in &mut self.particles {
-                    m.vel = m.vel + ddir;
-                }
-            }
-            PA_JET => {
-                let (magdt, epsilon, max_radius_sqr) = (a.f[0] * dt, a.f[1], a.f[2] * a.f[2]);
-                for i in 0..count {
-                    let m = &mut self.particles[i as usize];
-                    let dir = m.pos - a.vec[0];
-                    let r_sqr = length2(dir);
-                    if max_radius_sqr < P_MAXFLOAT && (r_sqr.is_nan() || r_sqr >= max_radius_sqr) {
-                        continue;
-                    }
-                    let mut r = rnd(i);
-                    let accel = generate(&a.domain[0], &mut r);
-                    m.vel = m.vel + accel * (magdt / (r_sqr + epsilon));
-                }
-            }
-            PA_KILL_OLD => {
-                *tm_max = a.f[0];
-                let mut i = count as i32 - 1;
-                while i >= 0 {
-                    if (self.particles[i as usize].age < a.f[0]) == (a.u != 0) {
-                        self.remove(i as u32, events);
-                    }
-                    i -= 1;
-                }
-            }
-            PA_MOVE => {
-                for m in &mut self.particles {
-                    m.age += dt;
-                    m.pos_b = m.pos;
-                    m.pos = m.pos + m.vel * dt;
-                }
-            }
-            PA_ORBIT_LINE => {
-                let (magdt, epsilon, max_radius_sqr) = (a.f[0] * dt, a.f[1], a.f[2] * a.f[2]);
-                for m in &mut self.particles {
-                    let f = m.pos - a.vec[0];
-                    let w = a.vec[1] * dot(f, a.vec[1]);
-                    let into = w - f;
-                    let r_sqr = length2(into);
-                    if max_radius_sqr < P_MAXFLOAT && (r_sqr.is_nan() || r_sqr >= max_radius_sqr) {
-                        continue;
-                    }
-                    m.vel = m.vel + into * (magdt / (r_sqr.sqrt() + (r_sqr + epsilon)));
-                }
-            }
-            PA_ORBIT_POINT => {
-                let (magdt, epsilon, max_radius_sqr) = (a.f[0] * dt, a.f[1], a.f[2] * a.f[2]);
-                for m in &mut self.particles {
-                    let dir = a.vec[0] - m.pos;
-                    let r_sqr = length2(dir);
-                    if max_radius_sqr < P_MAXFLOAT && (r_sqr.is_nan() || r_sqr >= max_radius_sqr) {
-                        continue;
-                    }
-                    m.vel = m.vel + dir * (magdt / (r_sqr.sqrt() + (r_sqr + epsilon)));
-                }
-            }
-            PA_SCATTER => {
-                let (magdt, epsilon, max_radius_sqr) = (a.f[0] * dt, a.f[1], a.f[2] * a.f[2]);
-                for m in &mut self.particles {
-                    let dir = m.pos - a.vec[0];
-                    let r_sqr = length2(dir);
-                    if max_radius_sqr < P_MAXFLOAT && (r_sqr.is_nan() || r_sqr >= max_radius_sqr) {
-                        continue;
-                    }
-                    let accel = dir / r_sqr.sqrt();
-                    m.vel = m.vel + accel * (magdt / (r_sqr + epsilon));
-                }
-            }
-            PA_RANDOM_ACCEL => {
-                for i in 0..count {
-                    let mut r = rnd(i);
-                    let m = &mut self.particles[i as usize];
-                    m.vel = m.vel + generate(&a.domain[0], &mut r) * dt;
-                }
-            }
-            PA_RANDOM_DISPLACE => {
-                for i in 0..count {
-                    let mut r = rnd(i);
-                    let m = &mut self.particles[i as usize];
-                    m.pos = m.pos + generate(&a.domain[0], &mut r) * dt;
-                }
-            }
-            PA_RANDOM_VELOCITY => {
-                for i in 0..count {
-                    let mut r = rnd(i);
-                    self.particles[i as usize].vel = generate(&a.domain[0], &mut r);
-                }
-            }
+            PA_COPY_VERTEX_B => self.copy_vertex_b(&a),
+            PA_DAMPING => self.damping(&a, dt),
+            PA_EXPLOSION => self.explosion(&mut a, dt),
+            PA_FOLLOW => self.follow(&a, dt, count),
+            PA_GRAVITATE | PA_MATCH_VELOCITY => self.gravitate(&a, dt, count),
+            PA_GRAVITY => self.gravity(&a, dt),
+            PA_JET => self.jet(&a, dt, count, rnd),
+            PA_KILL_OLD => self.kill_old(&a, count, tm_max, events),
+            PA_MOVE => self.move_particles(dt),
+            PA_ORBIT_LINE => self.orbit_line(&a, dt),
+            PA_ORBIT_POINT => self.orbit_point(&a, dt),
+            PA_SCATTER => self.scatter(&a, dt),
+            PA_RANDOM_ACCEL => self.random_accel(&a, dt, count, rnd),
+            PA_RANDOM_DISPLACE => self.random_displace(&a, dt, count, rnd),
+            PA_RANDOM_VELOCITY => self.random_velocity(&a, count, rnd),
             PA_RESTORE => self.restore(&mut a, dt),
-            PA_SINK | PA_SINK_VELOCITY => {
-                let mut i = count as i32 - 1;
-                while i >= 0 {
-                    let mut r = rnd(i as u32);
-                    let m = &self.particles[i as usize];
-                    if within(
-                        &a.domain[0],
-                        if a.kind == PA_SINK { m.pos } else { m.vel },
-                        &mut r,
-                    ) == (a.u != 0)
-                    {
-                        self.remove(i as u32, events);
-                    }
-                    i -= 1;
-                }
-            }
+            PA_SINK | PA_SINK_VELOCITY => self.sink(&a, count, rnd, events),
             PA_SOURCE => self.source(&a, dt, count, rnd, events),
-            PA_SPEED_LIMIT => {
-                let min_sqr = a.f[0] * a.f[0];
-                let max_sqr = a.f[1] * a.f[1];
-                for m in &mut self.particles {
-                    let s_sqr = length2(m.vel);
-                    if s_sqr < min_sqr && s_sqr != 0.0 {
-                        m.vel = m.vel * (a.f[0] / s_sqr.sqrt());
-                    } else if s_sqr > max_sqr {
-                        m.vel = m.vel * (a.f[1] / s_sqr.sqrt());
-                    }
-                }
-            }
-            PA_TARGET_COLOR => {
-                let scale_fac = a.f[1] * dt;
-                for m in &mut self.particles {
-                    if m.age < a.f[2] * *tm_max || m.age > a.f[3] * *tm_max {
-                        continue;
-                    }
-                    let (r, g, b, al) = (m.r(), m.g(), m.b(), m.a()); // Fcolor::set(u32)
-                    m.color = particle_color(
-                        al + (a.f[0] - al) * scale_fac,
-                        r + (a.vec[0].x - r) * scale_fac,
-                        g + (a.vec[0].y - g) * scale_fac,
-                        b + (a.vec[0].z - b) * scale_fac,
-                    );
-                }
-            }
-            PA_TARGET_SIZE => {
-                let (sx, sy, sz) = (a.vec[1].x * dt, a.vec[1].y * dt, a.vec[1].z * dt);
-                for m in &mut self.particles {
-                    let mut dif = a.vec[0] - m.size;
-                    dif.x *= sx;
-                    dif.y *= sy;
-                    dif.z *= sz;
-                    m.size = m.size + dif;
-                }
-            }
-            PA_TARGET_ROTATE | PA_TARGET_ROTATE_D => {
-                let scale_fac = a.f[0] * dt;
-                let r = a.vec[0].x.abs();
-                for m in &mut self.particles {
-                    let sign = if m.rot >= 0.0 { scale_fac } else { -scale_fac };
-                    let dif = (r - m.rot.abs()) * sign;
-                    m.rot += dif;
-                }
-            }
-            PA_TARGET_VELOCITY | PA_TARGET_VELOCITY_D => {
-                let scale_fac = a.f[0] * dt;
-                for m in &mut self.particles {
-                    m.vel = m.vel + (a.vec[0] - m.vel) * scale_fac;
-                }
-            }
-            PA_VORTEX => {
-                let (magdt, epsilon, max_radius_sqr) = (a.f[0] * dt, a.f[1], a.f[2] * a.f[2]);
-                for m in &mut self.particles {
-                    let offset = m.pos - a.vec[0];
-                    let r_sqr = length2(offset);
-                    if max_radius_sqr < P_MAXFLOAT && r_sqr > max_radius_sqr {
-                        continue;
-                    }
-                    let r = r_sqr.sqrt();
-                    let offnorm = offset / r;
-                    let axis_proj = dot(offnorm, a.vec[1]);
-                    let w = a.vec[1] * axis_proj;
-                    let u = offnorm - w;
-                    let v = cross(a.vec[1], u);
-                    let theta = magdt / (r_sqr + epsilon);
-                    let s = theta.sin();
-                    let c = theta.cos();
-                    let offset = (u * c + v * s + w) * r;
-                    m.pos = offset + a.vec[0];
-                }
-            }
-            PA_TURBULENCE => {
-                a.f[3] += dt; // age
-                let (frequency, magnitude, epsilon) = (a.f[0], a.f[1], a.f[2]);
-                let octaves = a.u as i32;
-                for m in &mut self.particles {
-                    let pv = m.pos + a.vec[0] * a.f[3];
-                    let vx = PVec::new(pv.x + epsilon, pv.y, pv.z);
-                    let vy = PVec::new(pv.x, pv.y + epsilon, pv.z);
-                    let vz = PVec::new(pv.x, pv.y, pv.z + epsilon);
-                    let d = particle_fractal_sum3(pv, frequency, octaves);
-                    let dx = particle_fractal_sum3(vx, frequency, octaves);
-                    let dy = particle_fractal_sum3(vy, frequency, octaves);
-                    let dz = particle_fractal_sum3(vz, frequency, octaves);
-                    let dd = (PVec::new(dx, dy, dz) - PVec::new(d, d, d)) * magnitude;
-                    // The game's SSE sums the squares as (x + z) + y.
-                    let vmo = ((m.vel.x * m.vel.x + m.vel.z * m.vel.z) + m.vel.y * m.vel.y).sqrt();
-                    m.vel = m.vel + dd;
-                    let vmn = ((m.vel.x * m.vel.x + m.vel.z * m.vel.z) + m.vel.y * m.vel.y).sqrt();
-                    m.vel = m.vel * (vmo / vmn);
-                }
-            }
+            PA_SPEED_LIMIT => self.speed_limit(&a),
+            PA_TARGET_COLOR => self.target_color(&a, dt, *tm_max),
+            PA_TARGET_SIZE => self.target_size(&a, dt),
+            PA_TARGET_ROTATE | PA_TARGET_ROTATE_D => self.target_rotate(&a, dt),
+            PA_TARGET_VELOCITY | PA_TARGET_VELOCITY_D => self.target_velocity(&a, dt),
+            PA_VORTEX => self.vortex(&a, dt),
+            PA_TURBULENCE => self.turbulence(&mut a, dt),
             _ => {} // CallActionList: not used by effects
         }
         // Adding and removing particles leaves the actions alone, so the copy is still
@@ -2598,7 +2799,8 @@ impl ParticlePlayer {
         self.group.as_ref()
     }
 
-    /// Gives every effect (items and their children) to `f`, with the group item it
+    /// Gives every effect (items and their children) to `f`, with the group
+    /// item it
     /// belongs to (0 for an effect).
     pub fn for_each_effect(&self, f: &mut dyn FnMut(&ParticleEffect, usize)) {
         if let Some(effect) = &self.effect {

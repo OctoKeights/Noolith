@@ -12,8 +12,9 @@
 
 use crate::cpp::f32_to_i32;
 use crate::particles::{
-    PA_EXPLOSION, PA_RESTORE, PAction, PDomain, PVec, ParticleEffectDef, ParticleGroupItem,
-    ParticleLibrary, particle_item_seed, particle_noise_gradients, particle_noise_permutation,
+    PA_EXPLOSION, PA_RESTORE, PAction, PDomain, PVec, ParticleEffectDef, ParticleGroupDef,
+    ParticleGroupItem, ParticleLibrary, particle_item_seed, particle_noise_gradients,
+    particle_noise_permutation,
 };
 use std::cmp::Ordering;
 
@@ -181,13 +182,21 @@ fn init_emitter(e: u32, init: &EmitterInit, w: &mut Vec<ParticleWrite>) {
         r[E_M as usize + k] = bits(1.0);
     }
     r[E_REGION as usize] = NONE;
-    for (k, value) in r.into_iter().enumerate() {
-        w.push(ParticleWrite {
-            buffer: W_EMITTERS,
-            dword: e * EMITTER_DWORDS + k as u32,
-            value,
-        });
-    }
+    write_record(w, W_EMITTERS, e * EMITTER_DWORDS, r);
+}
+
+/// Adds the writes of a record: `values` from dword `first` of `buffer` on.
+fn write_record(
+    w: &mut Vec<ParticleWrite>,
+    buffer: u32,
+    first: u32,
+    values: impl IntoIterator<Item = u32>,
+) {
+    w.extend((first..).zip(values).map(|(dword, value)| ParticleWrite {
+        buffer,
+        dword,
+        value,
+    }));
 }
 
 pub fn build_particle_tables(library: &ParticleLibrary) -> ParticleTables {
@@ -382,112 +391,165 @@ pub fn particle_pool_size(parent_max: u32, child_max: u32) -> u32 {
     n
 }
 
-/// Allocates a player for an effect or group (by name), and adds the writes
-/// that set up its records. Returns nothing if there's no such effect or group.
-pub fn build_particle_player(
-    library: &ParticleLibrary,
-    name: &str,
-    seed: u32,
-    alloc: &mut ParticleAllocators,
-    w: &mut Vec<ParticleWrite>,
-) -> Option<ParticlePlayerLayout> {
-    let mut out = ParticlePlayerLayout::default();
-    let group = library.find_group(name);
-    let effect = if group.is_some() {
-        None
-    } else {
-        library.find_effect_index(name)
-    };
-    if group.is_none() && effect.is_none() {
-        return None;
+/// A child pool of a group item: emitters of a child effect that its
+/// particles start as they play, are born or die.
+struct Pool {
+    item: u32,
+    /// 1 on play, 2 on birth and 3 on death.
+    kind: u32,
+    def: u32,
+    count: u32,
+}
+
+/// What a player needs: a main emitter per item with an effect (or the
+/// effect's one), and the items' child pools.
+struct PlayerPlan<'a> {
+    group: Option<&'a ParticleGroupDef>,
+    /// Per item (or for the effect): its effect, if it has one.
+    mains: Vec<Option<usize>>,
+    pools: Vec<Pool>,
+}
+
+impl<'a> PlayerPlan<'a> {
+    /// The plan for a group or effect by name, or `None` if there is no such
+    /// group or effect.
+    fn new(library: &'a ParticleLibrary, name: &str) -> Option<PlayerPlan<'a>> {
+        if let Some(group) = library.find_group(name) {
+            let group: &ParticleGroupDef = group;
+            let mains: Vec<Option<usize>> = group
+                .items
+                .iter()
+                .map(|item| library.find_effect_index(&item.effect))
+                .collect();
+            return Some(PlayerPlan {
+                group: Some(group),
+                pools: child_pools(library, group, &mains),
+                mains,
+            });
+        }
+        let effect = library.find_effect_index(name)?;
+        Some(PlayerPlan {
+            group: None,
+            mains: vec![Some(effect)],
+            pools: Vec::new(),
+        })
     }
 
-    // What it needs: main emitters (one per item with an effect), and child pools.
-    struct Pool {
-        item: u32,
-        kind: u32,
-        def: u32,
-        count: u32,
+    /// Allocates what the plan needs, and returns the layout with no batches yet.
+    fn allocate(
+        &self,
+        library: &ParticleLibrary,
+        alloc: &mut ParticleAllocators,
+    ) -> ParticlePlayerLayout {
+        let mut out = ParticlePlayerLayout::default();
+        let (mut main_count, mut slot_count, mut state_count) = (0u32, 0u32, 0u32);
+        for &e in self.mains.iter().flatten() {
+            let e = library.effect_at(e);
+            main_count += 1;
+            slot_count = slot_count.wrapping_add(max_of(e));
+            state_count = state_count.wrapping_add(2 * actions_of(e));
+            out.collides |= e.flags & ParticleEffectDef::COLLISION != 0;
+        }
+        let mut emitter_count = main_count;
+        for p in &self.pools {
+            let c = library.effect_at(p.def as usize);
+            emitter_count = emitter_count.wrapping_add(p.count);
+            slot_count = slot_count.wrapping_add(p.count.wrapping_mul(max_of(c)));
+            state_count = state_count.wrapping_add(p.count.wrapping_mul(2 * actions_of(c)));
+            out.collides |= c.flags & ParticleEffectDef::COLLISION != 0;
+        }
+        out.player = alloc.players.allocate(1);
+        out.emitter_first = alloc.emitters.allocate(emitter_count);
+        out.emitter_count = emitter_count;
+        out.main_emitters = main_count;
+        out.slot_first = alloc.slots.allocate(slot_count);
+        out.slot_count = slot_count;
+        out.action_state_first = alloc.action_states.allocate(state_count);
+        out.action_state_count = state_count;
+        out.item_count = self.group.map_or(0, |group| group.items.len() as u32);
+        out.item_first = alloc.items.allocate(out.item_count);
+        out.pool_count = self.pools.len() as u32;
+        out.pool_first = alloc.pools.allocate(out.pool_count);
+        out
     }
-    // Per item (none for no effect): where the definition is.
-    let mut mains: Vec<Option<usize>> = Vec::new();
-    let mut pools: Vec<Pool> = Vec::new();
-    if let Some(effect) = effect {
-        mains.push(Some(effect));
-    } else if let Some(group) = group {
-        for (i, it) in group.items.iter().enumerate() {
-            let e = library.find_effect_index(&it.effect);
-            mains.push(e);
-            let Some(e) = e else { continue };
-            let parent_max = max_of(library.effect_at(e));
-            for (flag, child, kind) in [
-                (ParticleGroupItem::ON_PLAY_CHILD, &it.on_play_child, 1),
-                (ParticleGroupItem::ON_BIRTH_CHILD, &it.on_birth_child, 2),
-                (ParticleGroupItem::ON_DEAD_CHILD, &it.on_dead_child, 3),
-            ] {
-                if it.flags & flag == 0 || child.is_empty() {
-                    continue;
-                }
-                if let Some(c) = library.find_effect_index(child) {
-                    pools.push(Pool {
-                        item: i as u32,
-                        kind,
-                        def: c as u32,
-                        count: particle_pool_size(parent_max, max_of(library.effect_at(c))),
-                    });
-                }
+}
+
+/// Returns the child pools of a group's items that have an effect (`mains`)
+/// and a child effect for playing, birth or death.
+fn child_pools(
+    library: &ParticleLibrary,
+    group: &ParticleGroupDef,
+    mains: &[Option<usize>],
+) -> Vec<Pool> {
+    let mut pools = Vec::new();
+    for ((i, it), main) in group.items.iter().enumerate().zip(mains) {
+        let Some(e) = *main else { continue };
+        let parent_max = max_of(library.effect_at(e));
+        for (flag, child, kind) in [
+            (ParticleGroupItem::ON_PLAY_CHILD, &it.on_play_child, 1),
+            (ParticleGroupItem::ON_BIRTH_CHILD, &it.on_birth_child, 2),
+            (ParticleGroupItem::ON_DEAD_CHILD, &it.on_dead_child, 3),
+        ] {
+            if it.flags & flag == 0 || child.is_empty() {
+                continue;
+            }
+            if let Some(c) = library.find_effect_index(child) {
+                pools.push(Pool {
+                    item: i as u32,
+                    kind,
+                    def: c as u32,
+                    count: particle_pool_size(parent_max, max_of(library.effect_at(c))),
+                });
             }
         }
     }
+    pools
+}
 
-    let (mut main_count, mut slot_count, mut state_count) = (0u32, 0u32, 0u32);
-    for &e in mains.iter().flatten() {
-        let e = library.effect_at(e);
-        main_count += 1;
-        slot_count = slot_count.wrapping_add(max_of(e));
-        state_count = state_count.wrapping_add(2 * actions_of(e));
-        out.collides |= e.flags & ParticleEffectDef::COLLISION != 0;
+/// Where the next emitter, particle slot and action state of a player go as
+/// its emitters are written.
+struct EmitterCursor {
+    emitter: u32,
+    slot: u32,
+    state: u32,
+}
+
+impl EmitterCursor {
+    /// Moves past an emitter of `def`.
+    fn advance(&mut self, def: &ParticleEffectDef) {
+        self.emitter += 1;
+        self.slot = self.slot.wrapping_add(max_of(def));
+        self.state = self.state.wrapping_add(2 * actions_of(def));
     }
-    let mut emitter_count = main_count;
-    for p in &pools {
-        let c = library.effect_at(p.def as usize);
-        emitter_count = emitter_count.wrapping_add(p.count);
-        slot_count = slot_count.wrapping_add(p.count.wrapping_mul(max_of(c)));
-        state_count = state_count.wrapping_add(p.count.wrapping_mul(2 * actions_of(c)));
-        out.collides |= c.flags & ParticleEffectDef::COLLISION != 0;
-    }
+}
 
-    out.player = alloc.players.allocate(1);
-    out.emitter_first = alloc.emitters.allocate(emitter_count);
-    out.emitter_count = emitter_count;
-    out.main_emitters = main_count;
-    out.slot_first = alloc.slots.allocate(slot_count);
-    out.slot_count = slot_count;
-    out.action_state_first = alloc.action_states.allocate(state_count);
-    out.action_state_count = state_count;
-    out.item_count = group.map_or(0, |group| group.items.len() as u32);
-    out.item_first = alloc.items.allocate(out.item_count);
-    out.pool_count = pools.len() as u32;
-    out.pool_first = alloc.pools.allocate(out.pool_count);
-
-    let (mut e, mut slot, mut state) = (out.emitter_first, out.slot_first, out.action_state_first);
-    let mut item_emitter = vec![NONE; mains.len()];
-    for (i, main) in mains.iter().enumerate() {
+/// Writes the main emitters, with their action states and draw batches, and
+/// returns each item's emitter (`NONE` for an item without an effect).
+fn write_main_emitters(
+    library: &ParticleLibrary,
+    plan: &PlayerPlan,
+    seed: u32,
+    out: &mut ParticlePlayerLayout,
+    at: &mut EmitterCursor,
+    w: &mut Vec<ParticleWrite>,
+) -> Vec<u32> {
+    let in_group = plan.group.is_some();
+    let mut item_emitter = vec![NONE; plan.mains.len()];
+    for (i, main) in plan.mains.iter().enumerate() {
         let Some(def) = *main else { continue };
         let d = library.effect_at(def);
-        let item_seed = if group.is_some() {
-            particle_item_seed(seed, i as u32)
-        } else {
-            seed
-        };
         let init = EmitterInit {
             def: def as u32,
             flags: EF_INUSE | EF_DIRTY,
-            seed: item_seed,
-            slot,
-            action_state: state,
+            seed: if in_group {
+                particle_item_seed(seed, i as u32)
+            } else {
+                seed
+            },
+            slot: at.slot,
+            action_state: at.state,
             player: out.player,
-            item: if group.is_some() {
+            item: if in_group {
                 out.item_first + i as u32
             } else {
                 NONE
@@ -498,26 +560,35 @@ pub fn build_particle_player(
                 0.0
             },
         };
-        init_emitter(e, &init, w);
-        init_action_states(d, state, w);
+        init_emitter(at.emitter, &init, w);
+        init_action_states(d, at.state, w);
         out.batches.push(ParticleDrawBatch {
             def: def as u32,
-            slot_first: slot,
+            slot_first: at.slot,
             slots: max_of(d),
             item: i as u32,
             kind: 0,
         });
-        item_emitter[i] = e;
-        e += 1;
-        slot = slot.wrapping_add(max_of(d));
-        state = state.wrapping_add(2 * actions_of(d));
+        item_emitter[i] = at.emitter;
+        at.advance(d);
     }
-    let mut item_pools = vec![[NONE; 3]; mains.len()];
-    for (p, pool) in pools.iter().enumerate() {
+    item_emitter
+}
+
+/// Writes the child pools, each with its emitters and draw batch, and returns
+/// each item's pools for playing, birth and death (`NONE` where it has none).
+fn write_pools(
+    library: &ParticleLibrary,
+    plan: &PlayerPlan,
+    out: &mut ParticlePlayerLayout,
+    at: &mut EmitterCursor,
+    w: &mut Vec<ParticleWrite>,
+) -> Vec<[u32; 3]> {
+    let mut item_pools = vec![[NONE; 3]; plan.mains.len()];
+    for (pool_index, pool) in (out.pool_first..).zip(&plan.pools) {
         let c = library.effect_at(pool.def as usize);
-        let pool_index = out.pool_first + p as u32;
-        let pr = [
-            e,
+        let record = [
+            at.emitter,
             pool.count,
             pool.def,
             pool.kind,
@@ -526,17 +597,11 @@ pub fn build_particle_player(
             0,
             0,
         ];
-        for (k, value) in pr.into_iter().enumerate() {
-            w.push(ParticleWrite {
-                buffer: W_POOLS,
-                dword: pool_index * POOL_DWORDS + k as u32,
-                value,
-            });
-        }
+        write_record(w, W_POOLS, pool_index * POOL_DWORDS, record);
         item_pools[pool.item as usize][pool.kind as usize - 1] = pool_index;
         out.batches.push(ParticleDrawBatch {
             def: pool.def,
-            slot_first: slot,
+            slot_first: at.slot,
             slots: pool.count.wrapping_mul(max_of(c)),
             item: pool.item,
             kind: pool.kind,
@@ -546,43 +611,54 @@ pub fn build_particle_player(
                 def: pool.def,
                 flags: EF_CHILD,
                 seed: 0,
-                slot,
-                action_state: state,
+                slot: at.slot,
+                action_state: at.state,
                 player: out.player,
                 item: NONE,
                 elapsed: 0.0,
             };
-            init_emitter(e, &init, w);
-            e += 1;
-            slot = slot.wrapping_add(max_of(c));
-            state = state.wrapping_add(2 * actions_of(c));
+            init_emitter(at.emitter, &init, w);
+            at.advance(c);
         }
     }
-    if let Some(group) = group {
-        for (i, it) in group.items.iter().enumerate() {
-            let mut r = [0u32; ITEM_DWORDS as usize];
-            r[..8].copy_from_slice(&[
-                item_emitter[i],
-                it.flags,
-                bits(it.time0),
-                bits(it.time1),
-                item_pools[i][0],
-                item_pools[i][1],
-                item_pools[i][2],
-                out.player,
-            ]);
-            for (k, value) in r.into_iter().enumerate() {
-                w.push(ParticleWrite {
-                    buffer: W_ITEMS,
-                    dword: (out.item_first + i as u32) * ITEM_DWORDS + k as u32,
-                    value,
-                });
-            }
-        }
+    item_pools
+}
+
+/// Writes a group's items: each one's emitter, flags, times and pools.
+fn write_items(
+    group: &ParticleGroupDef,
+    item_emitter: &[u32],
+    item_pools: &[[u32; 3]],
+    out: &ParticlePlayerLayout,
+    w: &mut Vec<ParticleWrite>,
+) {
+    for (i, it) in group.items.iter().enumerate() {
+        let mut r = [0u32; ITEM_DWORDS as usize];
+        let [on_play, on_birth, on_death] = item_pools[i];
+        r[..8].copy_from_slice(&[
+            item_emitter[i],
+            it.flags,
+            bits(it.time0),
+            bits(it.time1),
+            on_play,
+            on_birth,
+            on_death,
+            out.player,
+        ]);
+        write_record(w, W_ITEMS, (out.item_first + i as u32) * ITEM_DWORDS, r);
     }
-    let mut pr = [0u32; PLAYER_DWORDS as usize];
-    pr[..8].copy_from_slice(&[
-        group.is_some() as u32,
+}
+
+/// Writes the player's own record: whether it plays a group, its items, its
+/// time and time limit, and the effect's emitter if it plays one.
+fn write_player(
+    group: Option<&ParticleGroupDef>,
+    out: &ParticlePlayerLayout,
+    w: &mut Vec<ParticleWrite>,
+) {
+    let mut r = [0u32; PLAYER_DWORDS as usize];
+    r[..8].copy_from_slice(&[
+        u32::from(group.is_some()),
         0,
         out.item_first,
         out.item_count,
@@ -595,13 +671,31 @@ pub fn build_particle_player(
         },
         NONE,
     ]);
-    for (k, value) in pr.into_iter().enumerate() {
-        w.push(ParticleWrite {
-            buffer: W_PLAYERS,
-            dword: out.player * PLAYER_DWORDS + k as u32,
-            value,
-        });
+    write_record(w, W_PLAYERS, out.player * PLAYER_DWORDS, r);
+}
+
+/// Allocates a player for an effect or group (by name), and adds the writes
+/// that set up its records. Returns nothing if there's no such effect or group.
+pub fn build_particle_player(
+    library: &ParticleLibrary,
+    name: &str,
+    seed: u32,
+    alloc: &mut ParticleAllocators,
+    w: &mut Vec<ParticleWrite>,
+) -> Option<ParticlePlayerLayout> {
+    let plan = PlayerPlan::new(library, name)?;
+    let mut out = plan.allocate(library, alloc);
+    let mut at = EmitterCursor {
+        emitter: out.emitter_first,
+        slot: out.slot_first,
+        state: out.action_state_first,
+    };
+    let item_emitter = write_main_emitters(library, &plan, seed, &mut out, &mut at, w);
+    let item_pools = write_pools(library, &plan, &mut out, &mut at, w);
+    if let Some(group) = plan.group {
+        write_items(group, &item_emitter, &item_pools, &out, w);
     }
+    write_player(plan.group, &out, w);
     Some(out)
 }
 

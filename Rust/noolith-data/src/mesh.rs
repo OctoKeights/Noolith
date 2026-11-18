@@ -363,19 +363,58 @@ pub(crate) fn put_string(out: &mut Vec<u8>, text: &str) {
     out.extend_from_slice(&bytes[..length]);
 }
 
-pub fn write_nmesh(mesh: &Mesh) -> Vec<u8> {
-    let flags = mesh.flags
-        | if mesh.skin.is_empty() {
-            0
-        } else {
-            NMESH_FLAG_SKINNED
-        };
-    let (bounds_min, bounds_max) = compute_bounds(mesh);
-    let mut out = Vec::with_capacity(
-        NMESH_HEADER_SIZE
-            + mesh.vertices.len() * (NMESH_VERTEX_SIZE + NMESH_SKIN_SIZE)
-            + mesh.indices.len() * 4,
-    );
+impl NmeshVertex {
+    /// Writes the vertex as .nmesh holds it: position, normal, tangent, uv0, uv1
+    /// and colour.
+    fn put(&self, out: &mut Vec<u8>) {
+        put_floats(out, &self.position);
+        put_floats(out, &self.normal);
+        put_floats(out, &self.tangent);
+        put_floats(out, &self.uv0);
+        put_floats(out, &self.uv1);
+        out.extend_from_slice(&self.color);
+    }
+}
+
+impl NmeshSkin {
+    /// Writes the four bone indices, then the four weights.
+    fn put(&self, out: &mut Vec<u8>) {
+        for bone in self.bones {
+            out.extend_from_slice(&bone.to_le_bytes());
+        }
+        out.extend_from_slice(&self.weights);
+    }
+}
+
+impl NmeshSection {
+    fn put(&self, out: &mut Vec<u8>) {
+        for value in [self.first_index, self.index_count, self.material_index] {
+            put_u32(out, value);
+        }
+    }
+}
+
+impl MeshMaterial {
+    fn put(&self, out: &mut Vec<u8>) {
+        put_string(out, &self.shader);
+        put_string(out, &self.textures);
+        put_u32(out, self.blend as u32);
+        put_u32(out, self.flags);
+    }
+}
+
+impl MeshBone {
+    fn put(&self, out: &mut Vec<u8>) {
+        put_string(out, &self.name);
+        out.extend_from_slice(&self.parent.to_le_bytes());
+        put_floats(out, &self.position);
+        put_floats(out, &self.rotation);
+    }
+}
+
+/// Writes the .nmesh header: the magic, version, flags and counts, the bounds
+/// and 8 reserved bytes.
+fn put_nmesh_header(out: &mut Vec<u8>, mesh: &Mesh, flags: u32) {
     for value in [
         NMESH_MAGIC,
         NMESH_VERSION,
@@ -386,46 +425,45 @@ pub fn write_nmesh(mesh: &Mesh) -> Vec<u8> {
         mesh.materials.len() as u32,
         mesh.bones.len() as u32,
     ] {
-        put_u32(&mut out, value);
+        put_u32(out, value);
     }
-    put_floats(&mut out, &bounds_min);
-    put_floats(&mut out, &bounds_max);
-    out.extend_from_slice(&[0u8; 8]); // reserved
-    for v in &mesh.vertices {
-        put_floats(&mut out, &v.position);
-        put_floats(&mut out, &v.normal);
-        put_floats(&mut out, &v.tangent);
-        put_floats(&mut out, &v.uv0);
-        put_floats(&mut out, &v.uv1);
-        out.extend_from_slice(&v.color);
+    let (bounds_min, bounds_max) = compute_bounds(mesh);
+    put_floats(out, &bounds_min);
+    put_floats(out, &bounds_max);
+    out.extend_from_slice(&[0u8; 8]);
+}
+
+/// Returns the mesh as a .nmesh file: the header, then the vertices, the skin
+/// (if the mesh has one), the indices, the sections, the materials and the
+/// bones.
+pub fn write_nmesh(mesh: &Mesh) -> Vec<u8> {
+    let skinned = !mesh.skin.is_empty();
+    let flags = mesh.flags | if skinned { NMESH_FLAG_SKINNED } else { 0 };
+    let mut out = Vec::with_capacity(
+        NMESH_HEADER_SIZE
+            + mesh.vertices.len() * (NMESH_VERTEX_SIZE + NMESH_SKIN_SIZE)
+            + mesh.indices.len() * 4,
+    );
+    put_nmesh_header(&mut out, mesh, flags);
+    for vertex in &mesh.vertices {
+        vertex.put(&mut out);
     }
-    if flags & NMESH_FLAG_SKINNED != 0 {
-        for s in &mesh.skin {
-            for bone in s.bones {
-                out.extend_from_slice(&bone.to_le_bytes());
-            }
-            out.extend_from_slice(&s.weights);
+    if skinned {
+        for skin in &mesh.skin {
+            skin.put(&mut out);
         }
     }
     for &index in &mesh.indices {
         put_u32(&mut out, index);
     }
-    for s in &mesh.sections {
-        put_u32(&mut out, s.first_index);
-        put_u32(&mut out, s.index_count);
-        put_u32(&mut out, s.material_index);
+    for section in &mesh.sections {
+        section.put(&mut out);
     }
-    for m in &mesh.materials {
-        put_string(&mut out, &m.shader);
-        put_string(&mut out, &m.textures);
-        put_u32(&mut out, m.blend as u32);
-        put_u32(&mut out, m.flags);
+    for material in &mesh.materials {
+        material.put(&mut out);
     }
-    for b in &mesh.bones {
-        put_string(&mut out, &b.name);
-        out.extend_from_slice(&b.parent.to_le_bytes());
-        put_floats(&mut out, &b.position);
-        put_floats(&mut out, &b.rotation);
+    for bone in &mesh.bones {
+        bone.put(&mut out);
     }
     out
 }
