@@ -857,10 +857,10 @@ void Bullet::TrajectoryPosition(float t, float out[3]) const
     const float ar = airResistance;
     const float* p0 = startPosition;
     const float* v0 = startVelocity;
-    auto parabolic = [&](float t, float o[3]) {
-        const float h = t * t * 0.5f;
+    auto parabolic = [&](float seconds, float o[3]) {
+        const float h = seconds * seconds * 0.5f;
         for (int i = 0; i < 3; ++i)
-            o[i] = p0[i] + v0[i] * t - v0[i] * ar * h + g[i] * h;
+            o[i] = p0[i] + v0[i] * seconds - v0[i] * ar * h + g[i] * h;
     };
     const float parabolicTime = ar > 0.0f ? std::max(0.0f, 1.0f / ar - kAirResistanceEpsilon) : 1e9f;
     const float fallTime = t - parabolicTime;

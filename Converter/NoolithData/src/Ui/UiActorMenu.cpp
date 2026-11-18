@@ -513,15 +513,15 @@ bool ActorMenu::InitSoc()
         return list;
     };
     // CUICharacterInfo from trade_character.xml inside a static_icon.
-    auto character = [](XmlReader& characterXml, Static* parent, Static*& nameOut, Static*& communityOut, Static*& iconOut) {
-        if (!parent)
+    auto character = [](XmlReader& characterXml, Static* box, Static*& nameOut, Static*& communityOut, Static*& iconOut) {
+        if (!box)
             return;
-        iconOut = CreateStatic(characterXml, "icon_static", parent);
+        iconOut = CreateStatic(characterXml, "icon_static", box);
         if (iconOut)
             iconOut->SetStretchTexture(true);
-        nameOut = CreateStatic(characterXml, "name_static", parent);
-        CreateStatic(characterXml, "community_caption", parent);
-        communityOut = CreateStatic(characterXml, "community_static", parent);
+        nameOut = CreateStatic(characterXml, "name_static", box);
+        CreateStatic(characterXml, "community_caption", box);
+        communityOut = CreateStatic(characterXml, "community_static", box);
     };
     XmlReader characterXml;
     const bool haveCharacter = UI().LoadXml(characterXml, "trade_character.xml");
@@ -603,10 +603,10 @@ bool ActorMenu::InitSoc()
         setUp(ActorTradeList, CreateDragDropList(tradeXml, "dragdrop_list", ourTrade ? static_cast<Window*>(ourTrade) : w, 2));
         setUp(PartnerTradeList, CreateDragDropList(tradeXml, "dragdrop_list", othersTrade ? static_cast<Window*>(othersTrade) : w, 3));
         // The prices over the two offers (price_mt_static: "your items, price: N").
-        auto price = [&](Static* parent, TradeBar& bar) {
-            if (!parent || !tradeXml.NavigateToNode("price_mt_static"))
+        auto price = [&](Static* offer, TradeBar& bar) {
+            if (!offer || !tradeXml.NavigateToNode("price_mt_static"))
                 return;
-            bar.wnd = parent;
+            bar.wnd = offer;
             bar.price = new Static("price");
             bar.price->SetAutoDelete(true);
             bar.price->SetWndRect(Rect(tradeXml.ReadAttribFlt("price_mt_static", 0, "x", 0.0f), tradeXml.ReadAttribFlt("price_mt_static", 0, "y", 0.0f),
@@ -615,7 +615,7 @@ bool ActorMenu::InitSoc()
             if (const Font* font = UI().fonts.Get("graffiti22"))
                 bar.price->SetFont(font);
             bar.price->SetTextColor(ColorArgb(255, 240, 215, 185));
-            parent->AttachChild(bar.price);
+            offer->AttachChild(bar.price);
         };
         price(ourTrade, actorBar);
         price(othersTrade, partnerBar);
@@ -782,16 +782,16 @@ void ActorMenu::UpdatePrices()
         return;
     const std::string kg = Translate("st_kg");
     int actorPrice = 0, partnerPrice = 0;
-    float actorWeight = 0.0f, partnerWeight = 0.0f;
+    float actorKg = 0.0f, partnerKg = 0.0f;
     for (const game::Item* i : actorOffer)
     {
         actorPrice += trade->Price(i, true);
-        actorWeight += i->Weight();
+        actorKg += i->Weight();
     }
     for (const game::Item* i : partnerOffer)
     {
         partnerPrice += trade->Price(i, false);
-        partnerWeight += i->Weight();
+        partnerKg += i->Weight();
     }
     auto set = [&](TradeBar& bar, int price, float weightKg) {
         if (bar.price)
@@ -799,8 +799,8 @@ void ActorMenu::UpdatePrices()
         if (bar.weight)
             bar.weight->SetText(Format("(%.1f %s)", weightKg, kg));
     };
-    set(actorBar, actorPrice, actorWeight);
-    set(partnerBar, partnerPrice, partnerWeight);
+    set(actorBar, actorPrice, actorKg);
+    set(partnerBar, partnerPrice, partnerKg);
     if (partnerMoney)
     {
         const int theirs = trade->Money();
