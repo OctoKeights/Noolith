@@ -1,5 +1,5 @@
 #include "NoolithGrass.h"
-#include "Noolith.h"
+#include "NoolithLog.h"
 #include "NoolithAssetSubsystem.h"
 #include "NoolithMeshLoader.h"
 #include "NoolithSurfaces.h"

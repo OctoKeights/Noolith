@@ -1,5 +1,5 @@
 #include "NoolithTestBootstrap.h"
-#include "Noolith.h"
+#include "NoolithLog.h"
 #include "NoolithAssetSubsystem.h"
 #include "NoolithLevelActor.h"
 #include "NoolithGameUi.h"

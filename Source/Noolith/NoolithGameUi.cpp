@@ -1,5 +1,5 @@
 #include "NoolithGameUi.h"
-#include "Noolith.h"
+#include "NoolithLog.h"
 #include "NoolithAssetSubsystem.h"
 #include "NoolithCharacter.h"
 #include "NoolithCombat.h"

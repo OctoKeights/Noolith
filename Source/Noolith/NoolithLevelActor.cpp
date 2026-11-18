@@ -1,5 +1,5 @@
 #include "NoolithLevelActor.h"
-#include "Noolith.h"
+#include "NoolithLog.h"
 #include "NoolithAnomalies.h"
 #include "NoolithAssetSubsystem.h"
 #include "NoolithCombat.h"

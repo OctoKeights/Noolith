@@ -15,7 +15,7 @@
 
 #if WITH_EDITOR
 
-#include "Noolith.h"
+#include "NoolithLog.h"
 #include "NoolithBaseMaterials.h"
 
 #include "Misc/FileHelper.h"

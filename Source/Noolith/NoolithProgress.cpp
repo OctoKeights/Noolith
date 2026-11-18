@@ -1,5 +1,5 @@
 #include "NoolithProgress.h"
-#include "Noolith.h"
+#include "NoolithLog.h"
 
 #include "Containers/Ticker.h"
 #include "Engine/Engine.h"

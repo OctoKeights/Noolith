@@ -11,7 +11,7 @@
 // Conversion runs on a background thread; progress shows on screen and in the Output Log.
 
 #include "NoolithConversion.h"
-#include "Noolith.h"
+#include "NoolithLog.h"
 #include "NoolithProgress.h"
 #include "NoolithGpu.h"
 

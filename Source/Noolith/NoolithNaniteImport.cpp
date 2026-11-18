@@ -17,7 +17,7 @@
 #if WITH_EDITOR
 
 #include "NoolithNaniteImport.h"
-#include "Noolith.h"
+#include "NoolithLog.h"
 #include "NoolithImportedAssets.h"
 #include "NoolithMeshInfo.h"
 #include "NoolithMeshLoader.h"

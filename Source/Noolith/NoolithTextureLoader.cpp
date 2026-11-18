@@ -1,5 +1,5 @@
 #include "NoolithTextureLoader.h"
-#include "Noolith.h"
+#include "NoolithLog.h"
 
 #include "Engine/Texture2D.h"
 #include "Engine/TextureCube.h"

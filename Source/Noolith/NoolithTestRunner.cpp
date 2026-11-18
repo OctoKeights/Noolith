@@ -25,7 +25,7 @@
 
 #if WITH_EDITOR
 
-#include "Noolith.h"
+#include "NoolithLog.h"
 #include "NoolithBaseMaterials.h"
 #include "NoolithConversion.h"
 #include "NoolithImportedAssets.h"

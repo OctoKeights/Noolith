@@ -134,20 +134,20 @@ bool MapWnd::Init(const XmlReader& xml, const std::string& path)
 
     // map_spots.xml: the actor's spots (the other locations' looks are read from it as they come).
     spotsXml = std::make_unique<XmlReader>();
-    XmlReader& spots = *spotsXml;
-    if (!UI().LoadXml(spots, "map_spots.xml"))
+    XmlReader& spotsFile = *spotsXml;
+    if (!UI().LoadXml(spotsFile, "map_spots.xml"))
         spotsXml.reset();
     else
     {
-        if (const XmlNode* s = spots.NavigateToNode("actor_level_spot"))
+        if (const XmlNode* s = spotsFile.NavigateToNode("actor_level_spot"))
         {
-            actorSize = Vec2(spots.ReadAttribFlt(s, "width", 26.0f), spots.ReadAttribFlt(s, "height", 26.0f));
-            actorTexture = spots.Read("actor_level_spot:texture", 0, actorTexture);
+            actorSize = Vec2(spotsFile.ReadAttribFlt(s, "width", 26.0f), spotsFile.ReadAttribFlt(s, "height", 26.0f));
+            actorTexture = spotsFile.Read("actor_level_spot:texture", 0, actorTexture);
         }
-        if (const XmlNode* s = spots.NavigateToNode("actor_level_spot_p"))
+        if (const XmlNode* s = spotsFile.NavigateToNode("actor_level_spot_p"))
         {
-            arrowSize = Vec2(spots.ReadAttribFlt(s, "width", 49.0f), spots.ReadAttribFlt(s, "height", 49.0f));
-            arrowTexture = spots.Read("actor_level_spot_p:texture", 0, arrowTexture);
+            arrowSize = Vec2(spotsFile.ReadAttribFlt(s, "width", 49.0f), spotsFile.ReadAttribFlt(s, "height", 49.0f));
+            arrowTexture = spotsFile.Read("actor_level_spot_p:texture", 0, arrowTexture);
         }
     }
     ResetZoom();
@@ -325,9 +325,9 @@ const MapWnd::SpotLook& MapWnd::LookOf(const std::string& type)
 void PdaWnd::SetActiveTasks(const TaskView& storyline, const TaskView& secondary)
 {
     // CUITaskItem::InitTask: the task's title and icon, or the "no active task" line.
-    const auto show = [](Static* caption, Static* icon, const TaskView& task) {
-        if (caption)
-            caption->SetText(Translate(task.has ? task.title : std::string("st_no_active_task")));
+    const auto show = [](Static* title, Static* icon, const TaskView& task) {
+        if (title)
+            title->SetText(Translate(task.has ? task.title : std::string("st_no_active_task")));
         if (icon)
         {
             icon->Show(task.has && !task.icon.empty());

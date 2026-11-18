@@ -1,5 +1,5 @@
 #include "NoolithPlayerHud.h"
-#include "Noolith.h"
+#include "NoolithLog.h"
 #include "NoolithParticles.h"
 #include "NoolithScriptEngine.h"
 #include "NoolithSkeletal.h"

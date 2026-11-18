@@ -1,5 +1,5 @@
 #include "NoolithLamp.h"
-#include "Noolith.h"
+#include "NoolithLog.h"
 
 #include "Components/PointLightComponent.h"
 #include "Engine/Engine.h"

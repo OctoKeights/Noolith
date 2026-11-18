@@ -1,4 +1,4 @@
-#include "Noolith.h"
+#include "NoolithLog.h"
 #include "Modules/ModuleManager.h"
 
 DEFINE_LOG_CATEGORY(LogNoolith);
