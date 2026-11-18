@@ -82,7 +82,7 @@ module named in it.
 | Crate | State |
 |---|---|
 | All | On the 2024 edition (Nov 2026) |
-| `noolith-data` | The foundations are done: `chunks` (a typed `ReadError`, one iterator over chunks), `compression`, `text` (one scanner for C's number parsing), `cpp` (one naming scheme for the casts, `clamp_f32` moved here), `archive` and `vfs` (typed `ArchiveError` and `VfsError`, `FileData`), `paths`, `file_io` (a typed `WriteError`), `json` (spans, one loop for arrays and objects), `ini` and `ltx` (`load_text` split into X-Ray's steps, `list_items`) and `game_install`. So are the formats: every reader has a typed error with the C++'s messages (`DdsError`, `EnhanceError`, `SoundError`, `VideoError`, `OgfError`, `MotionError`, `LevelError`, `DetailsError`, `GraphError`, or `ReadError` where nothing else can fail), the functions of over a hundred lines are split into their steps, and `parallel_for` is generic over its error, with `parallel_each` and `parallel_map`. Next: the converter (`conversion`, `texture_conversion`), then `game/` and `ui/` |
+| `noolith-data` | The foundations are done: `chunks` (a typed `ReadError`, one iterator over chunks), `compression`, `text` (one scanner for C's number parsing), `cpp` (one naming scheme for the casts, `clamp_f32` moved here), `archive` and `vfs` (typed `ArchiveError` and `VfsError`, `FileData`), `paths`, `file_io` (a typed `WriteError`), `json` (spans, one loop for arrays and objects), `ini` and `ltx` (`load_text` split into X-Ray's steps, `list_items`) and `game_install`. So are the formats: every reader has a typed error with the C++'s messages (`DdsError`, `EnhanceError`, `SoundError`, `VideoError`, `OgfError`, `MotionError`, `LevelError`, `DetailsError`, `GraphError`, or `ReadError` where nothing else can fail), the functions of over a hundred lines are split into their steps, and `parallel_for` is generic over its error, with `parallel_each` and `parallel_map`. So is the converter: `texture_conversion` (a typed `TextureError`, `ParamsIndex`, one function per step) and `conversion` (a typed `ConvertError`, with `ItemError` naming what failed; each step's work on one file a function of its own, and `ConversionRun` keeping the manifest). Next: `game/` and `ui/` |
 | `noolith-script` | |
 | `noolith-ffi` | |
 | `noolith-converter` | |
@@ -105,5 +105,5 @@ Notes for the next session:
   compare them on random inputs (that is how `text` and `cpp` were checked, on 3 million cases).
 - A function is long when Clippy's `too_many_lines` says so (over 100 lines):
   `cargo clippy -p noolith-data --lib -- -W clippy::too_many_lines` lists them. None is left in
-  the foundations or the formats.
+  the foundations, the formats or the converter.
 

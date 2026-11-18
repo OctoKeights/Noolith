@@ -21,26 +21,125 @@
 //!                             per-level gameplay data, copied unchanged
 //! ```
 
-use crate::animation::{XRAY_ANIMATION_FPS, read_motions, write_nanim};
+use crate::animation::{MotionError, XRAY_ANIMATION_FPS, read_motions, write_nanim};
 use crate::cpp::f64_to_u64;
-use crate::file_io::write_file_atomic;
+use crate::file_io::{WriteError, message, write_file_atomic};
 use crate::game_install::{Edition, GameInstall, identify_install};
 use crate::json::{json_escape, merge_index_entries, parse_json, read_text_file};
-use crate::level::{list_levels, read_level, write_level};
+use crate::level::{LevelError, list_levels, read_level, write_level};
 use crate::mesh::{
-    BlendMode, MATERIAL_ADDITIVE, MATERIAL_MODULATE, MeshMaterial, write_glb, write_nmesh,
+    BlendMode, MATERIAL_ADDITIVE, MATERIAL_MODULATE, Mesh, MeshMaterial, write_glb, write_nmesh,
 };
-use crate::ogf::{read_ogf, read_ogf_physics};
-use crate::parallel::{parallel_each, thread_count};
+use crate::ogf::{BonePhysics, OgfError, OgfModelInfo, read_ogf, read_ogf_physics};
+use crate::parallel::{parallel_map, thread_count};
 use crate::paths::{path_from_utf8, path_to_utf8, wildcard_match};
 use crate::text::{format_g, to_game_bytes, to_utf8};
-use crate::texture_conversion::{TextureConversionOptions, convert_textures};
+use crate::texture_conversion::{TextureConversionOptions, TextureError, convert_textures};
 use crate::texture_enhance::GpuTextureFn;
-use crate::vfs::{Vfs, VfsFile};
+use crate::vfs::{Vfs, VfsError, VfsFile};
+use std::cmp::Ordering;
 use std::collections::BTreeMap;
-use std::path::Path;
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::fmt::{self, Display, Write};
+use std::io;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{self, AtomicUsize};
+use std::sync::{Arc, Mutex, PoisonError};
+
+/// Why a file, a step or the whole conversion failed. The messages are those of
+/// what failed.
+#[derive(Debug)]
+pub enum ConvertError {
+    /// A file could not be read from the install.
+    Vfs(VfsError),
+    Ogf(OgfError),
+    Motion(MotionError),
+    Level(LevelError),
+    Texture(TextureError),
+    /// A converted file, an index or the manifest could not be written.
+    Write(WriteError),
+    /// The output folder could not be made.
+    CreateFolder {
+        path: PathBuf,
+        source: io::Error,
+    },
+}
+
+impl Display for ConvertError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            ConvertError::Vfs(error) => error.fmt(f),
+            ConvertError::Ogf(error) => error.fmt(f),
+            ConvertError::Motion(error) => error.fmt(f),
+            ConvertError::Level(error) => error.fmt(f),
+            ConvertError::Texture(error) => error.fmt(f),
+            ConvertError::Write(error) => error.fmt(f),
+            ConvertError::CreateFolder { path, source } => {
+                write!(f, "{}: {}", path_to_utf8(path), message(source))
+            }
+        }
+    }
+}
+
+impl std::error::Error for ConvertError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            ConvertError::Vfs(error) => Some(error),
+            ConvertError::Ogf(error) => Some(error),
+            ConvertError::Motion(error) => Some(error),
+            ConvertError::Level(error) => Some(error),
+            ConvertError::Texture(error) => Some(error),
+            ConvertError::Write(error) => Some(error),
+            ConvertError::CreateFolder { source, .. } => Some(source),
+        }
+    }
+}
+
+macro_rules! convert_error_from {
+    ($($error:ident => $variant:ident),* $(,)?) => {
+        $(impl From<$error> for ConvertError {
+            fn from(error: $error) -> ConvertError {
+                ConvertError::$variant(error)
+            }
+        })*
+    };
+}
+
+convert_error_from! {
+    VfsError => Vfs,
+    OgfError => Ogf,
+    MotionError => Motion,
+    LevelError => Level,
+    TextureError => Texture,
+    WriteError => Write,
+}
+
+/// For the callers that still report errors as text.
+impl From<ConvertError> for String {
+    fn from(error: ConvertError) -> String {
+        error.to_string()
+    }
+}
+
+/// A file or level that could not be converted, as its step's report names it:
+/// "name: reason".
+struct ItemError {
+    name: String,
+    error: ConvertError,
+}
+
+impl Display for ItemError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}: {}", self.name, self.error)
+    }
+}
+
+/// Returns a function that names a failure after `name`.
+fn named(name: &str) -> impl FnOnce(ConvertError) -> ItemError + '_ {
+    move |error| ItemError {
+        name: name.to_string(),
+        error,
+    }
+}
 
 pub const CONVERTER_VERSION: &str = "0.4.3";
 /// The physics.json layout version. The Unreal side converts the physics step
@@ -270,49 +369,70 @@ fn all_files(options: &ConversionOptions) -> bool {
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
-    mutex
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// A file's entry in its step's index: its key and its JSON.
+type IndexEntry = (String, String);
+
 /// Runs `work(i)` for i in `0..count` on `threads` threads (0 for one per
-/// core), counting the items that fail, and why.
-fn parallel<F>(
+/// core), counting the items converted (with the bytes they made) and those
+/// that fail (with why). Returns the index entries of the items that made one,
+/// by key.
+fn parallel<E, F>(
     count: usize,
     threads: usize,
     step: &str,
     options: &ConversionOptions,
     report: &mut StepReport,
     work: F,
-) where
-    F: Fn(usize) -> Result<u64, String> + Sync,
+) -> BTreeMap<String, String>
+where
+    E: Display,
+    F: Fn(usize) -> Result<(u64, Option<IndexEntry>), E> + Sync,
 {
     let done = AtomicUsize::new(0);
     let shared = Mutex::new(std::mem::take(report));
     // Nothing a worker gives back stops the others.
-    parallel_each(count, threads, |i| {
-        match work(i) {
-            Ok(bytes) => {
+    let entries = parallel_map(count, threads, |i| {
+        let entry = match work(i) {
+            Ok((bytes, entry)) => {
                 let mut report = lock(&shared);
                 report.converted += 1;
                 report.bytes_out += bytes;
+                entry
             }
             Err(error) => {
                 let mut report = lock(&shared);
                 report.failed += 1;
-                report.errors.push(error);
+                report.errors.push(error.to_string());
+                None
             }
-        }
-        let n = done.fetch_add(1, Ordering::SeqCst) + 1;
+        };
+        let n = done.fetch_add(1, atomic::Ordering::SeqCst) + 1;
         if let Some(progress) = options.progress {
             let _lock = lock(&shared);
             progress(step, n, count);
         }
+        entry
     });
-    *report = shared
-        .into_inner()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    *report = shared.into_inner().unwrap_or_else(PoisonError::into_inner);
     report.errors.sort();
+    entries
+        .into_iter()
+        .flatten()
+        .filter(|(key, _)| !key.is_empty())
+        .collect()
+}
+
+/// Writes `entries` as the members of an object, sorted by key, one per line
+/// and indented by four.
+fn write_members(json: &mut String, entries: &BTreeMap<String, String>) {
+    for (i, (key, entry)) in entries.iter().enumerate() {
+        let separator = if i == 0 { "\n" } else { ",\n" };
+        // Writing to a String can't fail.
+        let _ = write!(json, "{separator}    \"{}\": {entry}", json_escape(key));
+    }
 }
 
 /// Writes an index file: `{"format", "version", <extra members>, "<member>":
@@ -326,7 +446,7 @@ fn write_index(
     member: &str,
     mut entries: BTreeMap<String, String>,
     merge_existing: bool,
-) -> Result<(), String> {
+) -> Result<(), WriteError> {
     if merge_existing {
         merge_index_entries(path, format, version, member, &mut entries);
     }
@@ -334,14 +454,9 @@ fn write_index(
         "{{\n  \"format\": \"{format}\",\n  \"version\": {},\n{extra_members}  \"{member}\": {{",
         number(version)
     );
-    let mut first = true;
-    for (key, entry) in &entries {
-        json += if first { "\n" } else { ",\n" };
-        json += &format!("    \"{}\": {entry}", json_escape(key));
-        first = false;
-    }
+    write_members(&mut json, &entries);
     json += "\n  }\n}\n";
-    write_file_atomic(path, json.as_bytes()).map_err(String::from)
+    write_file_atomic(path, json.as_bytes())
 }
 
 fn blend_name(m: &MeshMaterial) -> &'static str {
@@ -362,36 +477,29 @@ fn blend_name(m: &MeshMaterial) -> &'static str {
 
 // ---- manifest.json ----
 
-/// Returns -1, 0 or 1 as version a ("0.4.1") is older than, the same as or
-/// newer than b.
-fn compare_versions(a: &str, b: &str) -> i32 {
-    let a = a.as_bytes();
-    let b = b.as_bytes();
-    let (mut i, mut j) = (0usize, 0usize);
-    let part = |text: &[u8], at: &mut usize| {
-        let mut x = 0u64;
-        while *at < text.len() && text[*at] != b'.' {
-            x = x
-                .wrapping_mul(10)
-                .wrapping_add(if text[*at].is_ascii_digit() {
-                    u64::from(text[*at] - b'0')
-                } else {
-                    0
-                });
-            *at += 1;
-        }
-        x
+/// Orders two versions ("0.4.1"), part by part, a missing part counting as 0
+/// and anything but digits in a part as nothing.
+fn compare_versions(a: &str, b: &str) -> Ordering {
+    let part = |text: &str| {
+        text.bytes().fold(0u64, |x, c| {
+            let digit = if c.is_ascii_digit() {
+                u64::from(c - b'0')
+            } else {
+                0
+            };
+            x.wrapping_mul(10).wrapping_add(digit)
+        })
     };
-    while i < a.len() || j < b.len() {
-        let x = part(a, &mut i);
-        let y = part(b, &mut j);
-        if x != y {
-            return if x < y { -1 } else { 1 };
+    let (mut ours, mut theirs) = (a.split('.').map(part), b.split('.').map(part));
+    loop {
+        match (ours.next(), theirs.next()) {
+            (None, None) => return Ordering::Equal,
+            (x, y) => match x.unwrap_or(0).cmp(&y.unwrap_or(0)) {
+                Ordering::Equal => {}
+                different => return different,
+            },
         }
-        i += 1;
-        j += 1;
     }
-    0
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -473,8 +581,8 @@ fn outdated_steps(steps: &ManifestSteps, source_fingerprint: &str) -> (u32, bool
         match steps.get(info.name) {
             Some(step)
                 if step.complete
-                    && compare_versions(&step.converter, info.minimum_version) >= 0
-                    && compare_versions(&step.converter, CONVERTER_VERSION) <= 0 =>
+                    && compare_versions(&step.converter, info.minimum_version).is_ge()
+                    && compare_versions(&step.converter, CONVERTER_VERSION).is_le() =>
             {
                 if source_differs(step, source_fingerprint) {
                     outdated |= info.step;
@@ -496,49 +604,55 @@ fn write_manifest(
     source_fingerprint: &str,
     in_progress: bool,
     seconds: f64,
-) -> Result<(), String> {
+) -> Result<(), WriteError> {
     let g = vfs.install();
     let current = !in_progress && outdated_steps(steps, source_fingerprint).0 == 0;
+    // Writing to a String can't fail.
     let mut json = format!(
         "{{\n  \"format\": \"noolith-converted-data\",\n  \"manifestVersion\": {MANIFEST_VERSION},\n"
     );
     // Only complete, current data names a converter (older builds compare just
     // this).
     if current {
-        json += &format!("  \"converter\": \"{CONVERTER_VERSION}\",\n");
+        let _ = writeln!(json, "  \"converter\": \"{CONVERTER_VERSION}\",");
     }
-    json += &format!(
-        "  \"inProgress\": {in_progress},\n  \"game\": \"{}\",\n  \"edition\": \"{}\",\n  \"patch\": \"{}\",\n  \"store\": \"{}\",\n  \"source\": \"{}\",\n  \"seconds\": {},\n  \"steps\": {{",
+    let edition = if g.edition == Edition::Enhanced {
+        "enhanced"
+    } else {
+        "original"
+    };
+    let _ = write!(
+        json,
+        "  \"inProgress\": {in_progress},\n  \"game\": \"{}\",\n  \"edition\": \"{edition}\",\n  \"patch\": \"{}\",\n  \"store\": \"{}\",\n  \"source\": \"{}\",\n  \"seconds\": {},\n  \"steps\": {{",
         g.game.short(),
-        if g.edition == Edition::Enhanced {
-            "enhanced"
-        } else {
-            "original"
-        },
         json_escape(&g.patch),
         g.store.as_str(),
         json_escape(&path_to_utf8(&g.root)),
         number(seconds)
     );
-    let mut first = true;
-    for (name, s) in steps {
-        json += if first { "\n" } else { ",\n" };
-        json += &format!(
-            "    \"{name}\": {{\"converter\": \"{}\", \"complete\": {}",
+    for (i, (name, s)) in steps.iter().enumerate() {
+        let separator = if i == 0 { "\n" } else { ",\n" };
+        let _ = write!(
+            json,
+            "{separator}    \"{name}\": {{\"converter\": \"{}\", \"complete\": {}",
             json_escape(&s.converter),
             s.complete
         );
         if !s.source.is_empty() {
-            json += &format!(", \"sourceFingerprint\": \"{}\"", json_escape(&s.source));
+            let _ = write!(
+                json,
+                ", \"sourceFingerprint\": \"{}\"",
+                json_escape(&s.source)
+            );
         }
-        json += &format!(
+        let _ = write!(
+            json,
             ", \"converted\": {}, \"failed\": {}, \"bytes\": {}}}",
             s.converted, s.failed, s.bytes
         );
-        first = false;
     }
     json += "\n  }\n}\n";
-    write_file_atomic(&out_root.join("manifest.json"), json.as_bytes()).map_err(String::from)
+    write_file_atomic(&out_root.join("manifest.json"), json.as_bytes())
 }
 
 /// Reads `<out_root>/manifest.json`. Manifests from before per-step versions
@@ -567,7 +681,7 @@ pub fn read_data_status(out_root: &Path, source_fingerprint: &str) -> DataStatus
         for (name, s) in &steps {
             if step_from_name(name) & STEP_REQUIRED != 0
                 && (status.converter.is_empty()
-                    || compare_versions(&s.converter, &status.converter) > 0)
+                    || compare_versions(&s.converter, &status.converter).is_gt())
             {
                 status.converter = s.converter.clone();
             }
@@ -590,27 +704,78 @@ pub fn converted_from(out_root: &Path) -> Option<GameInstall> {
     identify_install(Path::new(&source))
 }
 
-/// Returns the files a step made an index entry for, each `(key, entry)`, as a
-/// map by key.
-fn index_of(entries: Vec<Mutex<Option<(String, String)>>>) -> BTreeMap<String, String> {
-    let mut index = BTreeMap::new();
-    for slot in entries {
-        if let Some((key, json)) = slot
-            .into_inner()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            && !key.is_empty()
-        {
-            index.insert(key, json);
-        }
+/// Returns a model's entry in models.json.
+fn model_entry(rel: &str, mesh: &Mesh, info: &OgfModelInfo) -> String {
+    // Writing to a String can't fail.
+    let mut j = format!(
+        "{{\"file\": \"{}.nmesh\", \"type\": {}, \"vertices\": {}, \"triangles\": {}, \"bones\": {}, \"skinned\": {}",
+        json_escape(&game_to_utf8(rel)),
+        info.kind.0,
+        mesh.vertices.len(),
+        mesh.triangle_count(),
+        mesh.bones.len(),
+        !mesh.skin.is_empty()
+    );
+    if !info.motion_refs.is_empty() {
+        let _ = write!(
+            j,
+            ", \"motions\": \"{}\"",
+            json_escape(&game_to_utf8(&slashes(&info.motion_refs)))
+        );
     }
-    index
+    j += ", \"materials\": [";
+    for (m, material) in mesh.materials.iter().enumerate() {
+        let _ = write!(
+            j,
+            "{}{{\"shader\": \"{}\", \"textures\": \"{}\", \"blend\": \"{}\"}}",
+            if m != 0 { ", " } else { "" },
+            json_escape(&game_to_utf8(&slashes(&material.shader))),
+            json_escape(&game_to_utf8(&material.textures)),
+            blend_name(material)
+        );
+    }
+    j += "]";
+    if !info.user_data.is_empty() {
+        let _ = write!(
+            j,
+            ", \"userData\": \"{}\"",
+            json_escape(&game_to_utf8(&info.user_data))
+        );
+    }
+    j += "}";
+    j
+}
+
+/// Converts a model to .nmesh (and .glb, if asked), and returns the bytes
+/// written and its index entry.
+fn convert_model(
+    vfs: &Vfs,
+    f: &VfsFile,
+    out_root: &Path,
+    options: &ConversionOptions,
+) -> Result<(u64, Option<IndexEntry>), ConvertError> {
+    let (mesh, info) = read_ogf(&vfs.read(f)?)?;
+    let rel = slashes(&replace_extension(&f.path, ""));
+    let nmesh = write_nmesh(&mesh);
+    write_file_atomic(
+        &out_root.join(path_from_utf8(&format!("{rel}.nmesh"))),
+        &nmesh,
+    )?;
+    let mut bytes = nmesh.len() as u64;
+    if options.write_glb {
+        let glb = write_glb(&mesh);
+        write_file_atomic(&out_root.join(path_from_utf8(&format!("{rel}.glb"))), &glb)?;
+        bytes += glb.len() as u64;
+    }
+    let entry = model_entry(&rel, &mesh, &info);
+    Ok((bytes, Some((game_to_utf8(&rel), entry))))
 }
 
 pub fn convert_models(
     vfs: &Vfs,
     out_root: &Path,
     options: &ConversionOptions,
-) -> Result<StepReport, String> {
+) -> Result<StepReport, ConvertError> {
     let mut report = StepReport::default();
     // Level-embedded models (breakables) are converted too. They live under
     // levels\<name>\meshes.
@@ -619,130 +784,69 @@ pub fn convert_models(
         &["meshes\\*.ogf", "levels\\*\\meshes\\*.ogf"],
         &options.pattern,
     );
-    let entries: Vec<Mutex<Option<(String, String)>>> =
-        (0..files.len()).map(|_| Mutex::new(None)).collect();
-
-    parallel(
+    let entries = parallel(
         files.len(),
         options.threads,
         "models",
         options,
         &mut report,
-        |i| {
-            let f = files[i];
-            let convert = || -> Result<u64, String> {
-                let (mesh, info) = read_ogf(&vfs.read(f)?)?;
-                let rel = slashes(&replace_extension(&f.path, ""));
-                let nmesh = write_nmesh(&mesh);
-                write_file_atomic(
-                    &out_root.join(path_from_utf8(&format!("{rel}.nmesh"))),
-                    &nmesh,
-                )?;
-                let mut bytes = nmesh.len() as u64;
-                if options.write_glb {
-                    let glb = write_glb(&mesh);
-                    write_file_atomic(&out_root.join(path_from_utf8(&format!("{rel}.glb"))), &glb)?;
-                    bytes += glb.len() as u64;
-                }
-
-                let mut j = format!(
-                    "{{\"file\": \"{}.nmesh\", \"type\": {}, \"vertices\": {}, \"triangles\": {}, \"bones\": {}, \"skinned\": {}",
-                    json_escape(&game_to_utf8(&rel)),
-                    info.kind.0,
-                    mesh.vertices.len(),
-                    mesh.triangle_count(),
-                    mesh.bones.len(),
-                    !mesh.skin.is_empty()
-                );
-                if !info.motion_refs.is_empty() {
-                    j += &format!(
-                        ", \"motions\": \"{}\"",
-                        json_escape(&game_to_utf8(&slashes(&info.motion_refs)))
-                    );
-                }
-                j += ", \"materials\": [";
-                for (m, material) in mesh.materials.iter().enumerate() {
-                    j += &format!(
-                        "{}{{\"shader\": \"{}\", \"textures\": \"{}\", \"blend\": \"{}\"}}",
-                        if m != 0 { ", " } else { "" },
-                        json_escape(&game_to_utf8(&slashes(&material.shader))),
-                        json_escape(&game_to_utf8(&material.textures)),
-                        blend_name(material)
-                    );
-                }
-                j += "]";
-                if !info.user_data.is_empty() {
-                    j += &format!(
-                        ", \"userData\": \"{}\"",
-                        json_escape(&game_to_utf8(&info.user_data))
-                    );
-                }
-                j += "}";
-                *lock(&entries[i]) = Some((game_to_utf8(&rel), j));
-                Ok(bytes)
-            };
-            convert().map_err(|error| format!("{}: {error}", f.path))
-        },
+        |i| convert_model(vfs, files[i], out_root, options).map_err(named(&files[i].path)),
     );
-
     write_index(
         &out_root.join("models.json"),
         "noolith-models",
         1.0,
         "",
         "models",
-        index_of(entries),
+        entries,
         !all_files(options),
     )?;
     Ok(report)
+}
+
+/// Converts a motion set to .nanim, and returns the bytes written and its index
+/// entry.
+fn convert_animation(
+    vfs: &Vfs,
+    f: &VfsFile,
+    out_root: &Path,
+) -> Result<(u64, Option<IndexEntry>), ConvertError> {
+    let set = read_motions(&vfs.read(f)?)?;
+    let rel = slashes(&replace_extension(&f.path, ""));
+    let data = write_nanim(&set);
+    write_file_atomic(
+        &out_root.join(path_from_utf8(&format!("{rel}.nanim"))),
+        &data,
+    )?;
+    let motions: Vec<String> = set
+        .motions
+        .iter()
+        .map(|motion| format!("\"{}\"", json_escape(&game_to_utf8(&motion.name))))
+        .collect();
+    let entry = format!(
+        "{{\"file\": \"{}.nanim\", \"tracks\": {}, \"motions\": [{}]}}",
+        json_escape(&game_to_utf8(&rel)),
+        set.tracks.len(),
+        motions.join(", ")
+    );
+    Ok((data.len() as u64, Some((game_to_utf8(&rel), entry))))
 }
 
 pub fn convert_animations(
     vfs: &Vfs,
     out_root: &Path,
     options: &ConversionOptions,
-) -> Result<StepReport, String> {
+) -> Result<StepReport, ConvertError> {
     let mut report = StepReport::default();
     let files = matching(vfs, &["meshes\\*.omf"], &options.pattern);
-    let entries: Vec<Mutex<Option<(String, String)>>> =
-        (0..files.len()).map(|_| Mutex::new(None)).collect();
-
-    parallel(
+    let entries = parallel(
         files.len(),
         options.threads,
         "animations",
         options,
         &mut report,
-        |i| {
-            let f = files[i];
-            let convert = || -> Result<u64, String> {
-                let set = read_motions(&vfs.read(f)?)?;
-                let rel = slashes(&replace_extension(&f.path, ""));
-                let data = write_nanim(&set);
-                write_file_atomic(
-                    &out_root.join(path_from_utf8(&format!("{rel}.nanim"))),
-                    &data,
-                )?;
-                let mut j = format!(
-                    "{{\"file\": \"{}.nanim\", \"tracks\": {}, \"motions\": [",
-                    json_escape(&game_to_utf8(&rel)),
-                    set.tracks.len()
-                );
-                for (m, motion) in set.motions.iter().enumerate() {
-                    j += &format!(
-                        "{}\"{}\"",
-                        if m != 0 { ", " } else { "" },
-                        json_escape(&game_to_utf8(&motion.name))
-                    );
-                }
-                j += "]}";
-                *lock(&entries[i]) = Some((game_to_utf8(&rel), j));
-                Ok(data.len() as u64)
-            };
-            convert().map_err(|error| format!("{}: {error}", f.path))
-        },
+        |i| convert_animation(vfs, files[i], out_root).map_err(named(&files[i].path)),
     );
-
     let fps = format!("  \"fps\": {},\n", number(f64::from(XRAY_ANIMATION_FPS)));
     write_index(
         &out_root.join("animations.json"),
@@ -750,10 +854,107 @@ pub fn convert_animations(
         2.0,
         &fps,
         "sets",
-        index_of(entries),
+        entries,
         !all_files(options),
     )?;
     Ok(report)
+}
+
+/// A number for physics.json, which has no NaN or infinity: those are 0.
+fn finite(v: f32) -> String {
+    number(f64::from(if v.is_finite() { v } else { 0.0 }))
+}
+
+/// A list of numbers for physics.json.
+fn finite_list(v: &[f32]) -> String {
+    let numbers: Vec<String> = v.iter().map(|&v| finite(v)).collect();
+    format!("[{}]", numbers.join(", "))
+}
+
+/// Returns a bone's entry in physics.json: its names and material, its shape
+/// (a box, sphere or cylinder), its joint and its mass.
+fn bone_physics_entry(p: &BonePhysics) -> String {
+    // Writing to a String can't fail.
+    let mut j = format!(
+        "{{\"name\": \"{}\", \"parent\": \"{}\", \"material\": \"{}\", \"shape\": {}, \"shapeFlags\": {}",
+        json_escape(&game_to_utf8(&p.name)),
+        json_escape(&game_to_utf8(&p.parent)),
+        json_escape(&game_to_utf8(&slashes(&p.material))),
+        p.shape_type,
+        p.shape_flags
+    );
+    match p.shape_type {
+        1 => {
+            let _ = write!(
+                j,
+                ", \"box\": {{\"rotation\": {}, \"center\": {}, \"half\": {}}}",
+                finite_list(&p.box_rotation),
+                finite_list(&p.box_center),
+                finite_list(&p.box_half)
+            );
+        }
+        2 => {
+            let _ = write!(
+                j,
+                ", \"sphere\": {{\"center\": {}, \"radius\": {}}}",
+                finite_list(&p.sphere_center),
+                finite(p.sphere_radius)
+            );
+        }
+        3 => {
+            let _ = write!(
+                j,
+                ", \"cylinder\": {{\"center\": {}, \"direction\": {}, \"height\": {}, \"radius\": {}}}",
+                finite_list(&p.cylinder_center),
+                finite_list(&p.cylinder_direction),
+                finite(p.cylinder_height),
+                finite(p.cylinder_radius)
+            );
+        }
+        _ => {}
+    }
+    let limits: Vec<String> = p.limits.iter().map(|limit| finite_list(limit)).collect();
+    let _ = write!(
+        j,
+        ", \"joint\": {}, \"limits\": [{}]",
+        p.joint_type,
+        limits.join(", ")
+    );
+    let _ = write!(
+        j,
+        ", \"spring\": {}, \"damping\": {}, \"ikFlags\": {}, \"breakForce\": {}, \"breakTorque\": {}, \"friction\": {}, \"mass\": {}, \"centerOfMass\": {}}}",
+        finite(p.spring),
+        finite(p.damping),
+        p.ik_flags,
+        finite(p.break_force),
+        finite(p.break_torque),
+        finite(p.friction),
+        finite(p.mass),
+        finite_list(&p.center_of_mass)
+    );
+    j
+}
+
+/// Reads a model's bones' physics, and returns the bytes read and its index
+/// entry (none for a model without a skeleton).
+fn convert_model_physics(
+    vfs: &Vfs,
+    f: &VfsFile,
+) -> Result<(u64, Option<IndexEntry>), ConvertError> {
+    let data = vfs.read(f)?;
+    let bones = read_ogf_physics(&data)?;
+    if bones.is_empty() {
+        return Ok((data.len() as u64, None));
+    }
+    let entries: Vec<String> = bones
+        .iter()
+        .map(|bone| format!("\n      {}", bone_physics_entry(bone)))
+        .collect();
+    let key = game_to_utf8(&slashes(&replace_extension(&f.path, "")));
+    Ok((
+        data.len() as u64,
+        Some((key, format!("[{}]", entries.join(",")))),
+    ))
 }
 
 /// Writes physics.json: for every skeleton model, its bones' shapes, joints and
@@ -763,108 +964,28 @@ pub fn convert_physics(
     vfs: &Vfs,
     out_root: &Path,
     options: &ConversionOptions,
-) -> Result<StepReport, String> {
+) -> Result<StepReport, ConvertError> {
     let mut report = StepReport::default();
     let files = matching(
         vfs,
         &["meshes\\*.ogf", "levels\\*\\meshes\\*.ogf"],
         &options.pattern,
     );
-    let entries: Vec<Mutex<Option<(String, String)>>> =
-        (0..files.len()).map(|_| Mutex::new(None)).collect();
-    // No NaN or infinity in the JSON.
-    let fin = |v: f32| number(f64::from(if v.is_finite() { v } else { 0.0 }));
-    let vec = |v: &[f32]| {
-        format!(
-            "[{}]",
-            v.iter().map(|&v| fin(v)).collect::<Vec<_>>().join(", ")
-        )
-    };
-
-    parallel(
+    let entries = parallel(
         files.len(),
         options.threads,
         "physics",
         options,
         &mut report,
-        |i| {
-            let f = files[i];
-            let convert = || -> Result<u64, String> {
-                let data = vfs.read(f)?;
-                let bones = read_ogf_physics(&data)?;
-                if bones.is_empty() {
-                    return Ok(data.len() as u64);
-                }
-                let mut j = "[".to_string();
-                for (b, p) in bones.iter().enumerate() {
-                    j += &format!(
-                        "{}{{\"name\": \"{}\", \"parent\": \"{}\", \"material\": \"{}\", \"shape\": {}, \"shapeFlags\": {}",
-                        if b != 0 { ",\n      " } else { "\n      " },
-                        json_escape(&game_to_utf8(&p.name)),
-                        json_escape(&game_to_utf8(&p.parent)),
-                        json_escape(&game_to_utf8(&slashes(&p.material))),
-                        p.shape_type,
-                        p.shape_flags
-                    );
-                    if p.shape_type == 1 {
-                        j += &format!(
-                            ", \"box\": {{\"rotation\": {}, \"center\": {}, \"half\": {}}}",
-                            vec(&p.box_rotation),
-                            vec(&p.box_center),
-                            vec(&p.box_half)
-                        );
-                    } else if p.shape_type == 2 {
-                        j += &format!(
-                            ", \"sphere\": {{\"center\": {}, \"radius\": {}}}",
-                            vec(&p.sphere_center),
-                            fin(p.sphere_radius)
-                        );
-                    } else if p.shape_type == 3 {
-                        j += &format!(
-                            ", \"cylinder\": {{\"center\": {}, \"direction\": {}, \"height\": {}, \"radius\": {}}}",
-                            vec(&p.cylinder_center),
-                            vec(&p.cylinder_direction),
-                            fin(p.cylinder_height),
-                            fin(p.cylinder_radius)
-                        );
-                    }
-                    j += &format!(
-                        ", \"joint\": {}, \"limits\": [{}]",
-                        p.joint_type,
-                        p.limits
-                            .iter()
-                            .map(|limit| vec(limit))
-                            .collect::<Vec<_>>()
-                            .join(", ")
-                    );
-                    j += &format!(
-                        ", \"spring\": {}, \"damping\": {}, \"ikFlags\": {}, \"breakForce\": {}, \"breakTorque\": {}, \"friction\": {}, \"mass\": {}, \"centerOfMass\": {}}}",
-                        fin(p.spring),
-                        fin(p.damping),
-                        p.ik_flags,
-                        fin(p.break_force),
-                        fin(p.break_torque),
-                        fin(p.friction),
-                        fin(p.mass),
-                        vec(&p.center_of_mass)
-                    );
-                }
-                j += "]";
-                *lock(&entries[i]) =
-                    Some((game_to_utf8(&slashes(&replace_extension(&f.path, ""))), j));
-                Ok(data.len() as u64)
-            };
-            convert().map_err(|error| format!("{}: {error}", f.path))
-        },
+        |i| convert_model_physics(vfs, files[i]).map_err(named(&files[i].path)),
     );
-
     write_index(
         &out_root.join("physics.json"),
         "noolith-physics",
         f64::from(PHYSICS_VERSION),
         "",
         "models",
-        index_of(entries),
+        entries,
         !all_files(options),
     )?;
     Ok(report)
@@ -874,7 +995,7 @@ pub fn convert_levels(
     vfs: &Vfs,
     out_root: &Path,
     options: &ConversionOptions,
-) -> Result<StepReport, String> {
+) -> Result<StepReport, ConvertError> {
     let mut report = StepReport::default();
     let names = if options.levels.is_empty() {
         list_levels(vfs)
@@ -888,32 +1009,62 @@ pub fn convert_levels(
     let at_once = cores.min(2);
     let per_level = (cores / at_once).max(1);
     let warnings: Mutex<Vec<String>> = Mutex::new(Vec::new());
+    let convert = |name: &str| -> Result<(u64, Option<IndexEntry>), ConvertError> {
+        let level = read_level(vfs, name, 10000.0, per_level)?;
+        let written = write_level(&level, out_root, options.write_glb, per_level)?;
+        lock(&warnings).extend(
+            level
+                .warnings
+                .iter()
+                .map(|warning| format!("{name}: {warning}")),
+        );
+        Ok((written.bytes, None))
+    };
     parallel(names.len(), at_once, "levels", options, &mut report, |i| {
-        let name = &names[i];
-        let convert = || -> Result<u64, String> {
-            let level = read_level(vfs, name, 10000.0, per_level)?;
-            let written = write_level(&level, out_root, options.write_glb, per_level)?;
-            let mut warnings = lock(&warnings);
-            for warning in &level.warnings {
-                warnings.push(format!("{name}: {warning}"));
-            }
-            Ok(written.bytes)
-        };
-        convert().map_err(|error| format!("{name}: {error}"))
+        convert(&names[i]).map_err(named(&names[i]))
     });
     let mut warnings = warnings
         .into_inner()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
+        .unwrap_or_else(PoisonError::into_inner);
     warnings.sort();
     report.errors.extend(warnings);
     Ok(report)
+}
+
+/// Copies a text file as UTF-8 (a file that isn't text as it is), and returns
+/// the bytes written.
+fn convert_text_file(vfs: &Vfs, f: &VfsFile, out_root: &Path) -> Result<u64, ConvertError> {
+    let raw = vfs.read(f)?;
+    // The extension as the system's paths have it: where a backslash is not a
+    // separator, the whole game path is one name.
+    let ext = path_from_utf8(&f.path)
+        .extension()
+        .map(|ext| format!(".{}", ext.to_string_lossy().to_ascii_lowercase()))
+        .unwrap_or_default();
+    let is_text = matches!(ext.as_str(), ".ltx" | ".xml" | ".script" | ".txt" | ".lua");
+    let out = out_root.join(path_from_utf8(&slashes(&f.path)));
+    if !is_text {
+        write_file_atomic(&out, &raw)?;
+        return Ok(raw.len() as u64);
+    }
+    let mut text = to_utf8(&raw);
+    if ext == ".xml" {
+        // The XML declaration still says windows-1251 in the originals.
+        const OLD: &[u8] = b"encoding=\"windows-1251\"";
+        let head = text.as_bytes()[..text.len().min(200)].to_ascii_lowercase();
+        if let Some(pos) = head.windows(OLD.len()).position(|window| window == OLD) {
+            text.replace_range(pos..pos + OLD.len(), "encoding=\"utf-8\"");
+        }
+    }
+    write_file_atomic(&out, text.as_bytes())?;
+    Ok(text.len() as u64)
 }
 
 pub fn convert_text(
     vfs: &Vfs,
     out_root: &Path,
     options: &ConversionOptions,
-) -> Result<StepReport, String> {
+) -> Result<StepReport, ConvertError> {
     let mut report = StepReport::default();
     let files = matching(
         vfs,
@@ -926,85 +1077,59 @@ pub fn convert_text(
         "text",
         options,
         &mut report,
-        |i| {
-            let f = files[i];
-            let raw = vfs.read(f)?;
-            // The extension as the system's paths have it: where a backslash is not a
-            // separator, the whole game path is one name.
-            let ext = path_from_utf8(&f.path)
-                .extension()
-                .map(|ext| format!(".{}", ext.to_string_lossy().to_ascii_lowercase()))
-                .unwrap_or_default();
-            let is_text = matches!(ext.as_str(), ".ltx" | ".xml" | ".script" | ".txt" | ".lua");
-            let out = out_root.join(path_from_utf8(&slashes(&f.path)));
-            if !is_text {
-                write_file_atomic(&out, &raw)?;
-                return Ok(raw.len() as u64);
-            }
-            let mut text = to_utf8(&raw);
-            if ext == ".xml" {
-                // The XML declaration still says windows-1251 in the originals.
-                const OLD: &[u8] = b"encoding=\"windows-1251\"";
-                let head = text.as_bytes()[..text.len().min(200)].to_ascii_lowercase();
-                if let Some(pos) = head.windows(OLD.len()).position(|window| window == OLD) {
-                    text.replace_range(pos..pos + OLD.len(), "encoding=\"utf-8\"");
-                }
-            }
-            write_file_atomic(&out, text.as_bytes())?;
-            Ok(text.len() as u64)
-        },
+        |i| convert_text_file(vfs, files[i], out_root).map(|bytes| (bytes, None)),
     );
     Ok(report)
 }
+
+/// The game files copied as they are: the graphs, spawns, sounds, videos and
+/// level data the game reads at run time.
+const RAW_FILES: [&str; 24] = [
+    "game.graph",
+    "sounds\\*",
+    "spawns\\*",
+    "ai\\*",
+    "anims\\*",
+    "*.ogm",
+    "*.mp4",
+    "*.xr",
+    "textures\\ui\\*.ini",
+    "levels\\*\\level.ai",
+    "levels\\*\\level.game",
+    "levels\\*\\level.spawn",
+    "levels\\*\\level.gct",
+    "levels\\*\\level.graph",
+    "levels\\*\\level.ltx",
+    "levels\\*\\level.ps_static",
+    "levels\\*\\level.snd_static",
+    "levels\\*\\level.env_mod",
+    "levels\\*\\level.snd_env",
+    "levels\\*\\level.fog_vol",
+    "levels\\*\\level.details",
+    "levels\\*\\level.hom",
+    "levels\\*\\level.som",
+    "levels\\*\\level_rs.spawn",
+];
 
 pub fn copy_raw(
     vfs: &Vfs,
     out_root: &Path,
     options: &ConversionOptions,
-) -> Result<StepReport, String> {
+) -> Result<StepReport, ConvertError> {
     let mut report = StepReport::default();
-    let files = matching(
-        vfs,
-        &[
-            "game.graph",
-            "sounds\\*",
-            "spawns\\*",
-            "ai\\*",
-            "anims\\*",
-            "*.ogm",
-            "*.mp4",
-            "*.xr",
-            "textures\\ui\\*.ini",
-            "levels\\*\\level.ai",
-            "levels\\*\\level.game",
-            "levels\\*\\level.spawn",
-            "levels\\*\\level.gct",
-            "levels\\*\\level.graph",
-            "levels\\*\\level.ltx",
-            "levels\\*\\level.ps_static",
-            "levels\\*\\level.snd_static",
-            "levels\\*\\level.env_mod",
-            "levels\\*\\level.snd_env",
-            "levels\\*\\level.fog_vol",
-            "levels\\*\\level.details",
-            "levels\\*\\level.hom",
-            "levels\\*\\level.som",
-            "levels\\*\\level_rs.spawn",
-        ],
-        &options.pattern,
-    );
+    let files = matching(vfs, &RAW_FILES, &options.pattern);
+    let copy = |f: &VfsFile| -> Result<(u64, Option<IndexEntry>), ConvertError> {
+        let raw = vfs.read(f)?;
+        write_file_atomic(&out_root.join(path_from_utf8(&slashes(&f.path))), &raw)?;
+        Ok((raw.len() as u64, None))
+    };
     parallel(
         files.len(),
         options.threads,
         "copy",
         options,
         &mut report,
-        |i| {
-            let f = files[i];
-            let raw = vfs.read(f)?;
-            write_file_atomic(&out_root.join(path_from_utf8(&slashes(&f.path))), &raw)?;
-            Ok(raw.len() as u64)
-        },
+        |i| copy(files[i]),
     );
     Ok(report)
 }
@@ -1022,143 +1147,160 @@ pub fn convert_install(
     vfs: &Vfs,
     out_root: &Path,
     options: &ConversionOptions,
-) -> Result<ConversionReport, String> {
-    let mut report = ConversionReport::default();
+) -> Result<ConversionReport, ConvertError> {
     let start = std::time::Instant::now();
-    std::fs::create_dir_all(out_root).map_err(|error| {
-        format!(
-            "{}: {}",
-            path_to_utf8(out_root),
-            crate::file_io::message(&error)
-        )
+    std::fs::create_dir_all(out_root).map_err(|source| ConvertError::CreateFolder {
+        path: out_root.to_path_buf(),
+        source,
     })?;
-    // What the install is made of now. Each step this run converts records it
-    // (`read_data_status`).
-    let fingerprint = Vfs::source_fingerprint(vfs.install());
-
-    // The steps this run redoes leave the manifest first. Until a step has
-    // finished, its files are a mix of old and new, and an interrupted run must not
-    // leave the data looking current.
-    let (mut manifest, _) = read_manifest_steps(out_root);
-    let previous = manifest.clone();
-    for info in &STEPS {
-        if options.steps & info.step != 0 {
-            manifest.remove(info.name);
-        }
-    }
-    write_manifest(out_root, vfs, &manifest, &fingerprint, true, 0.0)?;
-
-    // A step limited to a pattern or to some levels completes the data only if it
-    // was complete at this version before (its other files are still there, and its
-    // index was merged).
-    let mut record =
-        |step: u32, s: StepReport, manifest: &mut ManifestSteps| -> Result<(), String> {
-            let name = step_name(step).unwrap_or_default();
-            let limited =
-                !all_files(options) || (step == STEP_LEVELS && !options.levels.is_empty());
-            let mut complete = true;
-            if limited {
-                complete = previous.get(name).is_some_and(|before| {
-                    before.complete
-                        && before.converter == CONVERTER_VERSION
-                        && !source_differs(before, &fingerprint)
-                });
-            }
-            manifest.insert(
-                name.to_string(),
-                ManifestStep {
-                    converter: CONVERTER_VERSION.to_string(),
-                    complete,
-                    source: fingerprint.clone(),
-                    converted: s.converted as u64,
-                    failed: s.failed as u64,
-                    bytes: s.bytes_out,
-                },
-            );
-            report.steps.insert(name.to_string(), s);
-            write_manifest(out_root, vfs, manifest, &fingerprint, true, 0.0)
-        };
-
+    let mut run = ConversionRun::start(vfs, out_root, options)?;
     if options.steps & STEP_TEXTURES != 0 {
-        let told = |done: usize, total: usize| {
-            if let Some(progress) = options.progress {
-                progress("textures", done, total);
+        let textures = convert_texture_step(vfs, out_root, options)?;
+        run.record(STEP_TEXTURES, textures)?;
+    }
+    type Step = fn(&Vfs, &Path, &ConversionOptions) -> Result<StepReport, ConvertError>;
+    let steps: [(u32, Step); 6] = [
+        (STEP_MODELS, convert_models),
+        (STEP_ANIMATIONS, convert_animations),
+        (STEP_PHYSICS, convert_physics),
+        (STEP_LEVELS, convert_levels),
+        (STEP_TEXT, convert_text),
+        (STEP_COPY, copy_raw),
+    ];
+    for (step, convert) in steps {
+        if options.steps & step != 0 {
+            run.record(step, convert(vfs, out_root, options)?)?;
+        }
+    }
+    run.report.warnings = vfs.crc_mismatches();
+    run.report.seconds = start.elapsed().as_secs_f64();
+    run.finish()?;
+    Ok(run.report)
+}
+
+/// A conversion while its steps run: the manifest as it was and as it is now,
+/// which is written again after each step.
+struct ConversionRun<'a> {
+    vfs: &'a Vfs,
+    out_root: &'a Path,
+    options: &'a ConversionOptions<'a>,
+    /// What the install is made of now. Each step this run converts records it
+    /// (`read_data_status`).
+    fingerprint: String,
+    previous: ManifestSteps,
+    manifest: ManifestSteps,
+    report: ConversionReport,
+}
+
+impl<'a> ConversionRun<'a> {
+    /// Takes the steps this run redoes out of the manifest first. Until a step
+    /// has finished, its files are a mix of old and new, and an interrupted run
+    /// must not leave the data looking current.
+    fn start(
+        vfs: &'a Vfs,
+        out_root: &'a Path,
+        options: &'a ConversionOptions<'a>,
+    ) -> Result<ConversionRun<'a>, WriteError> {
+        let fingerprint = Vfs::source_fingerprint(vfs.install());
+        let (previous, _) = read_manifest_steps(out_root);
+        let mut manifest = previous.clone();
+        for info in &STEPS {
+            if options.steps & info.step != 0 {
+                manifest.remove(info.name);
             }
-        };
-        let mut t = TextureConversionOptions {
-            threads: options.threads,
-            ..TextureConversionOptions::default()
-        };
-        t.enhance.enabled = options.enhance_textures;
-        t.enhance.gpu = options.gpu_textures.clone();
-        if !all_files(options) {
-            t.pattern = options.pattern.clone();
         }
-        if options.progress.is_some() {
-            t.progress = Some(&told);
-        }
-        let r = convert_textures(vfs, out_root, &t)?;
-        record(
-            STEP_TEXTURES,
-            StepReport {
-                converted: r.converted,
-                failed: r.failed,
-                bytes_out: r.bytes_out,
-                errors: r.errors,
-            },
-            &mut manifest,
-        )?;
-    }
-    if options.steps & STEP_MODELS != 0 {
-        record(
-            STEP_MODELS,
-            convert_models(vfs, out_root, options)?,
-            &mut manifest,
-        )?;
-    }
-    if options.steps & STEP_ANIMATIONS != 0 {
-        record(
-            STEP_ANIMATIONS,
-            convert_animations(vfs, out_root, options)?,
-            &mut manifest,
-        )?;
-    }
-    if options.steps & STEP_PHYSICS != 0 {
-        record(
-            STEP_PHYSICS,
-            convert_physics(vfs, out_root, options)?,
-            &mut manifest,
-        )?;
-    }
-    if options.steps & STEP_LEVELS != 0 {
-        record(
-            STEP_LEVELS,
-            convert_levels(vfs, out_root, options)?,
-            &mut manifest,
-        )?;
-    }
-    if options.steps & STEP_TEXT != 0 {
-        record(
-            STEP_TEXT,
-            convert_text(vfs, out_root, options)?,
-            &mut manifest,
-        )?;
-    }
-    if options.steps & STEP_COPY != 0 {
-        record(STEP_COPY, copy_raw(vfs, out_root, options)?, &mut manifest)?;
+        write_manifest(out_root, vfs, &manifest, &fingerprint, true, 0.0)?;
+        Ok(ConversionRun {
+            vfs,
+            out_root,
+            options,
+            fingerprint,
+            previous,
+            manifest,
+            report: ConversionReport::default(),
+        })
     }
 
-    report.warnings = vfs.crc_mismatches();
-    report.seconds = start.elapsed().as_secs_f64();
-    write_manifest(
-        out_root,
-        vfs,
-        &manifest,
-        &fingerprint,
-        false,
-        report.seconds,
-    )?;
-    Ok(report)
+    /// Records a finished step in the report and the manifest. A step limited
+    /// to a pattern or to some levels completes the data only if it was complete
+    /// at this version before (its other files are still there, and its index
+    /// was merged).
+    fn record(&mut self, step: u32, s: StepReport) -> Result<(), WriteError> {
+        let name = step_name(step).unwrap_or_default();
+        let limited =
+            !all_files(self.options) || (step == STEP_LEVELS && !self.options.levels.is_empty());
+        let complete = !limited
+            || self.previous.get(name).is_some_and(|before| {
+                before.complete
+                    && before.converter == CONVERTER_VERSION
+                    && !source_differs(before, &self.fingerprint)
+            });
+        self.manifest.insert(
+            name.to_string(),
+            ManifestStep {
+                converter: CONVERTER_VERSION.to_string(),
+                complete,
+                source: self.fingerprint.clone(),
+                converted: s.converted as u64,
+                failed: s.failed as u64,
+                bytes: s.bytes_out,
+            },
+        );
+        self.report.steps.insert(name.to_string(), s);
+        write_manifest(
+            self.out_root,
+            self.vfs,
+            &self.manifest,
+            &self.fingerprint,
+            true,
+            0.0,
+        )
+    }
+
+    /// Writes the manifest as finished.
+    fn finish(&self) -> Result<(), WriteError> {
+        write_manifest(
+            self.out_root,
+            self.vfs,
+            &self.manifest,
+            &self.fingerprint,
+            false,
+            self.report.seconds,
+        )
+    }
+}
+
+/// Converts the textures as a step: with the run's threads, pattern and
+/// progress, and the enhance pass if it is on.
+fn convert_texture_step(
+    vfs: &Vfs,
+    out_root: &Path,
+    options: &ConversionOptions,
+) -> Result<StepReport, ConvertError> {
+    let told = |done: usize, total: usize| {
+        if let Some(progress) = options.progress {
+            progress("textures", done, total);
+        }
+    };
+    let mut t = TextureConversionOptions {
+        threads: options.threads,
+        ..TextureConversionOptions::default()
+    };
+    t.enhance.enabled = options.enhance_textures;
+    t.enhance.gpu = options.gpu_textures.clone();
+    if !all_files(options) {
+        t.pattern = options.pattern.clone();
+    }
+    if options.progress.is_some() {
+        t.progress = Some(&told);
+    }
+    let r = convert_textures(vfs, out_root, &t)?;
+    Ok(StepReport {
+        converted: r.converted,
+        failed: r.failed,
+        bytes_out: r.bytes_out,
+        errors: r.errors,
+    })
 }
 
 #[cfg(test)]
@@ -1167,12 +1309,12 @@ mod tests {
 
     #[test]
     fn versions() {
-        assert_eq!(compare_versions("0.4.1", "0.4.1"), 0);
-        assert_eq!(compare_versions("0.4.1", "0.4.10"), -1);
-        assert_eq!(compare_versions("0.5", "0.4.9"), 1);
-        assert_eq!(compare_versions("0.4", "0.4.0"), 0);
-        assert_eq!(compare_versions("", "0.0.1"), -1);
-        assert_eq!(compare_versions("1.x", "1.0"), 0);
+        assert_eq!(compare_versions("0.4.1", "0.4.1"), Ordering::Equal);
+        assert_eq!(compare_versions("0.4.1", "0.4.10"), Ordering::Less);
+        assert_eq!(compare_versions("0.5", "0.4.9"), Ordering::Greater);
+        assert_eq!(compare_versions("0.4", "0.4.0"), Ordering::Equal);
+        assert_eq!(compare_versions("", "0.0.1"), Ordering::Less);
+        assert_eq!(compare_versions("1.x", "1.0"), Ordering::Equal);
     }
 
     #[test]
