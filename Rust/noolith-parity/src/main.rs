@@ -3350,7 +3350,7 @@ fn dump_convert_run(
         }
         Err(error) => {
             out.extend_from_slice(b"threw ");
-            escape(&error, out);
+            escape(&error.to_string(), out);
             out.push(b'\n');
         }
     }
