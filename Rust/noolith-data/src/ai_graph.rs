@@ -12,7 +12,7 @@
 //! They are read from the files as they are, with positions in X-Ray's space
 //! (metres: x right, y up, z forward).
 
-use crate::chunks::ByteReader;
+use crate::chunks::{ByteReader, ReadError};
 use crate::cpp::{f32_to_i32, f32_to_u32, pop_heap, push_heap};
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -24,6 +24,59 @@ pub const INVALID_GAME_VERTEX: u16 = 0xFFFF;
 const LINK_MASK_23: u32 = (1 << 23) - 1;
 const LINK_MASK_25: u32 = (1 << 25) - 1;
 const LINK_MASK_26: u32 = (1 << 26) - 1;
+
+/// Why a level graph, cross table or game graph could not be read. The
+/// messages are the C++'s.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum GraphError {
+    /// The data ends early.
+    Read(ReadError),
+    LevelGraphTooShort,
+    UnsupportedLevelGraphVersion,
+    BadCellSize,
+    /// More level graph vertices than the file has room for.
+    VertexCountTooLarge,
+    BadBoundingBox,
+    NotCrossTable,
+    CrossTableTooShort,
+    UnsupportedCrossTableVersion,
+    /// Fewer cross table cells than its count.
+    CrossTableShorterThanCount,
+    UnsupportedGameGraphVersion,
+}
+
+impl std::fmt::Display for GraphError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            GraphError::Read(error) => return error.fmt(f),
+            GraphError::LevelGraphTooShort => "too short for a level graph",
+            GraphError::UnsupportedLevelGraphVersion => "unsupported level graph version",
+            GraphError::BadCellSize => "bad cell size",
+            GraphError::VertexCountTooLarge => "vertex count larger than the file",
+            GraphError::BadBoundingBox => "bad bounding box",
+            GraphError::NotCrossTable => "not a cross table",
+            GraphError::CrossTableTooShort => "too short for a cross table",
+            GraphError::UnsupportedCrossTableVersion => "unsupported cross table version",
+            GraphError::CrossTableShorterThanCount => "cross table shorter than its count",
+            GraphError::UnsupportedGameGraphVersion => "unsupported game graph version",
+        })
+    }
+}
+
+impl std::error::Error for GraphError {}
+
+impl From<ReadError> for GraphError {
+    fn from(error: ReadError) -> GraphError {
+        GraphError::Read(error)
+    }
+}
+
+/// For the callers that still report errors as text.
+impl From<GraphError> for String {
+    fn from(error: GraphError) -> String {
+        error.to_string()
+    }
+}
 
 fn read_u32(p: &[u8]) -> u32 {
     u32::from_le_bytes([p[0], p[1], p[2], p[3]])
@@ -157,12 +210,11 @@ thread_local! {
 
 impl LevelGraph {
     /// Reads level.ai (versions 8 to 13). Returns the reason if it isn't one.
-    pub fn read(data: &[u8]) -> Result<LevelGraph, String> {
-        let fail = |why: &str| Err(why.to_string());
+    pub fn read(data: &[u8]) -> Result<LevelGraph, GraphError> {
         // `hdrNODES8`: version, count, size, size_y, aabb and guid (56 bytes, packed
         // 8).
         if data.len() < 56 {
-            return fail("too short for a level graph");
+            return Err(GraphError::LevelGraphTooShort);
         }
         let mut graph = LevelGraph {
             version: read_u32(data),
@@ -177,10 +229,10 @@ impl LevelGraph {
         }
         let version = graph.version;
         if !(8..=13).contains(&version) {
-            return fail("unsupported level graph version");
+            return Err(GraphError::UnsupportedLevelGraphVersion);
         }
         if graph.cell_size <= 0.0 {
-            return fail("bad cell size");
+            return Err(GraphError::BadCellSize);
         }
         let node_size: usize = match version {
             8 | 9 => 21, // NodeCompressed7: links 12, cover 2, plane 2, position 5
@@ -189,7 +241,7 @@ impl LevelGraph {
             _ => 25,     // NodeCompressed12 and 13: links 13 (26-bit), high, low, plane, position 6
         };
         if count as usize > (data.len() - 56) / node_size {
-            return fail("vertex count larger than the file");
+            return Err(GraphError::VertexCountTooLarge);
         }
         graph.row_length = f32_to_u32(
             ((graph.box_max[2] - graph.box_min[2]) / graph.cell_size + 0.0001 + 1.5).floor(),
@@ -198,11 +250,10 @@ impl LevelGraph {
             ((graph.box_max[0] - graph.box_min[0]) / graph.cell_size + 0.0001 + 1.5).floor(),
         );
         if graph.row_length == 0 || graph.column_length == 0 {
-            return fail("bad bounding box");
+            return Err(GraphError::BadBoundingBox);
         }
         graph.vertices.reserve(count as usize);
-        for i in 0..count as usize {
-            let p = &data[56 + i * node_size..56 + (i + 1) * node_size];
+        for p in data[56..].chunks_exact(node_size).take(count as usize) {
             let mut v = LevelVertex::default();
             let mut q = p;
             if version <= 10 {
@@ -557,8 +608,7 @@ pub struct CrossTable {
 impl CrossTable {
     /// Reads a cross table from a level.gct file (`chunked`: chunks 0, the header,
     /// and 1, the cells), or from the bare header and cells inside a game graph.
-    pub fn read(data: &[u8], chunked: bool) -> Result<CrossTable, String> {
-        let fail = |why: &str| Err(why.to_string());
+    pub fn read(data: &[u8], chunked: bool) -> Result<CrossTable, GraphError> {
         let (header, cell_data): (&[u8], &[u8]);
         if chunked {
             let r = ByteReader::new(data);
@@ -567,11 +617,11 @@ impl CrossTable {
                     header = h.data();
                     cell_data = c.data();
                 }
-                _ => return fail("not a cross table"),
+                _ => return Err(GraphError::NotCrossTable),
             }
         } else {
             if data.len() < 44 {
-                return fail("too short for a cross table");
+                return Err(GraphError::CrossTableTooShort);
             }
             header = data;
             cell_data = &data[44..];
@@ -582,10 +632,10 @@ impl CrossTable {
         let count = read_u32(&header[4..]) as usize;
         let game_vertex_count = read_u32(&header[8..]);
         if !(8..=13).contains(&version) {
-            return fail("unsupported cross table version");
+            return Err(GraphError::UnsupportedCrossTableVersion);
         }
         if count > cell_data.len() / 6 {
-            return fail("cross table shorter than its count");
+            return Err(GraphError::CrossTableShorterThanCount);
         }
         let cells = (0..count)
             .map(|i| CrossCell {
@@ -679,7 +729,7 @@ pub struct GameGraph {
     cross_tables: BTreeMap<u8, CrossTable>,
 }
 
-fn floats3(r: &mut ByteReader) -> Result<[f32; 3], String> {
+fn floats3(r: &mut ByteReader) -> Result<[f32; 3], ReadError> {
     // All twelve bytes or none, as the C++ reads them.
     let bytes = r.read(12)?;
     Ok([
@@ -689,142 +739,184 @@ fn floats3(r: &mut ByteReader) -> Result<[f32; 3], String> {
     ])
 }
 
-fn bytes16(r: &mut ByteReader) -> Result<[u8; 16], String> {
+fn bytes16(r: &mut ByteReader) -> Result<[u8; 16], ReadError> {
     let mut out = [0u8; 16];
     out.copy_from_slice(r.read(16)?);
     Ok(out)
 }
 
+/// A game graph's counts, from its header.
+struct GameGraphCounts {
+    levels: u32,
+    vertices: u32,
+    edges: u32,
+    death_points: u32,
+}
+
+/// Reads a game graph's header into `graph` (its version and guid), and
+/// returns its counts. Shadow of Chernobyl's patched game.graph (version 8)
+/// already has the short header: only a version stored as a u32 (its next three
+/// bytes zero) means the long one.
+fn read_game_header(
+    data: &[u8],
+    r: &mut ByteReader,
+    graph: &mut GameGraph,
+) -> Result<GameGraphCounts, ReadError> {
+    if data.len() > 4 && data[0] <= 8 && data[1..4] == [0, 0, 0] {
+        // The long header: u32 version, u32 levels, u32 vertices, u32 edges, u32 death
+        // points and guid.
+        graph.version = r.u32()?;
+        let counts = GameGraphCounts {
+            levels: r.u32()?,
+            vertices: r.u32()?,
+            edges: r.u32()?,
+            death_points: r.u32()?,
+        };
+        graph.guid = bytes16(r)?;
+        Ok(counts)
+    } else {
+        // Clear Sky and Call of Pripyat (9, 10): u8 version, u16 vertices, u32 edges,
+        // u32 death points, guid and u8 levels.
+        graph.version = u32::from(r.u8()?);
+        let vertices = u32::from(r.u16()?);
+        let edges = r.u32()?;
+        let death_points = r.u32()?;
+        graph.guid = bytes16(r)?;
+        Ok(GameGraphCounts {
+            levels: u32::from(r.u8()?),
+            vertices,
+            edges,
+            death_points,
+        })
+    }
+}
+
+/// Reads a game level: its name, offset, id, section and guid.
+fn read_game_level(r: &mut ByteReader) -> Result<GameLevel, ReadError> {
+    Ok(GameLevel {
+        name: r.string_z(),
+        offset: floats3(r)?,
+        id: r.u8()?,
+        section: r.string_z(),
+        guid: bytes16(r)?,
+    })
+}
+
+/// Reads a `CGameVertex` (packed 1): 12 + 12 + 4 + 4 + 4 + 4 + 1 + 1 = 42
+/// bytes.
+fn read_game_vertex(r: &mut ByteReader) -> Result<GameVertex, ReadError> {
+    let level_point = floats3(r)?;
+    let game_point = floats3(r)?;
+    let level_and_node = r.u32()?;
+    let types = r.read(4)?;
+    Ok(GameVertex {
+        level_point,
+        game_point,
+        level_id: (level_and_node & 0xFF) as u8,
+        level_vertex_id: level_and_node >> 8,
+        vertex_types: [types[0], types[1], types[2], types[3]],
+        edge_offset: r.u32()?,
+        death_point_offset: r.u32()?,
+        edge_count: r.u8()?,
+        death_point_count: r.u8()?,
+    })
+}
+
+impl GameVertex {
+    /// Turns the vertex's byte offsets (from the vertices' start) into indexes
+    /// of edges and death points, and drops lists that run past the end.
+    fn offsets_to_indexes(&mut self, counts: &GameGraphCounts) {
+        let edges_start = u64::from(counts.vertices) * 42;
+        let points_start = edges_start + u64::from(counts.edges) * 6;
+        self.edge_offset = if u64::from(self.edge_offset) >= edges_start {
+            ((u64::from(self.edge_offset) - edges_start) / 6) as u32
+        } else {
+            0
+        };
+        self.death_point_offset = if u64::from(self.death_point_offset) >= points_start {
+            ((u64::from(self.death_point_offset) - points_start) / 20) as u32
+        } else {
+            0
+        };
+        if self.edge_offset.wrapping_add(u32::from(self.edge_count)) > counts.edges {
+            self.edge_count = 0;
+        }
+        if self
+            .death_point_offset
+            .wrapping_add(u32::from(self.death_point_count))
+            > counts.death_points
+        {
+            self.death_point_count = 0;
+        }
+    }
+}
+
 impl GameGraph {
     /// Reads a game graph (game.graph, or all.spawn's chunk 4 payload).
-    pub fn read(data: &[u8]) -> Result<GameGraph, String> {
+    pub fn read(data: &[u8]) -> Result<GameGraph, GraphError> {
         let mut graph = GameGraph::default();
         let mut r = ByteReader::new(data);
-        let (vertex_count, edge_count, death_point_count, level_count): (u32, u32, u32, u32);
-        // Shadow of Chernobyl's patched game.graph (version 8) already has the short
-        // header. Only a version stored as a u32 (its next three bytes zero) means the
-        // long one.
-        if data.len() > 4 && data[0] <= 8 && data[1] == 0 && data[2] == 0 && data[3] == 0 {
-            // The long header: u32 version, u32 levels, u32 vertices, u32 edges, u32 death
-            // points and guid.
-            graph.version = r.u32()?;
-            level_count = r.u32()?;
-            vertex_count = r.u32()?;
-            edge_count = r.u32()?;
-            death_point_count = r.u32()?;
-            graph.guid = bytes16(&mut r)?;
-        } else {
-            // Clear Sky and Call of Pripyat (9, 10): u8 version, u16 vertices, u32 edges,
-            // u32 death points, guid and u8 levels.
-            graph.version = u32::from(r.u8()?);
-            vertex_count = u32::from(r.u16()?);
-            edge_count = r.u32()?;
-            death_point_count = r.u32()?;
-            graph.guid = bytes16(&mut r)?;
-            level_count = u32::from(r.u8()?);
-        }
+        let counts = read_game_header(data, &mut r, &mut graph)?;
         if !(8..=13).contains(&graph.version) {
-            return Err("unsupported game graph version".to_string());
+            return Err(GraphError::UnsupportedGameGraphVersion);
         }
-        for _ in 0..level_count {
-            let name = r.string_z();
-            let offset = floats3(&mut r)?;
-            let id = r.u8()?;
-            let section = r.string_z();
-            let guid = bytes16(&mut r)?;
-            graph.levels.insert(
-                id,
-                GameLevel {
-                    name,
-                    offset,
-                    id,
-                    section,
-                    guid,
-                },
-            );
+        for _ in 0..counts.levels {
+            let level = read_game_level(&mut r)?;
+            graph.levels.insert(level.id, level);
         }
-        // `CGameVertex` (packed 1): 12 + 12 + 4 + 4 + 4 + 4 + 1 + 1 = 42 bytes.
-        r.need_items(vertex_count as usize, 42)?;
-        graph.vertices.reserve(vertex_count as usize);
-        for _ in 0..vertex_count {
-            let level_point = floats3(&mut r)?;
-            let game_point = floats3(&mut r)?;
-            let level_and_node = r.u32()?;
-            let types = r.read(4)?;
-            graph.vertices.push(GameVertex {
-                level_point,
-                game_point,
-                level_id: (level_and_node & 0xFF) as u8,
-                level_vertex_id: level_and_node >> 8,
-                vertex_types: [types[0], types[1], types[2], types[3]],
-                edge_offset: r.u32()?,
-                death_point_offset: r.u32()?,
-                edge_count: r.u8()?,
-                death_point_count: r.u8()?,
-            });
-        }
+        r.need_items(counts.vertices as usize, 42)?;
+        graph.vertices = (0..counts.vertices)
+            .map(|_| read_game_vertex(&mut r))
+            .collect::<Result<_, _>>()?;
         // The edges and death points follow the vertices, and the offsets count bytes
         // from the vertices' start.
-        r.need_items(edge_count as usize, 6)?;
-        graph.edges.reserve(edge_count as usize);
-        for _ in 0..edge_count {
-            graph.edges.push(GameEdge {
-                vertex: r.u16()?,
-                distance: r.f32()?,
-            });
-        }
-        r.need_items(death_point_count as usize, 20)?;
-        graph.death_points.reserve(death_point_count as usize);
-        for _ in 0..death_point_count {
-            graph.death_points.push(DeathPoint {
-                point: floats3(&mut r)?,
-                level_vertex_id: r.u32()?,
-                distance: r.f32()?,
-            });
-        }
-        // Offsets to indexes.
-        let edges_start = u64::from(vertex_count) * 42;
-        let points_start = edges_start + u64::from(edge_count) * 6;
+        r.need_items(counts.edges as usize, 6)?;
+        graph.edges = (0..counts.edges)
+            .map(|_| {
+                Ok(GameEdge {
+                    vertex: r.u16()?,
+                    distance: r.f32()?,
+                })
+            })
+            .collect::<Result<_, ReadError>>()?;
+        r.need_items(counts.death_points as usize, 20)?;
+        graph.death_points = (0..counts.death_points)
+            .map(|_| {
+                Ok(DeathPoint {
+                    point: floats3(&mut r)?,
+                    level_vertex_id: r.u32()?,
+                    distance: r.f32()?,
+                })
+            })
+            .collect::<Result<_, ReadError>>()?;
         for v in &mut graph.vertices {
-            v.edge_offset = if u64::from(v.edge_offset) >= edges_start {
-                ((u64::from(v.edge_offset) - edges_start) / 6) as u32
-            } else {
-                0
-            };
-            v.death_point_offset = if u64::from(v.death_point_offset) >= points_start {
-                ((u64::from(v.death_point_offset) - points_start) / 20) as u32
-            } else {
-                0
-            };
-            if v.edge_offset.wrapping_add(u32::from(v.edge_count)) > edge_count {
-                v.edge_count = 0;
-            }
-            if v.death_point_offset
-                .wrapping_add(u32::from(v.death_point_count))
-                > death_point_count
-            {
-                v.death_point_count = 0;
-            }
+            v.offsets_to_indexes(&counts);
         }
-        // Versions 9 and up carry every level's cross table: {u32 size (itself
-        // included), header, cells} per level, in the levels' order.
         if graph.version >= 9 {
-            let ids: Vec<u8> = graph.levels.keys().copied().collect();
-            for id in ids {
-                if r.remaining() < 4 {
-                    break;
-                }
-                let block = r.u32()? as usize;
-                if block < 4 || block - 4 > r.remaining() {
-                    break;
-                }
-                if let Ok(table) = CrossTable::read(&r.rest()[..block - 4], false) {
-                    graph.cross_tables.insert(id, table);
-                }
-                r.skip(block - 4)?;
-            }
+            graph.read_cross_tables(&mut r)?;
         }
         Ok(graph)
+    }
+
+    /// Reads the cross tables that versions 9 and up carry for every level:
+    /// {u32 size (itself included), header, cells} per level, in the levels'
+    /// order.
+    fn read_cross_tables(&mut self, r: &mut ByteReader) -> Result<(), ReadError> {
+        let ids: Vec<u8> = self.levels.keys().copied().collect();
+        for id in ids {
+            if r.remaining() < 4 {
+                break;
+            }
+            let block = r.u32()? as usize;
+            if block < 4 || block - 4 > r.remaining() {
+                break;
+            }
+            if let Ok(table) = CrossTable::read(&r.rest()[..block - 4], false) {
+                self.cross_tables.insert(id, table);
+            }
+            r.skip(block - 4)?;
+        }
+        Ok(())
     }
 
     pub fn version(&self) -> u32 {
