@@ -16,9 +16,9 @@
 //! or the actor borrowed, so they may change the actor's things.
 
 use crate::cpp::{clamp_f32, f32_to_i32, f32_to_u32, max_f32};
-use crate::game::actor::{ActorRef, Item, ItemRef, Place};
+use crate::game::actor::{Actor, ActorRef, Inventory, Item, ItemRef, Place};
 use crate::game::items::{
-    DETECTOR_SLOT, HELMET_SLOT, INV_SLOT_2, INV_SLOT_3, ItemKind, NO_SLOT, OUTFIT_SLOT,
+    DETECTOR_SLOT, HELMET_SLOT, INV_SLOT_2, INV_SLOT_3, ItemInfo, ItemKind, NO_SLOT, OUTFIT_SLOT,
 };
 use crate::ini::Ini;
 use crate::ui::controls::*;
@@ -960,254 +960,227 @@ fn init_common(this: &dyn Window, xml: &XmlReader) {
     apply_mode(this);
 }
 
+/// Loads one of the UI's files.
+fn load_ui_xml(file: &str) -> Option<XmlReader> {
+    let mut xml = XmlReader::new();
+    with_ui(|ui| ui.load_xml(&mut xml, file, "ui"))
+        .unwrap_or(false)
+        .then_some(xml)
+}
+
+/// Shadow of Chernobyl's three windows, from that game's own files: the
+/// inventory, the search and the trade. False without inventory_new.xml.
 fn init_soc(this: &dyn Window) -> bool {
     let d = menu(this);
-    let load = |file: &str| {
-        let mut xml = XmlReader::new();
-        with_ui(|ui| ui.load_xml(&mut xml, file, "ui"))
-            .unwrap_or(false)
-            .then_some(xml)
-    };
-    let Some(inventory) = load("inventory_new.xml") else {
+    let Some(inventory) = load_ui_xml("inventory_new.xml") else {
         return false;
     };
     d.soc_layout.set(true);
     this.set_wnd_rect(Rect::new(0.0, 0.0, 1024.0, 768.0));
-    let mode_window = |mode: usize| -> Wnd {
-        let w: Wnd = PlainWindow::new("");
-        w.set_auto_delete(true);
-        w.set_wnd_rect(Rect::new(0.0, 0.0, 1024.0, 768.0));
-        this.attach_child(&w);
-        *d.soc_modes[mode].wnd.borrow_mut() = Some(w.clone());
-        w
-    };
-    let set_up = |id: usize, l: Option<Wnd>| -> Option<Wnd> {
-        if let Some(l) = &l {
-            l.set_message_target(Some(this));
-        }
-        *d.lists[id].borrow_mut() = l.clone();
-        l
-    };
-    // `CUICharacterInfo` from trade_character.xml inside a `static_icon`.
-    let character =
-        |xml: &XmlReader, parent: &Option<Wnd>, name: &Part, community: &Part, icon: &Part| {
-            let Some(parent) = parent else { return };
-            let parent = Some(&**parent);
-            *icon.borrow_mut() = xml_init::create_static(xml, "icon_static", parent, 0);
-            if let Some(icon) = part(icon) {
-                icon.set_stretch_texture(true);
-            }
-            *name.borrow_mut() = xml_init::create_static(xml, "name_static", parent, 0);
-            xml_init::create_static(xml, "community_caption", parent, 0);
-            *community.borrow_mut() = xml_init::create_static(xml, "community_static", parent, 0);
-        };
-    let character_xml = load("trade_character.xml");
-    let under =
-        |parent: &Option<Wnd>, w: &Wnd| -> Wnd { parent.clone().unwrap_or_else(|| w.clone()) };
-
-    // The inventory (`CUIInventoryWnd::Init`).
-    {
-        let m = &d.soc_modes[0];
-        let w = mode_window(0);
-        let wp = Some(&*w);
-        xml_init::create_static(&inventory, "belt_slots", wp, 0);
-        xml_init::create_static(&inventory, "back", wp, 0);
-        xml_init::create_static(&inventory, "bottom_static", wp, 0);
-        let bag_wnd = xml_init::create_static(&inventory, "bag_static", wp, 0);
-        *m.money.borrow_mut() = xml_init::create_static(&inventory, "money_static", wp, 0);
-        xml_init::create_static(&inventory, "descr_static", wp, 0);
-        if let Some(progress) = xml_init::create_static(&inventory, "progress_background", wp, 0) {
-            let progress = Some(&*progress);
-            *d.health_state.borrow_mut() =
-                xml_init::create_progress_bar(&inventory, "progress_bar_health", progress);
-            *d.sensors[4].progress.borrow_mut() =
-                xml_init::create_progress_bar(&inventory, "progress_bar_psy", progress);
-            *d.sensors[0].progress.borrow_mut() =
-                xml_init::create_progress_bar(&inventory, "progress_bar_radiation", progress);
-        }
-        let bag = xml_init::create_drag_drop_list(
-            &inventory,
-            "dragdrop_bag",
-            Some(&*under(&bag_wnd, &w)),
-            0,
-        );
-        if let Some(bag) = &bag {
-            bag.set_message_target(Some(this));
-        }
-        *m.bag.borrow_mut() = bag;
-        if let Some(belt) = set_up(
-            BELT_LIST,
-            xml_init::create_drag_drop_list(&inventory, "dragdrop_belt", wp, 0),
-        ) {
-            belt.ddl().max_capacity.set(belt.cells_capacity());
-        }
-        set_up(
-            OUTFIT_LIST,
-            xml_init::create_drag_drop_list(&inventory, "dragdrop_outfit", wp, 0),
-        );
-        set_up(
-            PISTOL_LIST,
-            xml_init::create_drag_drop_list(&inventory, "dragdrop_pistol", wp, 0),
-        );
-        set_up(
-            AUTOMATIC_LIST,
-            xml_init::create_drag_drop_list(&inventory, "dragdrop_automatic", wp, 0),
-        );
-        *m.exit.borrow_mut() = xml_init::create_3t_button(&inventory, "exit_button", wp, 0);
+    let character_xml = load_ui_xml("trade_character.xml");
+    init_soc_inventory(this, &inventory);
+    if let Some(carbody) = load_ui_xml("carbody_new.xml") {
+        init_soc_search(this, &carbody, character_xml.as_ref());
     }
-    // The search of a body or a box (`CUICarBodyWnd::Init`): our things left, and
-    // theirs right.
-    if let Some(carbody) = load("carbody_new.xml") {
-        let m = &d.soc_modes[1];
-        let w = mode_window(1);
-        let wp = Some(&*w);
-        xml_init::create_static(&carbody, "top_background", wp, 0);
-        xml_init::create_static(&carbody, "bottom_background", wp, 0);
-        let ours = xml_init::create_static(&carbody, "static_icon", wp, 0);
-        let theirs = xml_init::create_static(&carbody, "static_icon", wp, 1);
-        if let Some(character_xml) = &character_xml {
-            character(character_xml, &ours, &m.name, &m.community, &m.icon);
-            character(
-                character_xml,
-                &theirs,
-                &m.partner_name,
-                &m.partner_community,
-                &m.partner_icon,
-            );
-        }
-        *m.partner_info.borrow_mut() = theirs;
-        let our_bag = xml_init::create_static(&carbody, "our_bag_static", wp, 0);
-        let others_bag = xml_init::create_static(&carbody, "others_bag_static", wp, 0);
-        xml_init::create_frame_window(&carbody, "frame_window", wp);
-        let bag = xml_init::create_drag_drop_list(
-            &carbody,
-            "dragdrop_list_our",
-            Some(&*under(&our_bag, &w)),
-            0,
-        );
-        if let Some(bag) = &bag {
-            bag.set_message_target(Some(this));
-        }
-        *m.bag.borrow_mut() = bag;
-        set_up(
-            DEAD_BODY_LIST,
-            xml_init::create_drag_drop_list(
-                &carbody,
-                "dragdrop_list_other",
-                Some(&*under(&others_bag, &w)),
-                0,
-            ),
-        );
-        *d.take_all_button.borrow_mut() =
-            xml_init::create_3t_button(&carbody, "take_all_btn", wp, 0);
+    if let Some(trade) = load_ui_xml("trade.xml") {
+        init_soc_trade(this, &trade, character_xml.as_ref());
     }
-    // The trade (`CUITradeWnd::Init`): the two bags at the sides, the two offers in
-    // the middle, one button that makes the whole deal, and one that goes back to
-    // the talk.
-    if let Some(trade_xml) = load("trade.xml") {
-        let m = &d.soc_modes[2];
-        let w = mode_window(2);
-        let wp = Some(&*w);
-        xml_init::create_static(&trade_xml, "top_background", wp, 0);
-        xml_init::create_static(&trade_xml, "bottom_background", wp, 0);
-        let ours = xml_init::create_static(&trade_xml, "static_icon", wp, 0);
-        let theirs = xml_init::create_static(&trade_xml, "static_icon", wp, 1);
-        if let Some(character_xml) = &character_xml {
-            character(character_xml, &ours, &m.name, &m.community, &m.icon);
-            character(
-                character_xml,
-                &theirs,
-                &m.partner_name,
-                &m.partner_community,
-                &m.partner_icon,
-            );
-        }
-        *m.partner_info.borrow_mut() = theirs;
-        let our_bag = xml_init::create_static(&trade_xml, "our_bag_static", wp, 0);
-        let others_bag = xml_init::create_static(&trade_xml, "others_bag_static", wp, 0);
-        let our_trade = xml_init::create_static(&trade_xml, "static", wp, 0);
-        let others_trade = xml_init::create_static(&trade_xml, "static", wp, 1);
-        *m.money.borrow_mut() = xml_init::create_static(
-            &trade_xml,
-            "our_money_static",
-            Some(&*under(&our_bag, &w)),
-            0,
-        );
-        *d.partner_money.borrow_mut() = xml_init::create_static(
-            &trade_xml,
-            "other_money_static",
-            Some(&*under(&others_bag, &w)),
-            0,
-        );
-        set_up(
-            ACTOR_TRADE_BAG_LIST,
-            xml_init::create_drag_drop_list(
-                &trade_xml,
-                "dragdrop_list",
-                Some(&*under(&our_bag, &w)),
-                0,
-            ),
-        );
-        set_up(
-            PARTNER_BAG_LIST,
-            xml_init::create_drag_drop_list(
-                &trade_xml,
-                "dragdrop_list",
-                Some(&*under(&others_bag, &w)),
-                1,
-            ),
-        );
-        set_up(
-            ACTOR_TRADE_LIST,
-            xml_init::create_drag_drop_list(
-                &trade_xml,
-                "dragdrop_list",
-                Some(&*under(&our_trade, &w)),
-                2,
-            ),
-        );
-        set_up(
-            PARTNER_TRADE_LIST,
-            xml_init::create_drag_drop_list(
-                &trade_xml,
-                "dragdrop_list",
-                Some(&*under(&others_trade, &w)),
-                3,
-            ),
-        );
-        // The prices over the two offers (`price_mt_static`: "your items, price: N").
-        let price = |parent: &Option<Wnd>, bar: &TradeBar| {
-            let Some(parent) = parent else { return };
-            if trade_xml.navigate_to_node("price_mt_static", 0).is_none() {
-                return;
-            }
-            *bar.wnd.borrow_mut() = Some(parent.clone());
-            let st: Wnd = Static::new("price");
-            st.set_auto_delete(true);
-            let attr =
-                |name: &str, def: f32| trade_xml.read_attrib_flt("price_mt_static", 0, name, def);
-            st.set_wnd_rect(Rect::new(
-                attr("x", 0.0),
-                attr("y", 0.0),
-                attr("x", 0.0) + attr("width", 300.0),
-                attr("y", 0.0) + attr("height", 40.0),
-            ));
-            if let Some(font) = with_ui(|ui| ui.fonts.get("graffiti22").cloned()).flatten() {
-                st.set_font(Some(font));
-            }
-            st.set_text_color(color_argb(255, 240, 215, 185));
-            parent.attach_child(&st);
-            *bar.price.borrow_mut() = Some(st);
-        };
-        price(&our_trade, &d.actor_bar);
-        price(&others_trade, &d.partner_bar);
-        *d.buy_button.borrow_mut() = xml_init::create_3t_button(&trade_xml, "button", wp, 0);
-        *m.exit.borrow_mut() = xml_init::create_3t_button(&trade_xml, "button", wp, 1);
-    }
-
     init_sounds(d, &inventory);
     init_common(this, &inventory);
     true
+}
+
+/// One of Shadow of Chernobyl's windows, as big as the screen.
+fn soc_mode_window(this: &dyn Window, mode: usize) -> Wnd {
+    let w: Wnd = PlainWindow::new("");
+    w.set_auto_delete(true);
+    w.set_wnd_rect(Rect::new(0.0, 0.0, 1024.0, 768.0));
+    this.attach_child(&w);
+    *menu(this).soc_modes[mode].wnd.borrow_mut() = Some(w.clone());
+    w
+}
+
+/// Keeps one of the menu's lists, with its messages going to the menu.
+fn set_up_list(this: &dyn Window, id: usize, l: Option<Wnd>) -> Option<Wnd> {
+    if let Some(l) = &l {
+        l.set_message_target(Some(this));
+    }
+    *menu(this).lists[id].borrow_mut() = l.clone();
+    l
+}
+
+/// Keeps a window's own bag, with its messages going to the menu.
+fn set_up_bag(this: &dyn Window, m: &SocMode, bag: Option<Wnd>) {
+    if let Some(bag) = &bag {
+        bag.set_message_target(Some(this));
+    }
+    *m.bag.borrow_mut() = bag;
+}
+
+/// Where something goes: in the window the file has for it, or else in the
+/// whole window.
+fn parent_or(parent: Option<&Wnd>, w: &Wnd) -> Wnd {
+    parent.unwrap_or(w).clone()
+}
+
+/// `CUICharacterInfo` from trade_character.xml inside a `static_icon`.
+fn soc_character(
+    xml: &XmlReader,
+    parent: Option<&Wnd>,
+    name: &Part,
+    community: &Part,
+    icon: &Part,
+) {
+    let Some(parent) = parent else { return };
+    let parent = Some(&**parent);
+    *icon.borrow_mut() = xml_init::create_static(xml, "icon_static", parent, 0);
+    if let Some(icon) = part(icon) {
+        icon.set_stretch_texture(true);
+    }
+    *name.borrow_mut() = xml_init::create_static(xml, "name_static", parent, 0);
+    xml_init::create_static(xml, "community_caption", parent, 0);
+    *community.borrow_mut() = xml_init::create_static(xml, "community_static", parent, 0);
+}
+
+/// What the search and the trade have in common: the backgrounds, the two
+/// characters (ours left, theirs right), and the places of the two bags, which
+/// it returns.
+fn init_soc_sides(
+    xml: &XmlReader,
+    wp: Option<&dyn Window>,
+    m: &SocMode,
+    character_xml: Option<&XmlReader>,
+) -> (Option<Wnd>, Option<Wnd>) {
+    xml_init::create_static(xml, "top_background", wp, 0);
+    xml_init::create_static(xml, "bottom_background", wp, 0);
+    let ours = xml_init::create_static(xml, "static_icon", wp, 0);
+    let theirs = xml_init::create_static(xml, "static_icon", wp, 1);
+    if let Some(character_xml) = character_xml {
+        soc_character(character_xml, ours.as_ref(), &m.name, &m.community, &m.icon);
+        soc_character(
+            character_xml,
+            theirs.as_ref(),
+            &m.partner_name,
+            &m.partner_community,
+            &m.partner_icon,
+        );
+    }
+    *m.partner_info.borrow_mut() = theirs;
+    let our_bag = xml_init::create_static(xml, "our_bag_static", wp, 0);
+    let others_bag = xml_init::create_static(xml, "others_bag_static", wp, 0);
+    (our_bag, others_bag)
+}
+
+/// Shadow of Chernobyl's inventory (`CUIInventoryWnd::Init`).
+fn init_soc_inventory(this: &dyn Window, inventory: &XmlReader) {
+    let d = menu(this);
+    let m = &d.soc_modes[0];
+    let w = soc_mode_window(this, 0);
+    let wp = Some(&*w);
+    xml_init::create_static(inventory, "belt_slots", wp, 0);
+    xml_init::create_static(inventory, "back", wp, 0);
+    xml_init::create_static(inventory, "bottom_static", wp, 0);
+    let bag_wnd = xml_init::create_static(inventory, "bag_static", wp, 0);
+    *m.money.borrow_mut() = xml_init::create_static(inventory, "money_static", wp, 0);
+    xml_init::create_static(inventory, "descr_static", wp, 0);
+    if let Some(progress) = xml_init::create_static(inventory, "progress_background", wp, 0) {
+        let progress = Some(&*progress);
+        *d.health_state.borrow_mut() =
+            xml_init::create_progress_bar(inventory, "progress_bar_health", progress);
+        *d.sensors[4].progress.borrow_mut() =
+            xml_init::create_progress_bar(inventory, "progress_bar_psy", progress);
+        *d.sensors[0].progress.borrow_mut() =
+            xml_init::create_progress_bar(inventory, "progress_bar_radiation", progress);
+    }
+    let bag_parent = parent_or(bag_wnd.as_ref(), &w);
+    let bag = xml_init::create_drag_drop_list(inventory, "dragdrop_bag", Some(&*bag_parent), 0);
+    set_up_bag(this, m, bag);
+    let list = |name: &str| xml_init::create_drag_drop_list(inventory, name, wp, 0);
+    if let Some(belt) = set_up_list(this, BELT_LIST, list("dragdrop_belt")) {
+        belt.ddl().max_capacity.set(belt.cells_capacity());
+    }
+    set_up_list(this, OUTFIT_LIST, list("dragdrop_outfit"));
+    set_up_list(this, PISTOL_LIST, list("dragdrop_pistol"));
+    set_up_list(this, AUTOMATIC_LIST, list("dragdrop_automatic"));
+    *m.exit.borrow_mut() = xml_init::create_3t_button(inventory, "exit_button", wp, 0);
+}
+
+/// Shadow of Chernobyl's search of a body or a box (`CUICarBodyWnd::Init`): our
+/// things left, and theirs right.
+fn init_soc_search(this: &dyn Window, carbody: &XmlReader, character_xml: Option<&XmlReader>) {
+    let d = menu(this);
+    let m = &d.soc_modes[1];
+    let w = soc_mode_window(this, 1);
+    let wp = Some(&*w);
+    let (our_bag, others_bag) = init_soc_sides(carbody, wp, m, character_xml);
+    xml_init::create_frame_window(carbody, "frame_window", wp);
+    let ours = parent_or(our_bag.as_ref(), &w);
+    let bag = xml_init::create_drag_drop_list(carbody, "dragdrop_list_our", Some(&*ours), 0);
+    set_up_bag(this, m, bag);
+    let theirs = parent_or(others_bag.as_ref(), &w);
+    set_up_list(
+        this,
+        DEAD_BODY_LIST,
+        xml_init::create_drag_drop_list(carbody, "dragdrop_list_other", Some(&*theirs), 0),
+    );
+    *d.take_all_button.borrow_mut() = xml_init::create_3t_button(carbody, "take_all_btn", wp, 0);
+}
+
+/// Shadow of Chernobyl's trade (`CUITradeWnd::Init`): the two bags at the
+/// sides, the two offers in the middle, one button that makes the whole deal,
+/// and one that goes back to the talk.
+fn init_soc_trade(this: &dyn Window, trade: &XmlReader, character_xml: Option<&XmlReader>) {
+    let d = menu(this);
+    let m = &d.soc_modes[2];
+    let w = soc_mode_window(this, 2);
+    let wp = Some(&*w);
+    let (our_bag, others_bag) = init_soc_sides(trade, wp, m, character_xml);
+    let our_trade = xml_init::create_static(trade, "static", wp, 0);
+    let others_trade = xml_init::create_static(trade, "static", wp, 1);
+    let ours = parent_or(our_bag.as_ref(), &w);
+    *m.money.borrow_mut() = xml_init::create_static(trade, "our_money_static", Some(&*ours), 0);
+    let theirs = parent_or(others_bag.as_ref(), &w);
+    *d.partner_money.borrow_mut() =
+        xml_init::create_static(trade, "other_money_static", Some(&*theirs), 0);
+    for (id, parent, index) in [
+        (ACTOR_TRADE_BAG_LIST, &our_bag, 0),
+        (PARTNER_BAG_LIST, &others_bag, 1),
+        (ACTOR_TRADE_LIST, &our_trade, 2),
+        (PARTNER_TRADE_LIST, &others_trade, 3),
+    ] {
+        let parent = parent_or(parent.as_ref(), &w);
+        let l = xml_init::create_drag_drop_list(trade, "dragdrop_list", Some(&*parent), index);
+        set_up_list(this, id, l);
+    }
+    soc_price(trade, our_trade.as_ref(), &d.actor_bar);
+    soc_price(trade, others_trade.as_ref(), &d.partner_bar);
+    *d.buy_button.borrow_mut() = xml_init::create_3t_button(trade, "button", wp, 0);
+    *m.exit.borrow_mut() = xml_init::create_3t_button(trade, "button", wp, 1);
+}
+
+/// The price over one of the trade's offers (`price_mt_static`: "your items,
+/// price: N").
+fn soc_price(trade: &XmlReader, parent: Option<&Wnd>, bar: &TradeBar) {
+    let Some(parent) = parent else { return };
+    if trade.navigate_to_node("price_mt_static", 0).is_none() {
+        return;
+    }
+    *bar.wnd.borrow_mut() = Some(parent.clone());
+    let st: Wnd = Static::new("price");
+    st.set_auto_delete(true);
+    let attr = |name: &str, def: f32| trade.read_attrib_flt("price_mt_static", 0, name, def);
+    st.set_wnd_rect(Rect::new(
+        attr("x", 0.0),
+        attr("y", 0.0),
+        attr("x", 0.0) + attr("width", 300.0),
+        attr("y", 0.0) + attr("height", 40.0),
+    ));
+    if let Some(font) = with_ui(|ui| ui.fonts.get("graffiti22").cloned()).flatten() {
+        st.set_font(Some(font));
+    }
+    st.set_text_color(color_argb(255, 240, 215, 185));
+    parent.attach_child(&st);
+    *bar.price.borrow_mut() = Some(st);
 }
 
 /// `InitInventoryMode`, `InitDeadBodySearchMode`, `InitTradeMode` and their
@@ -1575,9 +1548,12 @@ fn add_to_list(d: &ActorMenuData, id: usize, item: Option<&ItemRef>) {
 
 /// Sorts the bigger items first (`GreaterRoomInRuck`). Every item has its info.
 fn sort_by_room(items: &mut [ItemRef]) {
+    fn info(item: &Item) -> &ItemInfo {
+        item.info.as_deref().expect("a listed item has its info")
+    }
     items.sort_by(|a, b| {
         let (a, b) = (a.borrow(), b.borrow());
-        let (ia, ib) = (a.info.as_ref().unwrap(), b.info.as_ref().unwrap());
+        let (ia, ib) = (info(&a), info(&b));
         ib.grid_width
             .cmp(&ia.grid_width)
             .then(ib.grid_height.cmp(&ia.grid_height))
@@ -1696,6 +1672,42 @@ fn clear_quick_slots(actor: &ActorRef, section: &str) {
     }
 }
 
+/// The trade's four lists: onto the table and back, with the actor's worn
+/// things as in the inventory. True when that's the whole drop.
+fn on_trade_drop(this: &dyn Window, item: &ItemRef, from: usize, to: usize) -> bool {
+    let d = menu(this);
+    if from == PARTNER_BAG_LIST || from == PARTNER_TRADE_LIST {
+        if to == PARTNER_TRADE_LIST && from == PARTNER_BAG_LIST {
+            to_partner_trade(this, item);
+        } else if to == PARTNER_BAG_LIST && from == PARTNER_TRADE_LIST {
+            withdraw(&d.partner_offer, item);
+            d.dirty.set(true);
+        }
+        return true;
+    }
+    if to == PARTNER_BAG_LIST || to == PARTNER_TRADE_LIST || from == QUICK_LIST {
+        return true;
+    }
+    if to == ACTOR_TRADE_LIST {
+        to_actor_trade(this, item);
+        return true;
+    }
+    if from == ACTOR_TRADE_LIST {
+        // Off the table: back in the bag, or on to where it was dropped.
+        withdraw(&d.actor_offer, item);
+        d.dirty.set(true);
+        return to == ACTOR_TRADE_BAG_LIST;
+    }
+    if to == ACTOR_TRADE_BAG_LIST {
+        if from != ACTOR_TRADE_BAG_LIST {
+            to_ruck(this, item);
+        }
+        return true;
+    }
+    false
+}
+
+/// A cell dropped on a list (`CUIActorMenu::OnItemDrop`).
 fn on_item_drop(this: &dyn Window, cell: &Wnd, target: &Wnd) {
     let d = menu(this);
     let (Some(actor), Some(item)) = (d.actor.borrow().clone(), cell_game_item(&**cell)) else {
@@ -1711,37 +1723,8 @@ fn on_item_drop(this: &dyn Window, cell: &Wnd, target: &Wnd) {
     let cursor = with_ui(|ui| ui.cursor).unwrap_or_default();
     let from = list_of(d, cell.owner_list().as_ref());
     let to = list_of(d, Some(target));
-    if d.trade.borrow().is_some() {
-        // The trade's four lists: onto the table and back, with the actor's worn things
-        // as in the inventory.
-        if from == PARTNER_BAG_LIST || from == PARTNER_TRADE_LIST {
-            if to == PARTNER_TRADE_LIST && from == PARTNER_BAG_LIST {
-                to_partner_trade(this, &item);
-            } else if to == PARTNER_BAG_LIST && from == PARTNER_TRADE_LIST {
-                withdraw(&d.partner_offer, &item);
-                d.dirty.set(true);
-            }
-            return;
-        }
-        if to == PARTNER_BAG_LIST || to == PARTNER_TRADE_LIST || from == QUICK_LIST {
-            return;
-        }
-        if to == ACTOR_TRADE_LIST {
-            to_actor_trade(this, &item);
-            return;
-        }
-        if from == ACTOR_TRADE_LIST {
-            withdraw(&d.actor_offer, &item);
-            d.dirty.set(true);
-            if to == ACTOR_TRADE_BAG_LIST {
-                return;
-            }
-        } else if to == ACTOR_TRADE_BAG_LIST {
-            if from != ACTOR_TRADE_BAG_LIST {
-                to_ruck(this, &item);
-            }
-            return;
-        }
+    if d.trade.borrow().is_some() && on_trade_drop(this, &item, from, to) {
+        return;
     }
     if from == DEAD_BODY_LIST {
         // Their things go to the backpack, and inside their list they stay as they lie.
@@ -2012,37 +1995,64 @@ fn on_property(this: &dyn Window) {
     }
 }
 
+/// Shows a text in one of the menu's statics, if it has it.
+fn set_part_text(p: &Part, text: &str) {
+    if let Some(w) = part(p) {
+        w.set_text(text);
+    }
+}
+
+/// Shows a character's portrait, if it has one and it isn't shown already.
+fn set_portrait(p: &Part, icon: &str) {
+    if let Some(w) = part(p)
+        && !icon.is_empty()
+        && w.st().item.borrow().texture() != icon
+    {
+        w.init_texture(icon);
+        w.set_stretch_texture(true);
+    }
+}
+
+/// Shows the partner's side: what their things weigh, and their name, community
+/// and portrait, tinted with `color`.
+fn show_partner(
+    d: &ActorMenuData,
+    weight: f32,
+    name: &str,
+    community: &str,
+    icon: &str,
+    color: Color,
+) {
+    let kg = translate("st_kg");
+    set_part_text(
+        &d.partner_weight,
+        &format!("{:.1} {}", f64::from(weight), kg),
+    );
+    set_part_text(&d.partner_name, &translate(name));
+    set_part_text(&d.partner_community, &translate(community));
+    set_portrait(&d.partner_icon, icon);
+    if let Some(icon) = part(&d.partner_icon) {
+        icon.set_texture_color(color);
+    }
+}
+
 fn update_info(this: &dyn Window) {
     let d = menu(this);
     let Some(actor_ref) = d.actor.borrow().clone() else {
         return;
     };
     let kg = translate("st_kg");
-    let set = |p: &Part, text: &str| {
-        if let Some(w) = part(p) {
-            w.set_text(text);
-        }
-    };
-    let portrait = |p: &Part, icon: &str| {
-        if let Some(w) = part(p)
-            && !icon.is_empty()
-            && w.st().item.borrow().texture() != icon
-        {
-            w.init_texture(icon);
-            w.set_stretch_texture(true);
-        }
-    };
     {
         let actor = actor_ref.borrow();
-        set(
+        set_part_text(
             &d.weight,
             &format!("{:.1} {}", f64::from(actor.inventory.total_weight()), kg),
         );
-        set(
+        set_part_text(
             &d.weight_max,
             &format!("(max {:.1} {})", f64::from(actor.max_carry_weight()), kg),
         );
-        set(&d.money, &format!("{} {}", actor.money, currency()));
+        set_part_text(&d.money, &format!("{} {}", actor.money, currency()));
     }
     let search = d.search.borrow().clone();
     if let Some(search) = search {
@@ -2052,16 +2062,14 @@ fn update_info(this: &dyn Window) {
         for i in search.items() {
             total += i.borrow().weight();
         }
-        set(
-            &d.partner_weight,
-            &format!("{:.1} {}", f64::from(total), kg),
+        show_partner(
+            d,
+            total,
+            &search.name(),
+            &search.community(),
+            &search.icon(),
+            d.partner_dead_color.get(),
         );
-        set(&d.partner_name, &translate(&search.name()));
-        set(&d.partner_community, &translate(&search.community()));
-        portrait(&d.partner_icon, &search.icon());
-        if let Some(icon) = part(&d.partner_icon) {
-            icon.set_texture_color(d.partner_dead_color.get());
-        }
     }
     let trade = d.trade.borrow().clone();
     if let Some(trade) = trade {
@@ -2072,22 +2080,26 @@ fn update_info(this: &dyn Window) {
                 total += i.borrow().weight();
             }
         }
-        set(
-            &d.partner_weight,
-            &format!("{:.1} {}", f64::from(total), kg),
+        show_partner(
+            d,
+            total,
+            &trade.name(),
+            &trade.community(),
+            &trade.icon(),
+            color_argb(255, 255, 255, 255),
         );
-        set(&d.partner_name, &translate(&trade.name()));
-        set(&d.partner_community, &translate(&trade.community()));
-        portrait(&d.partner_icon, &trade.icon());
-        if let Some(icon) = part(&d.partner_icon) {
-            icon.set_texture_color(color_argb(255, 255, 255, 255));
-        }
     }
     let actor = actor_ref.borrow();
-    set(&d.name, &translate(&actor.name));
-    set(&d.community, &translate(&actor.community));
-    portrait(&d.icon, &actor.icon);
-    let inv = &actor.inventory;
+    set_part_text(&d.name, &translate(&actor.name));
+    set_part_text(&d.community, &translate(&actor.community));
+    set_portrait(&d.icon, &actor.icon);
+    update_slot_conditions(d, &actor.inventory);
+    update_quick_texts(d);
+    update_actor_state(d, &actor);
+}
+
+/// The condition bars of the weapons, the outfit and the helmet.
+fn update_slot_conditions(d: &ActorMenuData, inv: &Inventory) {
     let slot_items = [
         inv.item_from_slot(INV_SLOT_2),
         inv.item_from_slot(INV_SLOT_3),
@@ -2102,6 +2114,11 @@ fn update_info(this: &dyn Window) {
             }
         }
     }
+}
+
+/// The quick slots' keys: the first three characters of their names, without a
+/// comma at the end.
+fn update_quick_texts(d: &ActorMenuData) {
     for (i, text) in d.quick_texts.iter().enumerate() {
         if let Some(text) = part(text) {
             let mut key: String = translate(&format!("quick_use_str_{}", i + 1))
@@ -2114,8 +2131,12 @@ fn update_info(this: &dyn Window) {
             text.set_text(&key);
         }
     }
+}
 
-    // `ui_actor_state_wnd::UpdateActorInfo`.
+/// `ui_actor_state_wnd::UpdateActorInfo`: the health, the bleeding and
+/// radiation icons, and the protections against what the zones do.
+fn update_actor_state(d: &ActorMenuData, actor: &Actor) {
+    let inv = &actor.inventory;
     let c = &actor.condition;
     if let Some(health) = part(&d.health_state) {
         health.set_progress_pos((c.health * 55.0).floor() / 55.0);
@@ -2203,6 +2224,336 @@ fn update_info(this: &dyn Window) {
     }
 }
 
+/// The actor's and the partner's names, communities and portraits, and the
+/// actor's money (`CUICharacterInfo`).
+fn init_characters(this: &dyn Window, xml: &XmlReader) {
+    let d = menu(this);
+    let me = Some(this);
+    if let Some(info) = xml_init::create_window(xml, "actor_ch_info", me) {
+        let _scope = XmlScope::new(xml, xml.navigate_to_node("actor_ch_info", 0));
+        let info = Some(&*info);
+        *d.name.borrow_mut() = xml_init::create_static(xml, "name_static", info, 0);
+        *d.community.borrow_mut() = xml_init::create_static(xml, "community_static", info, 0);
+        *d.icon.borrow_mut() = xml_init::create_static(xml, "icon", info, 0);
+        if let Some(icon) = part(&d.icon) {
+            icon.set_stretch_texture(true);
+        }
+    }
+    *d.money.borrow_mut() = xml_init::create_static(xml, "actor_money_static", me, 0);
+    *d.partner_info.borrow_mut() = xml_init::create_window(xml, "partner_ch_info", me);
+    if let Some(info) = part(&d.partner_info) {
+        let _scope = XmlScope::new(xml, xml.navigate_to_node("partner_ch_info", 0));
+        let info = Some(&*info);
+        *d.partner_name.borrow_mut() = xml_init::create_static(xml, "name_static", info, 0);
+        *d.partner_community.borrow_mut() =
+            xml_init::create_static(xml, "community_static", info, 0);
+        *d.partner_icon.borrow_mut() = xml_init::create_static(xml, "icon", info, 0);
+        if let Some(icon) = part(&d.partner_icon) {
+            icon.set_stretch_texture(true);
+        }
+        // `CUICharacterInfo`: a dead person's portrait is tinted (icon:deadbody).
+        if xml.navigate_to_node("icon:deadbody", 0).is_some() {
+            let c = |name: &str| xml.read_attrib_int("icon:deadbody", 0, name, 255) as u32;
+            d.partner_dead_color
+                .set((c("a") << 24) | (c("r") << 16) | (c("g") << 8) | c("b"));
+        }
+    }
+}
+
+/// The lists, their highlights (shown while an item for them is dragged) and
+/// blockers, the quick slots' keys, the condition bars and the weights.
+fn init_lists(this: &dyn Window, xml: &XmlReader) {
+    let d = menu(this);
+    let me = Some(this);
+    let mut highlights: [Option<Wnd>; LIST_COUNT] = Default::default();
+    highlights[PISTOL_LIST] = xml_init::create_static(xml, "inv_slot2_highlight", me, 0);
+    highlights[AUTOMATIC_LIST] = xml_init::create_static(xml, "inv_slot3_highlight", me, 0);
+    highlights[OUTFIT_LIST] = xml_init::create_static(xml, "outfit_slot_highlight", me, 0);
+    highlights[HELMET_LIST] = xml_init::create_static(xml, "helmet_slot_highlight", me, 0);
+    highlights[DETECTOR_LIST] = xml_init::create_static(xml, "detector_slot_highlight", me, 0);
+    highlights[QUICK_LIST] = xml_init::create_static(xml, "quick_slot_highlight", me, 0);
+    highlights[BELT_LIST] = xml_init::create_static(xml, "artefact_slot_highlight", me, 0);
+    let mut highlight_dx = [0.0f32; LIST_COUNT];
+    highlight_dx[QUICK_LIST] = xml.read_attrib_flt("quick_slot_highlight", 0, "dx", 0.0);
+    highlight_dx[BELT_LIST] = xml.read_attrib_flt("artefact_slot_highlight", 0, "dx", 0.0);
+    for h in highlights.iter().flatten() {
+        h.show(false);
+        // The list draws it, under its cells.
+        h.set_custom_draw(true);
+    }
+
+    for (i, text) in d.quick_texts.iter().enumerate() {
+        *text.borrow_mut() =
+            xml_init::create_static(xml, &format!("quick_slot{}_text", i + 1), me, 0);
+    }
+    for (bar, name) in d.slot_conditions.iter().zip([
+        "progess_bar_weapon1",
+        "progess_bar_weapon2",
+        "progess_bar_outfit",
+        "progess_bar_helmet",
+    ]) {
+        *bar.borrow_mut() = xml_init::create_progress_bar(xml, name, me);
+    }
+
+    xml_init::create_static(xml, "actor_weight_caption", me, 0);
+    *d.weight.borrow_mut() = xml_init::create_static(xml, "actor_weight", me, 0);
+    *d.weight_max.borrow_mut() = xml_init::create_static(xml, "actor_weight_max", me, 0);
+    let belt_blocker = xml_init::create_static(xml, "belt_list_over", me, 0);
+    let helmet_blocker = xml_init::create_static(xml, "helmet_over", me, 0);
+    for b in [&belt_blocker, &helmet_blocker].into_iter().flatten() {
+        b.set_custom_draw(true);
+    }
+
+    const LISTS: [&str; LIST_COUNT] = [
+        "dragdrop_pistol",
+        "dragdrop_automatic",
+        "dragdrop_outfit",
+        "dragdrop_helmet",
+        "dragdrop_detector",
+        "dragdrop_belt",
+        "dragdrop_bag",
+        "dragdrop_trash",
+        "dragdrop_quick_slots",
+        "dragdrop_deadbody_bag",
+        "dragdrop_actor_trade",
+        "dragdrop_actor_trade_bag",
+        "dragdrop_partner_trade",
+        "dragdrop_partner_bag",
+    ];
+    for (i, name) in LISTS.iter().enumerate() {
+        let l = xml_init::create_drag_drop_list(xml, name, me, 0);
+        if let Some(l) = &l {
+            l.set_message_target(me);
+            *l.ddl().highlighter.borrow_mut() = highlights[i].clone();
+            l.ddl()
+                .highlighter_spacing
+                .set(Vec2::new(highlight_dx[i], 0.0));
+        }
+        *d.lists[i].borrow_mut() = l;
+    }
+    if let Some(belt) = list(d, BELT_LIST) {
+        *belt.ddl().blocker.borrow_mut() = belt_blocker;
+        belt.ddl().blocker_spacing.set(Vec2::new(
+            xml.read_attrib_flt("belt_list_over", 0, "dx", 0.0),
+            0.0,
+        ));
+        belt.ddl().max_capacity.set(belt.cells_capacity());
+    }
+    if let Some(helmet) = list(d, HELMET_LIST) {
+        *helmet.ddl().blocker.borrow_mut() = helmet_blocker;
+        helmet.ddl().max_capacity.set(helmet.cells_capacity());
+    }
+}
+
+/// The buttons, the partner's weight, and the trade window: the partner's
+/// money, the two bars (`CUITradeBar`) and the buttons.
+fn init_buttons(this: &dyn Window, xml: &XmlReader) {
+    let d = menu(this);
+    let me = Some(this);
+    *d.exit_button.borrow_mut() = xml_init::create_3t_button(xml, "exit_button", me, 0);
+    *d.partner_weight_caption.borrow_mut() =
+        xml_init::create_static(xml, "partner_weight_caption", me, 0);
+    *d.partner_weight.borrow_mut() = xml_init::create_static(xml, "partner_weight", me, 0);
+    *d.take_all_button.borrow_mut() = xml_init::create_3t_button(xml, "takeall_button", me, 0);
+    // The trade window: the partner's money, the two bars (`CUITradeBar`) and the
+    // buttons.
+    *d.partner_money.borrow_mut() = xml_init::create_static(xml, "partner_money_static", me, 0);
+    let bar = |node: &str, out: &TradeBar| {
+        *out.wnd.borrow_mut() = xml_init::create_static(xml, node, me, 0);
+        let Some(wnd) = part(&out.wnd) else { return };
+        let _scope = XmlScope::new(xml, xml.navigate_to_node(node, 0));
+        let wnd = Some(&*wnd);
+        xml_init::create_static(xml, "trade_caption", wnd, 0);
+        *out.price.borrow_mut() = xml_init::create_static(xml, "trade_price", wnd, 0);
+        *out.weight.borrow_mut() = xml_init::create_static(xml, "trade_weight_max", wnd, 0);
+    };
+    bar("left_delimiter", &d.partner_bar);
+    bar("right_delimiter", &d.actor_bar);
+    *d.buy_button.borrow_mut() = xml_init::create_3t_button(xml, "trade_buy_button", me, 0);
+    *d.sell_button.borrow_mut() = xml_init::create_3t_button(xml, "trade_sell_button", me, 0);
+}
+
+/// `ui_actor_state_wnd`: the health, the state icons and the sensors.
+fn init_actor_state(this: &dyn Window, xml: &XmlReader) {
+    let d = menu(this);
+    let me = Some(this);
+    if let Some(state) = xml_init::create_window(xml, "actor_state_info", me) {
+        let _scope = XmlScope::new(xml, xml.navigate_to_node("actor_state_info", 0));
+        let state = Some(&*state);
+        if let Some(h) = xml_init::create_window(xml, "health_state", state) {
+            let _s2 = XmlScope::new(xml, xml.navigate_to_node("health_state", 0));
+            *d.health_state.borrow_mut() =
+                xml_init::create_progress_bar(xml, "state_progress", Some(&*h));
+        }
+        let icons = |path: &str, out: &[Part; 3]| {
+            if let Some(w) = xml_init::create_window(xml, path, state) {
+                let _s2 = XmlScope::new(xml, xml.navigate_to_node(path, 0));
+                for (icon, name) in out.iter().zip(["icon", "icon2", "icon3"]) {
+                    *icon.borrow_mut() = xml_init::create_static(xml, name, Some(&*w), 0);
+                }
+                for icon in out {
+                    if let Some(icon) = part(icon) {
+                        icon.show(false);
+                    }
+                }
+            }
+        };
+        icons("bleeding_state", &d.bleeding_icons);
+        icons("radiation_state", &d.radiation_icons);
+        const SENSORS: [&str; 8] = [
+            "radia_sensor",
+            "acid_sensor",
+            "shock_sensor",
+            "fire_sensor",
+            "psi_sensor",
+            "wound_sensor",
+            "fire_wound_sensor",
+            "power_sensor",
+        ];
+        for (sensor, name) in d.sensors.iter().zip(SENSORS) {
+            if let Some(w) = xml_init::create_window(xml, name, state) {
+                let _s2 = XmlScope::new(xml, xml.navigate_to_node(name, 0));
+                *sensor.icon.borrow_mut() = xml_init::create_static(xml, "icon", Some(&*w), 0);
+                sensor
+                    .magnitude
+                    .set(xml.read_attrib_flt("icon", 0, "magnitude", 100.0));
+                *sensor.progress.borrow_mut() =
+                    xml_init::create_progress_bar(xml, "state_progress", Some(&*w));
+            }
+        }
+    }
+}
+
+/// `InitTradeMode`: the ruck in the trade's own list, and what's offered on the
+/// table. What they won't take is red (`ColorizeItem`).
+fn fill_trade_lists(d: &ActorMenuData, ruck: &[ItemRef], trade: &dyn TradePartner) {
+    d.actor_offer
+        .borrow_mut()
+        .retain(|i| i.borrow().place == Place::Ruck);
+    for i in ruck {
+        add_to_list(
+            d,
+            if offered(&d.actor_offer, i) {
+                ACTOR_TRADE_LIST
+            } else {
+                ACTOR_TRADE_BAG_LIST
+            },
+            Some(i),
+        );
+    }
+    // `InitPartnerInventoryContents`: their things, the bigger first, but for
+    // what's on the table.
+    let mut theirs = trade.items();
+    theirs.retain(|i| i.borrow().info.is_some());
+    d.partner_offer
+        .borrow_mut()
+        .retain(|i| theirs.iter().any(|t| same(t, i)));
+    sort_by_room(&mut theirs);
+    for i in &theirs {
+        add_to_list(
+            d,
+            if offered(&d.partner_offer, i) {
+                PARTNER_TRADE_LIST
+            } else {
+                PARTNER_BAG_LIST
+            },
+            Some(i),
+        );
+    }
+    let (red, white) = (
+        color_argb(255, 255, 100, 100),
+        color_argb(255, 255, 255, 255),
+    );
+    for id in [
+        ACTOR_TRADE_BAG_LIST,
+        PISTOL_LIST,
+        AUTOMATIC_LIST,
+        OUTFIT_LIST,
+        HELMET_LIST,
+        DETECTOR_LIST,
+        BELT_LIST,
+    ] {
+        if let Some(l) = list(d, id) {
+            for c in l.all_items() {
+                if try_data::<InventoryCellData>(&*c).is_some() {
+                    let can = can_move_to_partner(d, cell_game_item(&*c).as_ref());
+                    c.set_texture_color(if can { white } else { red });
+                }
+            }
+        }
+    }
+}
+
+/// `InitDeadBodySearchMode`: their things, the bigger first too.
+fn fill_search_list(d: &ActorMenuData) {
+    let search = d.search.borrow().clone();
+    if let Some(search) = search {
+        let mut theirs = search.items();
+        theirs.retain(|i| i.borrow().info.is_some());
+        sort_by_room(&mut theirs);
+        for i in &theirs {
+            add_to_list(d, DEAD_BODY_LIST, Some(i));
+        }
+    }
+}
+
+/// The belt's and the helmet's free cells, from what the actor wears.
+fn set_cell_limits(d: &ActorMenuData, inv: &Inventory) {
+    // The belt's free cells: as many as the outfit holds.
+    if let Some(belt) = list(d, BELT_LIST) {
+        belt.set_cells_capacity(Vec2i::new(
+            inv.belt_width()
+                .clamp(0, belt.ddl().max_capacity.get().x.max(1)),
+            1,
+        ));
+    }
+    // An outfit with its own helmet locks the helmet's cell.
+    if let (Some(helmet), Some(catalogue)) = (list(d, HELMET_LIST), inv.catalogue()) {
+        let locked = inv.item_from_slot(OUTFIT_SLOT).is_some_and(|outfit| {
+            !Ini::is_bool(&catalogue.string(&outfit.borrow().section, "helmet_avaliable", "true"))
+        });
+        helmet.set_cells_capacity(if locked {
+            Vec2i::new(0, 0)
+        } else {
+            helmet.ddl().max_capacity.get()
+        });
+    }
+}
+
+/// The quick slots: one cell each, with the first item of the section (its
+/// count shown).
+fn fill_quick_list(d: &ActorMenuData, actor: &Actor) {
+    let inv = &actor.inventory;
+    if let Some(quick) = list(d, QUICK_LIST) {
+        for q in 0..4 {
+            let Some(item) = actor.quick_slot_item(q) else {
+                continue;
+            };
+            let cell: Wnd = InventoryCellItem::new(Some(&item));
+            let r = quick.get_absolute_rect();
+            quick.set_cell_item_at(
+                &cell,
+                Vec2::new(
+                    r.x1 + (q
+                        .wrapping_mul(quick.cell_size().x.wrapping_add(quick.cells_spacing().x)))
+                        as f32
+                        + 1.0,
+                    r.y1 + 1.0,
+                ),
+            );
+            let section = item.borrow().section.clone();
+            let mut count = 0i32;
+            for i in inv.all() {
+                let i = i.borrow();
+                if i.section == section {
+                    count = count.wrapping_add(i.portions.max(1));
+                }
+            }
+            cell.set_count_text(&format!("x{}", count));
+        }
+    }
+}
+
 /// `CUIActorMenu`'s methods that are not virtual.
 pub trait ActorMenuExt: Window {
     fn am(&self) -> &ActorMenuData {
@@ -2226,184 +2577,10 @@ pub trait ActorMenuExt: Window {
         xml_init::init_window(xml, "main", 0, this, true);
         *d.left_background.borrow_mut() = xml_init::create_static(xml, "left_background", me, 0);
 
-        if let Some(info) = xml_init::create_window(xml, "actor_ch_info", me) {
-            let _scope = XmlScope::new(xml, xml.navigate_to_node("actor_ch_info", 0));
-            let info = Some(&*info);
-            *d.name.borrow_mut() = xml_init::create_static(xml, "name_static", info, 0);
-            *d.community.borrow_mut() = xml_init::create_static(xml, "community_static", info, 0);
-            *d.icon.borrow_mut() = xml_init::create_static(xml, "icon", info, 0);
-            if let Some(icon) = part(&d.icon) {
-                icon.set_stretch_texture(true);
-            }
-        }
-        *d.money.borrow_mut() = xml_init::create_static(xml, "actor_money_static", me, 0);
-        *d.partner_info.borrow_mut() = xml_init::create_window(xml, "partner_ch_info", me);
-        if let Some(info) = part(&d.partner_info) {
-            let _scope = XmlScope::new(xml, xml.navigate_to_node("partner_ch_info", 0));
-            let info = Some(&*info);
-            *d.partner_name.borrow_mut() = xml_init::create_static(xml, "name_static", info, 0);
-            *d.partner_community.borrow_mut() =
-                xml_init::create_static(xml, "community_static", info, 0);
-            *d.partner_icon.borrow_mut() = xml_init::create_static(xml, "icon", info, 0);
-            if let Some(icon) = part(&d.partner_icon) {
-                icon.set_stretch_texture(true);
-            }
-            // `CUICharacterInfo`: a dead person's portrait is tinted (icon:deadbody).
-            if xml.navigate_to_node("icon:deadbody", 0).is_some() {
-                let c = |name: &str| xml.read_attrib_int("icon:deadbody", 0, name, 255) as u32;
-                d.partner_dead_color
-                    .set((c("a") << 24) | (c("r") << 16) | (c("g") << 8) | c("b"));
-            }
-        }
-
-        // The slots' highlights, shown while an item for them is dragged.
-        let mut highlights: [Option<Wnd>; LIST_COUNT] = Default::default();
-        highlights[PISTOL_LIST] = xml_init::create_static(xml, "inv_slot2_highlight", me, 0);
-        highlights[AUTOMATIC_LIST] = xml_init::create_static(xml, "inv_slot3_highlight", me, 0);
-        highlights[OUTFIT_LIST] = xml_init::create_static(xml, "outfit_slot_highlight", me, 0);
-        highlights[HELMET_LIST] = xml_init::create_static(xml, "helmet_slot_highlight", me, 0);
-        highlights[DETECTOR_LIST] = xml_init::create_static(xml, "detector_slot_highlight", me, 0);
-        highlights[QUICK_LIST] = xml_init::create_static(xml, "quick_slot_highlight", me, 0);
-        highlights[BELT_LIST] = xml_init::create_static(xml, "artefact_slot_highlight", me, 0);
-        let mut highlight_dx = [0.0f32; LIST_COUNT];
-        highlight_dx[QUICK_LIST] = xml.read_attrib_flt("quick_slot_highlight", 0, "dx", 0.0);
-        highlight_dx[BELT_LIST] = xml.read_attrib_flt("artefact_slot_highlight", 0, "dx", 0.0);
-        for h in highlights.iter().flatten() {
-            h.show(false);
-            // The list draws it, under its cells.
-            h.set_custom_draw(true);
-        }
-
-        for (i, text) in d.quick_texts.iter().enumerate() {
-            *text.borrow_mut() =
-                xml_init::create_static(xml, &format!("quick_slot{}_text", i + 1), me, 0);
-        }
-        for (bar, name) in d.slot_conditions.iter().zip([
-            "progess_bar_weapon1",
-            "progess_bar_weapon2",
-            "progess_bar_outfit",
-            "progess_bar_helmet",
-        ]) {
-            *bar.borrow_mut() = xml_init::create_progress_bar(xml, name, me);
-        }
-
-        xml_init::create_static(xml, "actor_weight_caption", me, 0);
-        *d.weight.borrow_mut() = xml_init::create_static(xml, "actor_weight", me, 0);
-        *d.weight_max.borrow_mut() = xml_init::create_static(xml, "actor_weight_max", me, 0);
-        let belt_blocker = xml_init::create_static(xml, "belt_list_over", me, 0);
-        let helmet_blocker = xml_init::create_static(xml, "helmet_over", me, 0);
-        for b in [&belt_blocker, &helmet_blocker].into_iter().flatten() {
-            b.set_custom_draw(true);
-        }
-
-        const LISTS: [&str; LIST_COUNT] = [
-            "dragdrop_pistol",
-            "dragdrop_automatic",
-            "dragdrop_outfit",
-            "dragdrop_helmet",
-            "dragdrop_detector",
-            "dragdrop_belt",
-            "dragdrop_bag",
-            "dragdrop_trash",
-            "dragdrop_quick_slots",
-            "dragdrop_deadbody_bag",
-            "dragdrop_actor_trade",
-            "dragdrop_actor_trade_bag",
-            "dragdrop_partner_trade",
-            "dragdrop_partner_bag",
-        ];
-        for (i, name) in LISTS.iter().enumerate() {
-            let l = xml_init::create_drag_drop_list(xml, name, me, 0);
-            if let Some(l) = &l {
-                l.set_message_target(me);
-                *l.ddl().highlighter.borrow_mut() = highlights[i].clone();
-                l.ddl()
-                    .highlighter_spacing
-                    .set(Vec2::new(highlight_dx[i], 0.0));
-            }
-            *d.lists[i].borrow_mut() = l;
-        }
-        if let Some(belt) = list(d, BELT_LIST) {
-            *belt.ddl().blocker.borrow_mut() = belt_blocker;
-            belt.ddl().blocker_spacing.set(Vec2::new(
-                xml.read_attrib_flt("belt_list_over", 0, "dx", 0.0),
-                0.0,
-            ));
-            belt.ddl().max_capacity.set(belt.cells_capacity());
-        }
-        if let Some(helmet) = list(d, HELMET_LIST) {
-            *helmet.ddl().blocker.borrow_mut() = helmet_blocker;
-            helmet.ddl().max_capacity.set(helmet.cells_capacity());
-        }
-
-        *d.exit_button.borrow_mut() = xml_init::create_3t_button(xml, "exit_button", me, 0);
-        *d.partner_weight_caption.borrow_mut() =
-            xml_init::create_static(xml, "partner_weight_caption", me, 0);
-        *d.partner_weight.borrow_mut() = xml_init::create_static(xml, "partner_weight", me, 0);
-        *d.take_all_button.borrow_mut() = xml_init::create_3t_button(xml, "takeall_button", me, 0);
-        // The trade window: the partner's money, the two bars (`CUITradeBar`) and the
-        // buttons.
-        *d.partner_money.borrow_mut() = xml_init::create_static(xml, "partner_money_static", me, 0);
-        let bar = |node: &str, out: &TradeBar| {
-            *out.wnd.borrow_mut() = xml_init::create_static(xml, node, me, 0);
-            let Some(wnd) = part(&out.wnd) else { return };
-            let _scope = XmlScope::new(xml, xml.navigate_to_node(node, 0));
-            let wnd = Some(&*wnd);
-            xml_init::create_static(xml, "trade_caption", wnd, 0);
-            *out.price.borrow_mut() = xml_init::create_static(xml, "trade_price", wnd, 0);
-            *out.weight.borrow_mut() = xml_init::create_static(xml, "trade_weight_max", wnd, 0);
-        };
-        bar("left_delimiter", &d.partner_bar);
-        bar("right_delimiter", &d.actor_bar);
-        *d.buy_button.borrow_mut() = xml_init::create_3t_button(xml, "trade_buy_button", me, 0);
-        *d.sell_button.borrow_mut() = xml_init::create_3t_button(xml, "trade_sell_button", me, 0);
-
-        // `ui_actor_state_wnd`.
-        if let Some(state) = xml_init::create_window(xml, "actor_state_info", me) {
-            let _scope = XmlScope::new(xml, xml.navigate_to_node("actor_state_info", 0));
-            let state = Some(&*state);
-            if let Some(h) = xml_init::create_window(xml, "health_state", state) {
-                let _s2 = XmlScope::new(xml, xml.navigate_to_node("health_state", 0));
-                *d.health_state.borrow_mut() =
-                    xml_init::create_progress_bar(xml, "state_progress", Some(&*h));
-            }
-            let icons = |path: &str, out: &[Part; 3]| {
-                if let Some(w) = xml_init::create_window(xml, path, state) {
-                    let _s2 = XmlScope::new(xml, xml.navigate_to_node(path, 0));
-                    for (icon, name) in out.iter().zip(["icon", "icon2", "icon3"]) {
-                        *icon.borrow_mut() = xml_init::create_static(xml, name, Some(&*w), 0);
-                    }
-                    for icon in out {
-                        if let Some(icon) = part(icon) {
-                            icon.show(false);
-                        }
-                    }
-                }
-            };
-            icons("bleeding_state", &d.bleeding_icons);
-            icons("radiation_state", &d.radiation_icons);
-            const SENSORS: [&str; 8] = [
-                "radia_sensor",
-                "acid_sensor",
-                "shock_sensor",
-                "fire_sensor",
-                "psi_sensor",
-                "wound_sensor",
-                "fire_wound_sensor",
-                "power_sensor",
-            ];
-            for (sensor, name) in d.sensors.iter().zip(SENSORS) {
-                if let Some(w) = xml_init::create_window(xml, name, state) {
-                    let _s2 = XmlScope::new(xml, xml.navigate_to_node(name, 0));
-                    *sensor.icon.borrow_mut() = xml_init::create_static(xml, "icon", Some(&*w), 0);
-                    sensor
-                        .magnitude
-                        .set(xml.read_attrib_flt("icon", 0, "magnitude", 100.0));
-                    *sensor.progress.borrow_mut() =
-                        xml_init::create_progress_bar(xml, "state_progress", Some(&*w));
-                }
-            }
-        }
+        init_characters(this, xml);
+        init_lists(this, xml);
+        init_buttons(this, xml);
+        init_actor_state(this, xml);
 
         // Sounds (`InitSounds`).
         init_sounds(d, xml);
@@ -2461,134 +2638,17 @@ pub trait ActorMenuExt: Window {
         sort_by_room(&mut ruck);
         let trade = d.trade.borrow().clone();
         if let Some(trade) = trade {
-            // `InitTradeMode`: the ruck in the trade's own list, and what's offered on the
-            // table. What they won't take is red (`ColorizeItem`).
-            d.actor_offer
-                .borrow_mut()
-                .retain(|i| i.borrow().place == Place::Ruck);
-            for i in &ruck {
-                add_to_list(
-                    d,
-                    if offered(&d.actor_offer, i) {
-                        ACTOR_TRADE_LIST
-                    } else {
-                        ACTOR_TRADE_BAG_LIST
-                    },
-                    Some(i),
-                );
-            }
-            // `InitPartnerInventoryContents`: their things, the bigger first, but for
-            // what's on the table.
-            let mut theirs = trade.items();
-            theirs.retain(|i| i.borrow().info.is_some());
-            d.partner_offer
-                .borrow_mut()
-                .retain(|i| theirs.iter().any(|t| same(t, i)));
-            sort_by_room(&mut theirs);
-            for i in &theirs {
-                add_to_list(
-                    d,
-                    if offered(&d.partner_offer, i) {
-                        PARTNER_TRADE_LIST
-                    } else {
-                        PARTNER_BAG_LIST
-                    },
-                    Some(i),
-                );
-            }
-            let (red, white) = (
-                color_argb(255, 255, 100, 100),
-                color_argb(255, 255, 255, 255),
-            );
-            for id in [
-                ACTOR_TRADE_BAG_LIST,
-                PISTOL_LIST,
-                AUTOMATIC_LIST,
-                OUTFIT_LIST,
-                HELMET_LIST,
-                DETECTOR_LIST,
-                BELT_LIST,
-            ] {
-                if let Some(l) = list(d, id) {
-                    for c in l.all_items() {
-                        if try_data::<InventoryCellData>(&*c).is_some() {
-                            let can = can_move_to_partner(d, cell_game_item(&*c).as_ref());
-                            c.set_texture_color(if can { white } else { red });
-                        }
-                    }
-                }
-            }
+            fill_trade_lists(d, &ruck, &*trade);
         } else {
             for i in &ruck {
                 add_to_list(d, BAG_LIST, Some(i));
             }
         }
-        // `InitDeadBodySearchMode`: their things, the bigger first too.
-        let search = d.search.borrow().clone();
-        if let Some(search) = search {
-            let mut theirs = search.items();
-            theirs.retain(|i| i.borrow().info.is_some());
-            sort_by_room(&mut theirs);
-            for i in &theirs {
-                add_to_list(d, DEAD_BODY_LIST, Some(i));
-            }
-        }
+        fill_search_list(d);
         {
             let actor = actor_ref.borrow();
-            let inv = &actor.inventory;
-            // The belt's free cells: as many as the outfit holds.
-            if let Some(belt) = list(d, BELT_LIST) {
-                belt.set_cells_capacity(Vec2i::new(
-                    inv.belt_width()
-                        .clamp(0, belt.ddl().max_capacity.get().x.max(1)),
-                    1,
-                ));
-            }
-            // An outfit with its own helmet locks the helmet's cell.
-            if let (Some(helmet), Some(catalogue)) = (list(d, HELMET_LIST), inv.catalogue()) {
-                let locked = inv.item_from_slot(OUTFIT_SLOT).is_some_and(|outfit| {
-                    !Ini::is_bool(&catalogue.string(
-                        &outfit.borrow().section,
-                        "helmet_avaliable",
-                        "true",
-                    ))
-                });
-                helmet.set_cells_capacity(if locked {
-                    Vec2i::new(0, 0)
-                } else {
-                    helmet.ddl().max_capacity.get()
-                });
-            }
-            // The quick slots: one cell each, with the first item of the section (its count
-            // shown).
-            if let Some(quick) = list(d, QUICK_LIST) {
-                for q in 0..4 {
-                    let Some(item) = actor.quick_slot_item(q) else {
-                        continue;
-                    };
-                    let cell: Wnd = InventoryCellItem::new(Some(&item));
-                    let r = quick.get_absolute_rect();
-                    quick.set_cell_item_at(
-                        &cell,
-                        Vec2::new(
-                            r.x1 + (q.wrapping_mul(
-                                quick.cell_size().x.wrapping_add(quick.cells_spacing().x),
-                            )) as f32
-                                + 1.0,
-                            r.y1 + 1.0,
-                        ),
-                    );
-                    let section = item.borrow().section.clone();
-                    let mut count = 0i32;
-                    for i in inv.all() {
-                        let i = i.borrow();
-                        if i.section == section {
-                            count = count.wrapping_add(i.portions.max(1));
-                        }
-                    }
-                    cell.set_count_text(&format!("x{}", count));
-                }
-            }
+            set_cell_limits(d, &actor.inventory);
+            fill_quick_list(d, &actor);
         }
         update_info(this);
     }
