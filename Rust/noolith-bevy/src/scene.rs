@@ -27,7 +27,8 @@ pub enum Blend {
     Opaque,
     /// Alpha test at X-Ray's alpha ref of 128.
     Mask,
-    Blend,
+    /// Alpha blend (glass, water).
+    Alpha,
     /// Added to the frame (glows, light shafts).
     Add,
     /// Multiplies the frame (wallmarks).
@@ -41,7 +42,7 @@ impl Blend {
             BlendMode::Masked => Blend::Mask,
             BlendMode::Translucent if material.flags & MATERIAL_ADDITIVE != 0 => Blend::Add,
             BlendMode::Translucent if material.flags & MATERIAL_MODULATE != 0 => Blend::Multiply,
-            BlendMode::Translucent => Blend::Blend,
+            BlendMode::Translucent => Blend::Alpha,
         }
     }
 }
@@ -74,7 +75,7 @@ impl Look {
             alpha_mode: match self.blend {
                 Blend::Opaque => AlphaMode::Opaque,
                 Blend::Mask => AlphaMode::Mask(0.5),
-                Blend::Blend => AlphaMode::Blend,
+                Blend::Alpha => AlphaMode::Blend,
                 Blend::Add => AlphaMode::Add,
                 Blend::Multiply => AlphaMode::Multiply,
             },
