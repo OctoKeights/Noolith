@@ -93,9 +93,21 @@ fn vertex(position: [f32; 3], normal: [f32; 3], uv: [f32; 2]) -> NmeshVertex {
     }
 }
 
-/// A quad of four corners in order round it, its front where (b - a) x
-/// (d - a) points: two clockwise triangles, as the converter writes them.
+/// A quad of four corners in order round it, facing the way of `normal`:
+/// two triangles clockwise seen from their front, as the converter writes
+/// them, whose front is where (b - a) x (d - a) points. Corners going round
+/// the other way are taken the other way round.
 fn quad(mesh: &mut Mesh, corners: [[f32; 3]; 4], normal: [f32; 3], repeat: f32) {
+    let [a, b, c, d] = corners;
+    let edge = |to: [f32; 3]| [to[0] - a[0], to[1] - a[1], to[2] - a[2]];
+    let (u, v) = (edge(b), edge(d));
+    let front = [
+        u[1] * v[2] - u[2] * v[1],
+        u[2] * v[0] - u[0] * v[2],
+        u[0] * v[1] - u[1] * v[0],
+    ];
+    let facing: f32 = front.iter().zip(normal).map(|(f, n)| f * n).sum();
+    let corners = if facing < 0.0 { [a, d, c, b] } else { corners };
     let first = mesh.vertices.len() as u32;
     let uvs = [[0.0, repeat], [repeat, repeat], [repeat, 0.0], [0.0, 0.0]];
     for (corner, uv) in corners.into_iter().zip(uvs) {
