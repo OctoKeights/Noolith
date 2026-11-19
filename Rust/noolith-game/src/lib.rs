@@ -33,7 +33,8 @@
 //! Stage 5, the sound:
 //!
 //! - [`sound`]: the game's sounds decoded and kept, their fading with
-//!   distance, and the footsteps of the surface underfoot.
+//!   distance, and the footsteps of the surface underfoot;
+//! - [`reverb`]: the sound environment round the listener, and its echo.
 
 #![forbid(unsafe_code)]
 
@@ -46,6 +47,7 @@ pub mod lamps;
 pub mod materials;
 pub mod player;
 pub mod progress;
+pub mod reverb;
 pub mod settings;
 pub mod sound;
 pub mod spawn;
