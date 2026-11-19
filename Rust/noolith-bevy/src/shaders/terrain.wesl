@@ -67,10 +67,10 @@ fn details(uv: vec2<f32>, mask: vec4<f32>) -> vec3<f32> {
 // The four details' bumps at a place, blended by the mask, in the tangent
 // space of the plane they're projected onto (X-Ray's normal in A, B and G).
 fn detail_bumps(uv: vec2<f32>, mask: vec4<f32>) -> vec3<f32> {
-    var normal = (textureSample(detail_bump_r, detail_sampler, uv).agb * 2.0 - 1.0) * mask.r
-        + (textureSample(detail_bump_g, detail_sampler, uv).agb * 2.0 - 1.0) * mask.g
-        + (textureSample(detail_bump_b, detail_sampler, uv).agb * 2.0 - 1.0) * mask.b
-        + (textureSample(detail_bump_a, detail_sampler, uv).agb * 2.0 - 1.0) * mask.a;
+    var normal = (textureSample(detail_bump_r, detail_sampler, uv).abg * 2.0 - 1.0) * mask.r
+        + (textureSample(detail_bump_g, detail_sampler, uv).abg * 2.0 - 1.0) * mask.g
+        + (textureSample(detail_bump_b, detail_sampler, uv).abg * 2.0 - 1.0) * mask.b
+        + (textureSample(detail_bump_a, detail_sampler, uv).abg * 2.0 - 1.0) * mask.a;
     normal = normalize(normal + vec3(0.0, 0.0, 0.0001));
     return normalize(mix(vec3(0.0, 0.0, 1.0), normal, f32(terrain.use_detail_bump)));
 }

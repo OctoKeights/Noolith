@@ -4,7 +4,7 @@
 //
 // X-Ray's *_bump keeps the normal in A, B and G and the gloss in R; its
 // *_bump# keeps the normal's error in R, G and B. As in X-Ray's sload.h:
-// normal = normalize(bump.agb + bump#.rgb - 1), gloss = bump.r squared. In
+// normal = normalize(bump.abg + bump#.rgb - 1), gloss = bump.r squared. In
 // X-Ray gloss is the strength of a fixed highlight, not a roughness map, so it
 // drives both the specular and the roughness, between their matte and glossy
 // values. The specular is Unreal's (0.5 is a reflectance of 4%).
@@ -67,7 +67,7 @@ fn fragment(
         if (surface.flags & USE_BUMP) != 0u {
             let bump = textureSample(bump_texture, bump_sampler, in.uv);
             let error = textureSample(bump_error_texture, bump_error_sampler, in.uv);
-            let normal = normalize(bump.agb + error.rgb - 1.0);
+            let normal = normalize(bump.abg + error.rgb - 1.0);
             let tbn = pbr_functions::calculate_tbn_mikktspace(pbr_input.world_normal, in.world_tangent);
             pbr_input.N = normalize(tbn * normal);
             let gloss = bump.r * bump.r;
