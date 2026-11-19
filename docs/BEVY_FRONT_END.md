@@ -54,7 +54,7 @@ Lines are those of the Unreal files on `unreal-last`, headers included.
 | `NoolithSettings` | 166 | Noolith's settings, saved | `noolith-game::settings`: `Settings.ini` in the user's settings folder (done) | 1 |
 | `NoolithMenuGameMode`, `NoolithLevelMenu`, `NoolithDebugHUD` | 918 | Noolith's own menu (Play, Install, Settings, Quit); the level picker; textures on screen | `menu.rs`, `ui.rs`, `level.rs`'s corner, `noolith-game::games` (done but for the picker's drop-down and the games' own main menus, stage 7); textures on screen with the console | 1, 9 |
 | `NoolithLoadingScreen`, `NoolithTestBootstrap`, `NoolithGameMode` | 642 | The loading screen; the level chosen at start (command line, menu) | `loading.rs`, the app's states in `main.rs` (done; the test models and commands with the tools) | 1, 9 |
-| `NoolithLevelActor`, `NoolithMeshLoader`, `NoolithTextureLoader`, `NoolithMeshInfo` | 2,471 | A level from `level.json`: cells, trees, collision, lights, `level.spawn` props and player start, static particles, zones | `scene.rs`, `level.rs` (cells, trees, their materials, lamps and grass done; collision, props, player start and static particles to come) | 2 |
+| `NoolithLevelActor`, `NoolithMeshLoader`, `NoolithTextureLoader`, `NoolithMeshInfo` | 2,471 | A level from `level.json`: cells, trees, collision, lights, `level.spawn` props and player start, static particles, zones | `noolith-game::spawn`, `scene.rs`, `level.rs` (cells, trees, their materials, lamps, grass, props and player start done; collision and static particles to come) | 2 |
 | `NoolithMaterialBuilder` | 1,088 | The base materials: opaque, masked, foliage, terrain (four detail textures by mask), water, glass, grass, sky, particles | `noolith-game::materials`, `materials.rs` and `shaders/` (done for the level's surfaces and the sky; particles in stage 8, the torch's light in stage 4) | 2 |
 | `NoolithLamp`, `NoolithTorch` | 376 | The level's lamps; the player's torch from `[torch_definition]` | `noolith-game::lamps`, `lamps.rs` (the lamps done; the torch with the player) | 2, 4 |
 | `NoolithGrass`, `NoolithGpuGrass`, `NoolithGrass.usf` | 931 | `level.details` placed round the camera in 16 m blocks, on the GPU | `noolith-game::grass`, `grass.rs` (done, placed on the CPU; swaying in the wind to come) | 2 |
@@ -145,14 +145,18 @@ When the game no longer needs the comparisons with the C++, the C++ core goes (S
       maps each frame for the view and for the light (`sky.rs`, `shaders/sky.wesl`), and the
       fog, Bevy's under its own lighting and a pass of our own under Solari (`fog.rs`);
     - Noolith's settings over the level (Escape), with Path tracing among them: the level is
-      drawn again as they change, from where the camera is.
+      drawn again as they change, from where the camera is;
+    - the props of `level.spawn` where they stand, and the camera at its player start, at
+      the eyes' height (`noolith-game::spawn`, `scene.rs`): items, physic objects and hanging
+      lamps stand still until the items and physics come, anomalies wait for stage 6, and
+      people and monsters come with the simulation.
   - Checked by CI: `--screenshot` takes a screenshot and quits, and CI draws a test level
     made of nothing from the games (`make_test_level` in `noolith-game`'s examples) with
     Solari and without, on Mesa's CPU Vulkan, and prints the pictures in its log.
-  - Still to come: the eye adaptation, the collision, the level's props and player start,
-    and its static particles.
+  - Still to come: the eye adaptation, the collision, and the static particles.
   - **Try:** a level with and without path tracing: the terrain's details, bumps on walls,
-    water, glass, leaves, the lamps indoors, and grass round the camera. The sky and the sun
+    water, glass, leaves, the lamps indoors, and grass round the camera. It starts at the
+    player start, with the level's props (boxes, barrels, furniture, items) about. The sky and the sun
     move with the game's clock (the Game time speed setting makes it faster), and the fog
     closes in with the weather.
 
@@ -207,7 +211,8 @@ Controls (Bevy's free camera):
 a GPU without ray tracing, or to compare the two.
 
 `--camera <x,y,z,yaw,pitch>` starts the camera at a place in the game's own space (metres, y
-up), turned to the right and up by degrees.
+up), turned to the right and up by degrees. Without it, the camera starts at the level's
+player start, or above the level if it has none.
 
 `--screenshot <file.png>` saves a screenshot of the level (or of the menu, with no level
 given) some seconds after it shows, once no shader is still compiling, and quits;

@@ -20,6 +20,7 @@ use noolith_data::mesh::{
 use noolith_data::texture::read_ntex;
 use noolith_game::grass::Grass;
 use noolith_game::materials::{self, Surface, TerrainShaders, TextureIndex};
+use noolith_game::spawn;
 use noolith_game::surfaces::Surfaces;
 
 use crate::grass::GrassScene;
@@ -125,6 +126,11 @@ pub struct LevelScene {
     pub lights: Vec<LevelLight>,
     /// The grass, if the level has any.
     pub grass: Option<GrassScene>,
+    /// Where the player's eyes are at the level's player start, if it has
+    /// one.
+    pub player_start: Option<Transform>,
+    /// How many props were placed, for the log.
+    pub props: usize,
     /// The corners of the cells' bounds.
     pub min: Vec3,
     pub max: Vec3,
@@ -439,12 +445,23 @@ fn sun_direction(unreal: Option<[f32; 3]>) -> Vec3 {
     }
 }
 
+/// How high the player's eyes are above where they stand: Unreal's
+/// character, whose capsule (90 cm half height) was put 10 cm above the
+/// ground with its eyes 70 cm above its middle, then fell
+/// (NoolithCharacter.cpp).
+pub const EYE_HEIGHT: f32 = 1.6;
+
 /// Reads a level of a converted game folder ("ConvertedData/cop_original")
-/// whole: every cell, and every tree where it stands. The collision cells are
+/// whole: every cell, every tree where it stands, and the props and player
+/// start of its level.spawn (`noolith_game::spawn`). The collision cells are
 /// left out: nothing walks yet.
 ///
-/// `progress` hears of each stage ("cells", "trees") with the items done and
-/// how many there are.
+/// Props are drawn where they stand. The items, physic objects and hanging
+/// lamps among them stay there too until the items and physics are ported;
+/// the anomalies come with theirs (stage 6).
+///
+/// `progress` hears of each stage ("cells", "trees", "props") with the items
+/// done and how many there are.
 pub fn load(
     root: &Path,
     level: &str,
@@ -489,6 +506,8 @@ pub fn load(
             sun: sun_direction(sun),
             lights: manifest.lights.clone(),
             grass: None,
+            player_start: None,
+            props: 0,
             min,
             max,
             problems,
@@ -535,6 +554,32 @@ pub fn load(
     }
 
     progress("trees", kinds, kinds);
+    if let Some(spawn) = spawn::read(root, level) {
+        builder.scene.player_start = spawn
+            .player_start
+            .map(|start| space::unreal_standing_view(start.position, start.yaw, EYE_HEIGHT));
+        // A model's mesh is read once, for every prop of it.
+        let groups = spawn.props.len();
+        for (done, group) in spawn.props.iter().enumerate() {
+            progress("props", done, groups);
+            let parts = builder.nmesh(root, &format!("{}.nmesh", group.model));
+            if parts.is_empty() {
+                continue;
+            }
+            builder.scene.props += group.instances.len();
+            for instance in &group.instances {
+                let transform = space::instance(instance);
+                for &(mesh, look) in &parts {
+                    builder.scene.pieces.push(Piece {
+                        mesh,
+                        look,
+                        transform,
+                    });
+                }
+            }
+        }
+        progress("props", groups, groups);
+    }
     builder.scene.grass = builder.grass(&folder, level);
     let missing = std::mem::take(&mut builder.missing_textures);
     if !missing.is_empty() {

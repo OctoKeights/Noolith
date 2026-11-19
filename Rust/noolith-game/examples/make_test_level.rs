@@ -9,7 +9,9 @@
 //!
 //! The level is a square of terrain 40 m across, with a hill and a pond of
 //! water, a brick box with X-Ray's bump maps, a pane of glass and a bush,
-//! under the sun and a lamp: one of each of the level's base materials. It is
+//! under the sun and a lamp: one of each of the level's base materials. Its
+//! level.spawn has the player's start and three brick crates, a model of their
+//! own. It is
 //! in the converter's space, as the converter writes levels: centimetres, X
 //! forward, Y right, Z up, and triangles clockwise seen from their front. The
 //! terrain's shader is in a shaders.xr of its own, holding only X-Ray's
@@ -396,6 +398,116 @@ fn cell() -> Mesh {
     ];
     compute_tangents(&mut mesh);
     mesh
+}
+
+/// A brick crate of 80 cm, standing on its middle, a model of its own
+/// (`meshes/dynamics/test/test_crate`) for the level's props.
+fn crate_model() -> Mesh {
+    let mut mesh = Mesh::default();
+    let (h, top) = (40.0, 80.0);
+    let faces = [
+        (
+            [[-h, -h, top], [h, -h, top], [h, h, top], [-h, h, top]],
+            [0.0, 0.0, 1.0],
+        ),
+        (
+            [[-h, h, 0.0], [-h, h, top], [-h, -h, top], [-h, -h, 0.0]],
+            [-1.0, 0.0, 0.0],
+        ),
+        (
+            [[h, -h, 0.0], [h, -h, top], [h, h, top], [h, h, 0.0]],
+            [1.0, 0.0, 0.0],
+        ),
+        (
+            [[-h, -h, 0.0], [-h, -h, top], [h, -h, top], [h, -h, 0.0]],
+            [0.0, -1.0, 0.0],
+        ),
+        (
+            [[h, h, 0.0], [h, h, top], [-h, h, top], [-h, h, 0.0]],
+            [0.0, 1.0, 0.0],
+        ),
+    ];
+    for (corners, normal) in faces {
+        quad(&mut mesh, corners, normal, 0.4);
+    }
+    section(&mut mesh, 0, 0);
+    mesh.materials = vec![material(
+        "default",
+        "textures/test/bricks",
+        BlendMode::Opaque,
+    )];
+    compute_tangents(&mut mesh);
+    mesh
+}
+
+/// A level.spawn packet as X-Ray writes one (`CSE_Abstract::Spawn_Write`):
+/// its section and name, where it is in X-Ray's space (metres) and how it's
+/// turned (radians: pitch, yaw, roll), then a state holding its model.
+fn spawn_packet(
+    id: u16,
+    section: &str,
+    position: [f32; 3],
+    angles: [f32; 3],
+    model: &str,
+) -> Vec<u8> {
+    let mut out = 1u16.to_le_bytes().to_vec(); // M_SPAWN
+    for text in [section, section] {
+        out.extend(text.as_bytes());
+        out.push(0);
+    }
+    out.extend([0, 0xFE]); // the game id and RP
+    for value in position.iter().chain(&angles) {
+        out.extend(value.to_le_bytes());
+    }
+    // Respawn time, id, parent, phantom, flags (M_SPAWN_VERSION), version,
+    // game type, script version, client data size and spawn id.
+    for value in [0u16, id, 0xFFFF, 0xFFFF, 1 << 5, 128, 1, 12, 0, id] {
+        out.extend(value.to_le_bytes());
+    }
+    let mut state = model.as_bytes().to_vec();
+    state.push(0);
+    out.extend(((state.len() + 2) as u16).to_le_bytes());
+    out.extend(state);
+    out
+}
+
+/// level.spawn: the player, 2 m behind the middle looking at the box, and
+/// three crates to its left, one of them turned.
+fn level_spawn() -> Vec<u8> {
+    [
+        chunk(0, &spawn_packet(0, "actor", [0.0, 0.0, -2.0], [0.0; 3], "")),
+        chunk(
+            1,
+            &spawn_packet(
+                1,
+                "test_crate",
+                [-2.5, 0.0, 4.0],
+                [0.0; 3],
+                "dynamics\\test\\test_crate",
+            ),
+        ),
+        chunk(
+            2,
+            &spawn_packet(
+                2,
+                "test_crate",
+                [-2.5, 0.8, 4.0],
+                [0.0, 0.5, 0.0],
+                "dynamics\\test\\test_crate",
+            ),
+        ),
+        chunk(
+            3,
+            &spawn_packet(
+                3,
+                "test_crate",
+                [-3.5, 0.0, 4.6],
+                [0.0, 0.3, 0.0],
+                "dynamics\\test\\test_crate",
+            ),
+        ),
+    ]
+    .concat()
 }
 
 /// X-Ray's `*_bump` of a height field (0..1 of a side, from 0..1): the
@@ -828,6 +940,11 @@ fn main() {
     let mesh = cell();
     let (min, max) = bounds(&mesh);
     write(&level.join("cell_0_0.nmesh"), &write_nmesh(&mesh));
+    write(&level.join("level.spawn"), &level_spawn());
+    write(
+        &game.join("meshes/dynamics/test/test_crate.nmesh"),
+        &write_nmesh(&crate_model()),
+    );
     let json = format!(
         "{{\"format\": \"noolith-level\", \"version\": 1, \"name\": \"test\", \"xrlcVersion\": 14, \
          \"cells\": [{{\"mesh\": \"cell_0_0.nmesh\", \"triangles\": {}, \"min\": {:?}, \"max\": \

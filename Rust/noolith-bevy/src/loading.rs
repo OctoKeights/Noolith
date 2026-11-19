@@ -296,6 +296,16 @@ fn finish_loading(
             for problem in &scene.problems {
                 warn!("Noolith: {problem}");
             }
+            debug!(
+                "Noolith: {} has {} props{}",
+                scene.name,
+                scene.props,
+                if scene.player_start.is_some() {
+                    ", and its player start"
+                } else {
+                    ""
+                }
+            );
             commands.insert_resource(Level(Some(scene)));
             next.set(AppState::Playing);
         }

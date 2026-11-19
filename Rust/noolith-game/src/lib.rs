@@ -20,6 +20,7 @@
 //!   surface under a point;
 //! - [`grass`]: the level's grass placed round the camera;
 //! - [`environment`]: the game's clock and weather.
+//! - [`spawn`]: the player start and the props of `level.spawn`.
 
 #![forbid(unsafe_code)]
 
@@ -31,4 +32,5 @@ pub mod lamps;
 pub mod materials;
 pub mod progress;
 pub mod settings;
+pub mod spawn;
 pub mod surfaces;

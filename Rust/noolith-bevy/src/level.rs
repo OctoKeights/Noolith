@@ -88,6 +88,8 @@ struct LevelData {
     looks: Vec<Look>,
     pieces: Vec<Piece>,
     lights: Vec<LevelLight>,
+    /// Where the player's eyes are at the player start.
+    player_start: Option<Transform>,
     sun: Vec3,
     min: Vec3,
     max: Vec3,
@@ -216,6 +218,7 @@ fn take_level(
         looks: scene.looks,
         pieces: scene.pieces,
         lights: scene.lights,
+        player_start: scene.player_start,
         sun: scene.sun,
         min: scene.min,
         max: scene.max,
@@ -264,7 +267,14 @@ fn spawn_level(
         );
     }
     spawned.0 = Some(settings);
-    let camera = cameras.iter().next().copied().or(start.0);
+    // Where the camera was, else where the command line put it, else the
+    // player start.
+    let camera = cameras
+        .iter()
+        .next()
+        .copied()
+        .or(start.0)
+        .or(data.player_start);
     for entity in &parts {
         commands.entity(entity).despawn();
     }
