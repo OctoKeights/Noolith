@@ -57,15 +57,15 @@ impl Default for ClockSettings {
 /// The weather's random choices: xorshift64*, as Unreal's `FMath::FRand` and
 /// X-Ray's `::Random` are each their own.
 #[derive(Clone, Debug)]
-struct Dice(u64);
+pub(crate) struct Dice(u64);
 
 impl Dice {
-    fn new(seed: u64) -> Dice {
+    pub(crate) fn new(seed: u64) -> Dice {
         Dice(seed | 1)
     }
 
     /// A number in 0..1.
-    fn roll(&mut self) -> f32 {
+    pub(crate) fn roll(&mut self) -> f32 {
         self.0 ^= self.0 >> 12;
         self.0 ^= self.0 << 25;
         self.0 ^= self.0 >> 27;

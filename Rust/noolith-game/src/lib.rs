@@ -29,6 +29,11 @@
 //!   and when a footstep falls;
 //! - [`torch`]: the player's torch as the game defines it, its beam lagging
 //!   the view.
+//!
+//! Stage 5, the sound:
+//!
+//! - [`sound`]: the game's sounds decoded and kept, their fading with
+//!   distance, and the footsteps of the surface underfoot.
 
 #![forbid(unsafe_code)]
 
@@ -42,6 +47,7 @@ pub mod materials;
 pub mod player;
 pub mod progress;
 pub mod settings;
+pub mod sound;
 pub mod spawn;
 pub mod surfaces;
 pub mod torch;
