@@ -6,12 +6,19 @@
 //! (NoolithTestBootstrap.cpp), on the `unreal-last` branch.
 //!
 //! `--screenshot <file.png> [--screenshot-after <seconds>]` asks for one; the
-//! wait is Unreal's eight seconds unless given.
+//! wait is Unreal's eight seconds unless given. The seconds count while the
+//! renderer has no pipelines still being compiled: on a slow GPU (CI's runs
+//! on the CPU) a shader can take longer to compile than the wait, and what
+//! uses it isn't drawn until it has.
 
 use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use bevy::prelude::*;
+use bevy::render::render_resource::PipelineCache;
 use bevy::render::view::screenshot::{Screenshot, ScreenshotCaptured, save_to_disk};
+use bevy::render::{Render, RenderApp, RenderSystems};
 
 use crate::AppState;
 
@@ -35,11 +42,23 @@ struct TestClock {
     taken: bool,
 }
 
+/// Whether the renderer had no pipelines waiting to be compiled, last frame:
+/// set in the render world, read in the main one.
+#[derive(Resource, Clone, Default)]
+struct PipelinesReady(Arc<AtomicBool>);
+
 pub struct TestRunPlugin;
 
 impl Plugin for TestRunPlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<TestClock>()
+        let ready = PipelinesReady::default();
+        if let Some(render) = app.get_sub_app_mut(RenderApp) {
+            render
+                .insert_resource(ready.clone())
+                .add_systems(Render, note_pipelines.in_set(RenderSystems::Cleanup));
+        }
+        app.insert_resource(ready)
+            .init_resource::<TestClock>()
             .add_systems(OnEnter(AppState::Menu), (start_clock, give_up))
             .add_systems(OnEnter(AppState::Playing), start_clock)
             .add_systems(Update, take_screenshot.run_if(resource_exists::<TestRun>));
@@ -66,15 +85,26 @@ fn give_up(run: Option<Res<TestRun>>, mut exit: MessageWriter<AppExit>) {
     }
 }
 
+fn note_pipelines(cache: Res<PipelineCache>, ready: Res<PipelinesReady>) {
+    let waiting = cache.waiting_pipelines().next().is_some();
+    ready.0.store(!waiting, Ordering::Relaxed);
+}
+
 fn take_screenshot(
     mut commands: Commands,
     run: Res<TestRun>,
     time: Res<Time>,
+    ready: Res<PipelinesReady>,
     mut clock: ResMut<TestClock>,
 ) {
     let Some(since) = clock.since else {
         return;
     };
+    // The wait starts again while shaders are being compiled.
+    if !ready.0.load(Ordering::Relaxed) {
+        clock.since = Some(time.elapsed_secs());
+        return;
+    }
     if clock.taken || time.elapsed_secs() - since < run.after {
         return;
     }
