@@ -63,8 +63,10 @@ const fn toggle(label: &'static str, name: &'static str, default: bool) -> Setti
     }
 }
 
-/// The settings, in the Settings page's order (`FNoolithSettings::All`).
+/// The settings, in the Settings page's order (`FNoolithSettings::All`), and
+/// the Bevy front end's own: Path tracing (Unreal had no Solari).
 pub const SETTINGS: &[Setting] = &[
+    toggle("Path tracing (Solari)", "noolith.PathTracing", true),
     slider("Field of view", "noolith.FOV", 60.0, 110.0, 75.0),
     slider(
         "Mouse sensitivity",
@@ -400,7 +402,7 @@ mod tests {
         settings.set("noolith.Clouds", 0.0);
         settings.add_game_folder("C:\\- Anomaly");
         let text = settings.to_text();
-        assert!(text.starts_with("[Noolith]\nnoolith.FOV=75.0\n"));
+        assert!(text.starts_with("[Noolith]\nnoolith.PathTracing=1.0\nnoolith.FOV=75.0\n"));
         assert!(text.contains("noolith.GrassDensity=0.45\n"));
         assert!(text.contains("noolith.Clouds=0.0\n"));
         assert!(text.ends_with("[Noolith.GameFolders]\nFolder=C:\\- Anomaly\n"));
