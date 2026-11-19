@@ -81,7 +81,9 @@ impl Plugin for GrassPlugin {
     fn build(&self, app: &mut App) {
         app.add_systems(
             Update,
-            place_grass.run_if(in_state(AppState::Playing).and(resource_exists::<LevelGrass>)),
+            place_grass
+                .run_if(in_state(AppState::Playing))
+                .run_if(resource_exists::<LevelGrass>),
         )
         .add_systems(OnExit(AppState::Playing), |mut commands: Commands| {
             commands.remove_resource::<LevelGrass>();
