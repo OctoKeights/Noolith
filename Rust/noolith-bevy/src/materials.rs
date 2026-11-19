@@ -237,7 +237,7 @@ pub fn draw(
 ) -> Drawn {
     let image = |index: Option<usize>| index.and_then(|index| images.get(index)).cloned();
     let base = standard(look, image(look.base));
-    let traced = (look.blend == Blend::Opaque).then(|| assets.standard.add(base.clone()));
+    let traced = look.traced().then(|| assets.standard.add(base.clone()));
     let (raster, casts_shadows) = match &look.kind {
         LookKind::Surface {
             bump: None,
@@ -402,7 +402,7 @@ fn terrain_layers(
     shininess: Shininess,
     image: &impl Fn(Option<usize>) -> Option<Handle<Image>>,
 ) -> TerrainLayers {
-    let [detail_r, detail_g, detail_b, detail_a] = terrain.details.map(|detail| image(detail));
+    let [detail_r, detail_g, detail_b, detail_a] = terrain.details.map(image);
     let bumps = terrain
         .detail_bumps
         .map(|bumps| bumps.map(|bump| image(Some(bump))));
