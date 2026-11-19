@@ -2,7 +2,10 @@
 
 use bevy::asset::RenderAssetUsages;
 use bevy::image::{Image, ImageAddressMode, ImageSampler, ImageSamplerDescriptor};
-use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
+use bevy::render::render_resource::{
+    Extent3d, TextureDataOrder, TextureDimension, TextureFormat, TextureViewDescriptor,
+    TextureViewDimension,
+};
 use noolith_data::texture::{Ntex, PixelFormat, TextureKind};
 
 /// The GPU format of a `.ntex`'s pixels, sRGB where the file says so.
@@ -38,22 +41,27 @@ fn mip_bytes(format: PixelFormat, width: u32, height: u32) -> u64 {
     }
 }
 
-/// A 2D `.ntex` as an image: its mips as the file has them, repeating as
-/// X-Ray's textures do. `None` for cube maps and volumes (not drawn yet), and
-/// for mips whose sizes aren't what the GPU takes for them (`read_ntex` has
-/// already seen that a block compressed texture is whole blocks).
+/// A 2D `.ntex` or a cube map as an image: its mips as the file has them,
+/// a 2D texture repeating as X-Ray's textures do and a cube's faces meeting
+/// at their edges. `None` for volumes (not drawn yet), and for mips whose
+/// sizes aren't what the GPU takes for them (`read_ntex` has already seen
+/// that a block compressed texture is whole blocks).
 pub fn image(ntex: Ntex) -> Option<Image> {
     let source = ntex.image;
-    if source.kind != TextureKind::Texture2D {
-        return None;
-    }
+    let cube = match source.kind {
+        TextureKind::Texture2D => false,
+        TextureKind::Cube if source.faces == 6 && source.width == source.height => true,
+        _ => return None,
+    };
+    let layers: u32 = if cube { 6 } else { 1 };
     let format = gpu_format(source.format, ntex.srgb)?;
-    // Each mip halves the one before it, as the GPU takes the data.
+    // Each mip halves the one before it, as the GPU takes the data, with a
+    // cube's six faces one after another.
     let mut expected = 0;
     for (level, mip) in source.mips.iter().enumerate() {
         let width = (source.width >> level).max(1);
         let height = (source.height >> level).max(1);
-        let bytes = mip_bytes(source.format, width, height);
+        let bytes = mip_bytes(source.format, width, height) * u64::from(layers);
         if (mip.width, mip.height) != (width, height) || mip.data_size != bytes {
             return None;
         }
@@ -65,7 +73,7 @@ pub fn image(ntex: Ntex) -> Option<Image> {
     let size = Extent3d {
         width: source.width,
         height: source.height,
-        depth_or_array_layers: 1,
+        depth_or_array_layers: layers,
     };
     let mut image = Image::new_uninit(
         size,
@@ -75,9 +83,21 @@ pub fn image(ntex: Ntex) -> Option<Image> {
     );
     image.texture_descriptor.mip_level_count = source.mips.len() as u32;
     image.data = Some(source.data);
+    let address_mode = if cube {
+        // The .ntex keeps each mip's faces together.
+        image.data_order = TextureDataOrder::MipMajor;
+        image.texture_view_descriptor = Some(TextureViewDescriptor {
+            dimension: Some(TextureViewDimension::Cube),
+            ..TextureViewDescriptor::default()
+        });
+        ImageAddressMode::ClampToEdge
+    } else {
+        ImageAddressMode::Repeat
+    };
     image.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
-        address_mode_u: ImageAddressMode::Repeat,
-        address_mode_v: ImageAddressMode::Repeat,
+        address_mode_u: address_mode,
+        address_mode_v: address_mode,
+        address_mode_w: address_mode,
         anisotropy_clamp: 16,
         ..ImageSamplerDescriptor::linear()
     });
@@ -140,8 +160,31 @@ mod tests {
         let mut odd = bc1(16);
         odd.image.mips[1].width = 7;
         assert!(image(odd).is_none());
+        let mut volume = bc1(16);
+        volume.image.kind = TextureKind::Volume;
+        assert!(image(volume).is_none());
+    }
+
+    #[test]
+    fn a_cube_map_keeps_its_faces_mip_by_mip() {
         let mut cube = bc1(16);
         cube.image.kind = TextureKind::Cube;
-        assert!(image(cube).is_none());
+        cube.image.faces = 6;
+        // One face's data isn't a cube's.
+        assert!(image(cube.clone()).is_none());
+        for mip in &mut cube.image.mips {
+            mip.data_size *= 6;
+        }
+        let bytes = cube.image.data.len();
+        cube.image.data.resize(bytes * 6, 0);
+        let image = image(cube).unwrap();
+        assert_eq!(image.texture_descriptor.size.depth_or_array_layers, 6);
+        assert_eq!(image.data_order, TextureDataOrder::MipMajor);
+        assert_eq!(
+            image
+                .texture_view_descriptor
+                .and_then(|view| view.dimension),
+            Some(TextureViewDimension::Cube)
+        );
     }
 }
