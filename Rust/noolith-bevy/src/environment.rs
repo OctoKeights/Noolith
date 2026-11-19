@@ -10,8 +10,8 @@
 //!   weather's hemisphere colour times the sky, as Unreal's sky light took it
 //!   from its sky dome;
 //! - the fog: linear from X-Ray's fog_near, full at its fog_far stretched by
-//!   the Fog setting (Unreal's noolith.FogScale), in the fog's colour. It is
-//!   Bevy's distance fog, which only Bevy's own lighting draws so far.
+//!   the Fog setting (Unreal's noolith.FogScale), in the fog's colour: Bevy's
+//!   distance fog under its own lighting, and `fog.rs` under Solari.
 //!
 //! A sky or fog of 1 is as bright as a white surface in a sun of 1 (SUN_LUX
 //! / pi cd/m²), as on X-Ray's screen, where they and the lit level are on
@@ -28,6 +28,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use bevy::asset::RenderAssetUsages;
 use bevy::camera::Exposure;
+use bevy::ecs::component::Mutable;
 use bevy::pbr::{DistanceFog, FogFalloff};
 use bevy::prelude::*;
 use bevy::render::render_resource::{
@@ -38,8 +39,9 @@ use noolith_data::weather::{WeatherMix, WeatherVec3};
 use noolith_game::environment::{ClockSettings, Environment};
 use noolith_game::materials::texture_key;
 
+use crate::fog::GameFog;
 use crate::game_menu::GameMenu;
-use crate::level::{LevelPart, SUN_LUX};
+use crate::level::{LevelPart, Rendering, SUN_LUX};
 use crate::loading::LevelChoice;
 use crate::shell::Shell;
 use crate::sky::{GameSky, SKY_FORMAT, SkyUniform};
@@ -230,7 +232,7 @@ fn vector(colour: WeatherVec3) -> Vec3 {
 /// What a sky, fog or light of 1 is: a white surface in a sun of 1.
 const SKY_LUMINANCE: f32 = SUN_LUX / PI;
 
-/// The level's camera, with its fog and exposure.
+/// The level's camera, with its fogs, exposure and projection.
 type LevelCameras<'w, 's> = Query<
     'w,
     's,
@@ -249,6 +251,7 @@ fn run_environment(
     mut commands: Commands,
     mut level: ResMut<LevelEnvironment>,
     shell: Res<Shell>,
+    rendering: Res<Rendering>,
     menu: Res<GameMenu>,
     time: Res<Time>,
     mut images: ResMut<Assets<Image>>,
@@ -290,33 +293,65 @@ fn run_environment(
         None => commands.remove_resource::<GameSky>(),
     }
 
-    let scale = shell.settings.get("noolith.FogScale");
-    for (camera, fog, exposure) in &mut cameras {
-        if scale <= 0.0 {
-            if fog.is_some() {
-                commands.entity(camera).remove::<DistanceFog>();
-            }
-            continue;
+    let fog_scale = shell.settings.get("noolith.FogScale");
+    for (camera, distance_fog, traced_fog, exposure, projection) in &mut cameras {
+        let fog = (fog_scale > 0.0).then(|| {
+            // Mixed into light already exposed.
+            let exposure = exposure.copied().unwrap_or_default().exposure();
+            let colour = vector(mix.fog_color) * SKY_LUMINANCE * exposure;
+            let span = (mix.fog_far - mix.fog_near).max(1.0) / fog_scale;
+            (colour, mix.fog_near, mix.fog_near + span)
+        });
+        // Bevy's own lighting fogs the level as it draws it; Solari's
+        // doesn't, and fog.rs does it after.
+        let distance = fog
+            .filter(|_| rendering.raster)
+            .map(|(colour, start, end)| DistanceFog {
+                color: Color::linear_rgb(colour.x, colour.y, colour.z),
+                directional_light_color: Color::NONE,
+                directional_light_exponent: 8.0,
+                falloff: FogFalloff::Linear { start, end },
+            });
+        let traced = fog
+            .filter(|_| !rendering.raster)
+            .map(|(colour, start, end)| {
+                let (near, scale) = match projection {
+                    Some(Projection::Perspective(perspective)) => {
+                        let y = 1.0 / (perspective.fov / 2.0).tan();
+                        let x = y / perspective.aspect_ratio;
+                        (perspective.near, Vec2::new(x, y))
+                    }
+                    _ => (0.1, Vec2::ONE),
+                };
+                GameFog {
+                    colour,
+                    start,
+                    end,
+                    near,
+                    scale,
+                }
+            });
+        let mut entity = commands.entity(camera);
+        replace(&mut entity, distance_fog, distance);
+        replace(&mut entity, traced_fog, traced);
+    }
+}
+
+/// Sets a component of an entity's, gives it one, or takes it away.
+fn replace<C: Component<Mutability = Mutable>>(
+    entity: &mut EntityCommands,
+    current: Option<Mut<C>>,
+    wanted: Option<C>,
+) {
+    match (current, wanted) {
+        (Some(mut current), Some(wanted)) => *current = wanted,
+        (None, Some(wanted)) => {
+            entity.insert(wanted);
         }
-        // Bevy mixes the fog into light already exposed.
-        let exposure = exposure.copied().unwrap_or_default().exposure();
-        let colour = vector(mix.fog_color) * SKY_LUMINANCE * exposure;
-        let span = (mix.fog_far - mix.fog_near).max(1.0) / scale;
-        let wanted = DistanceFog {
-            color: Color::linear_rgb(colour.x, colour.y, colour.z),
-            directional_light_color: Color::NONE,
-            directional_light_exponent: 8.0,
-            falloff: FogFalloff::Linear {
-                start: mix.fog_near,
-                end: mix.fog_near + span,
-            },
-        };
-        match fog {
-            Some(mut fog) => *fog = wanted,
-            None => {
-                commands.entity(camera).insert(wanted);
-            }
+        (Some(_), None) => {
+            entity.remove::<C>();
         }
+        (None, None) => {}
     }
 }
 
