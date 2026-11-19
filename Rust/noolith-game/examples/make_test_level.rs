@@ -9,10 +9,11 @@
 //!
 //! The level is a square of terrain 40 m across, with a hill and a pond of
 //! water, a brick box with X-Ray's bump maps, a pane of glass and a bush,
-//! under the sun: one of each of the level's base materials. It is in the
-//! converter's space, as the converter writes levels: centimetres, X forward,
-//! Y right, Z up, and triangles clockwise seen from their front. The terrain's
-//! shader is in a shaders.xr of its own, holding only X-Ray's terrain blender.
+//! under the sun and a lamp: one of each of the level's base materials. It is
+//! in the converter's space, as the converter writes levels: centimetres, X
+//! forward, Y right, Z up, and triangles clockwise seen from their front. The
+//! terrain's shader is in a shaders.xr of its own, holding only X-Ray's
+//! terrain blender.
 
 use std::fs;
 use std::path::Path;
@@ -540,7 +541,8 @@ fn main() {
          \"cells\": [{{\"mesh\": \"cell_0_0.nmesh\", \"triangles\": {}, \"min\": {:?}, \"max\": \
          {:?}}}], \"trees\": [], \"collision\": [], \"lights\": [{{\"type\": 3, \"color\": [1, 1, \
          1], \"position\": [0, 0, 0], \"direction\": [0.3, 0.5, -0.8], \"range\": 0, \
-         \"controller\": 1}}]}}\n",
+         \"controller\": 1}}, {{\"type\": 1, \"color\": [2.0, 1.6, 1.0], \"position\": [600, \
+         300, 250], \"direction\": [0, 0, -1], \"range\": 800, \"controller\": 2}}]}}\n",
         mesh.indices.len() / 3,
         min,
         max
