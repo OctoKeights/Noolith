@@ -97,11 +97,15 @@ fn init_fog_pipeline(
     commands.insert_resource(FogPipeline { layout, pipeline });
 }
 
+/// The cameras, as the render world has them, with their fogs.
+type FogCameras<'w, 's> = Extract<
+    'w,
+    's,
+    Query<'static, 'static, (RenderEntity, Option<&'static GameFog>), With<Camera3d>>,
+>;
+
 /// Each camera's fog, or none.
-fn extract_fog(
-    mut commands: Commands,
-    cameras: Extract<Query<(RenderEntity, Option<&GameFog>), With<Camera3d>>>,
-) {
+fn extract_fog(mut commands: Commands, cameras: FogCameras) {
     for (entity, fog) in &cameras {
         match fog {
             Some(fog) => commands.entity(entity).try_insert(*fog),
