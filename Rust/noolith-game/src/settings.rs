@@ -65,12 +65,14 @@ const fn toggle(label: &'static str, name: &'static str, default: bool) -> Setti
 
 /// The settings, in the Settings page's order (`FNoolithSettings::All`), and
 /// the Bevy front end's own: Path tracing (Unreal had no Solari), Eye
-/// adaptation (Unreal's was always on), and Exposure, Unreal's
-/// `noolith.Exposure` console variable, which its page didn't show.
+/// adaptation (Unreal's was always on), and Exposure, as Unreal's
+/// `noolith.Exposure` console variable was, which its page didn't show. Its
+/// 0 is X-Ray's own brightness (the front end's exposure.rs), not Unreal's,
+/// whose default was -0.5.
 pub const SETTINGS: &[Setting] = &[
     toggle("Path tracing (Solari)", "noolith.PathTracing", true),
     toggle("Eye adaptation", "noolith.EyeAdaptation", true),
-    slider("Exposure (stops)", "noolith.Exposure", -3.0, 3.0, -0.5),
+    slider("Exposure (stops)", "noolith.Exposure", -3.0, 3.0, 0.0),
     slider("Field of view", "noolith.FOV", 60.0, 110.0, 75.0),
     slider(
         "Mouse sensitivity",
@@ -408,7 +410,7 @@ mod tests {
         let text = settings.to_text();
         assert!(text.starts_with(
             "[Noolith]\nnoolith.PathTracing=1.0\nnoolith.EyeAdaptation=1.0\n\
-             noolith.Exposure=-0.5\nnoolith.FOV=75.0\n"
+             noolith.Exposure=0.0\nnoolith.FOV=75.0\n"
         ));
         assert!(text.contains("noolith.GrassDensity=0.45\n"));
         assert!(text.contains("noolith.Clouds=0.0\n"));

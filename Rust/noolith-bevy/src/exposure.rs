@@ -1,20 +1,28 @@
 //! Unreal's eye adaptation: the port of the exposure Noolith had Unreal
 //! give the level. That was Unreal's own auto exposure, its luminance range
 //! extended (Config/DefaultEngine.ini on the `unreal-last` branch), with the
-//! bias of `noolith.Exposure` (NoolithEnvironment.cpp), -0.5 stops.
+//! bias of `noolith.Exposure` (NoolithEnvironment.cpp).
 //!
 //! Bevy's auto exposure works as Unreal's does, and is set as Unreal's
 //! defaults were: a histogram of the view's light leaving out its darkest and
 //! brightest 10%, adapting at 3 stops a second to brighter scenes and 1 to
-//! darker ones, slowing over the last 1.5. Unreal brings the average to 18%
-//! grey and then applies the bias; Bevy brings it to 1, so its compensation
-//! is log2(0.18) plus the bias. The histogram reaches 8 stops either side of
-//! the light the camera's fixed exposure makes 1: down to the dimmest light
-//! Unreal's histogram took (2^-8 cd/m²), which nights near.
+//! darker ones, slowing over the last 1.5. The histogram reaches 8 stops
+//! either side of the light the camera's fixed exposure makes 1: down to the
+//! dimmest light Unreal's histogram took (2^-8 cd/m²), which nights near.
 //!
-//! With Eye adaptation off, the camera keeps its fixed exposure, the bias
-//! added. The tonemapping that follows is ACES, as Unreal's filmic
-//! tonemapper's is (`level.rs`).
+//! Where it brings the average light is X-Ray's own brightness. Unreal
+//! brought it to 18% grey, then half a stop below (noolith.Exposure's
+//! default), under a sky dome pi / 10 as bright as this one. Here that made
+//! an afternoon on the test level look like dusk, its grass and sky over two
+//! stops darker than X-Ray draws them. So the average goes to 0.6 (about 1.7
+//! stops above 18% grey), which brings them to about 55% and 70% grey on
+//! screen, as on X-Ray's; Bevy brings it to 1, so its compensation is
+//! log2(0.6). The Exposure setting moves it from there, as noolith.Exposure
+//! did.
+//!
+//! With Eye adaptation off, the camera keeps its fixed exposure, the
+//! setting's stops added. The tonemapping that follows is ACES, as Unreal's
+//! filmic tonemapper's is (`level.rs`).
 
 use bevy::camera::Exposure;
 use bevy::curve::LinearSpline;
@@ -27,8 +35,8 @@ use crate::AppState;
 use crate::level::{EV100, LevelPart};
 use crate::shell::Shell;
 
-/// Where Unreal's eye adaptation brings the average light: 18% grey.
-const MIDDLE_GREY: f32 = 0.18;
+/// Where eye adaptation brings the average light: X-Ray's brightness.
+const AVERAGE: f32 = 0.6;
 
 pub struct ExposurePlugin;
 
@@ -63,9 +71,9 @@ fn constant(stops: f32) -> AutoExposureCompensationCurve {
     AutoExposureCompensationCurve::from_curve(curve).unwrap_or_default()
 }
 
-/// The compensation for a bias, in stops.
+/// The compensation for the player's stops.
 fn compensation_for(bias: f32) -> f32 {
-    MIDDLE_GREY.log2() + bias
+    AVERAGE.log2() + bias
 }
 
 /// The level's camera, with its exposure and eye adaptation.
@@ -120,9 +128,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_average_goes_to_unreals_grey_with_the_bias() {
+    fn the_average_goes_to_x_rays_brightness_and_the_players_stops() {
         // Bevy brings the average light to 2^compensation.
-        assert!((compensation_for(0.0).exp2() - 0.18).abs() < 1e-6);
-        assert!((compensation_for(-0.5).exp2() - 0.18 / 2f32.sqrt()).abs() < 1e-6);
+        assert!((compensation_for(0.0).exp2() - 0.6).abs() < 1e-6);
+        assert!((compensation_for(-1.0).exp2() - 0.3).abs() < 1e-6);
     }
 }
