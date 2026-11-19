@@ -1,0 +1,592 @@
+//! What the level is made of underfoot: the X-Ray game materials
+//! (gamemtl.xr) of its collision, and the surface under any point. The port of
+//! `UNoolithSurfaceSubsystem` and `NoolithRemovePassableTriangles`
+//! (NoolithSurfaces.cpp), on the `unreal-last` branch.
+//!
+//! The converter writes each collision cell (levels/<name>/
+//! collision_<x>_<y>.nmesh) with one section per game material
+//! ("gamemtl:<id>"). The cells are read on first use and kept in a 2 m grid,
+//! so finding the surface under a foot or a blade of grass is a few triangle
+//! tests and needs no physics. For placing grass and, later, footsteps. All in
+//! the converter's space (cm, Z up).
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+
+use noolith_data::game_materials::{GameMaterial, GameMaterialLibrary};
+use noolith_data::mesh::{Mesh, read_nmesh};
+
+/// The converter's level cells, 100 m (cm).
+pub const CELL_SIZE: f32 = 10000.0;
+/// The lookup grid inside a cell, 2 m (cm).
+const BUCKET: f32 = 200.0;
+/// How far into a neighbouring cell a triangle may reach: triangles belong
+/// to the cell holding their centre (cm).
+const NEIGHBOUR_REACH: f32 = 3000.0;
+
+/// Which surfaces `find_surface` looks through.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Skip {
+    None,
+    /// Bushes, water...: what you walk through (grass placement).
+    Passable,
+    /// Invisible walls only, as the actor's material pick (footsteps: water
+    /// and bushes count).
+    ActorObstacle,
+}
+
+/// What's under a point: the level's collision triangle and its game
+/// material.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SurfaceHit {
+    /// cm.
+    pub ground_z: f32,
+    /// Its index in gamemtl.xr.
+    pub material: Option<usize>,
+    /// "materials\earth".
+    pub material_name: String,
+    /// Bushes and other things you walk through.
+    pub passable: bool,
+    pub liquid: bool,
+}
+
+/// The game material a collision section's shader names ("gamemtl:<id>",
+/// level.cform keeping the material's id), as an index in the library.
+pub fn material_of_shader(shader: &str, library: &GameMaterialLibrary) -> Option<usize> {
+    let id = shader.strip_prefix("gamemtl:")?;
+    library.index_of_id(atoi(id))
+}
+
+/// `FCString::Atoi`: the leading number of a text, 0 if there is none.
+fn atoi(text: &str) -> u32 {
+    let text = text.trim_start();
+    let (negative, digits) = match text.strip_prefix('-') {
+        Some(rest) => (true, rest),
+        None => (false, text.strip_prefix('+').unwrap_or(text)),
+    };
+    let value = digits
+        .bytes()
+        .take_while(u8::is_ascii_digit)
+        .fold(0i64, |value, digit| {
+            (value * 10 + i64::from(digit - b'0')).min(i64::from(u32::MAX))
+        });
+    let value = if negative { -value } else { value };
+    value as i32 as u32
+}
+
+/// Removes the triangles of walk-through game materials (bushes, grass:
+/// "passable" in gamemtl.xr) from a collision cell, as X-Ray lets the player
+/// and NPCs walk through them. Returns the number of triangles removed.
+pub fn remove_passable_triangles(collision: &mut Mesh, library: &GameMaterialLibrary) -> usize {
+    let materials = library.materials();
+    let mut kept = Vec::with_capacity(collision.indices.len());
+    let mut sections = Vec::new();
+    let mut removed = 0;
+    for section in &collision.sections {
+        let passable = collision
+            .materials
+            .get(section.material_index as usize)
+            .and_then(|material| material_of_shader(&material.shader, library))
+            .and_then(|index| materials.get(index))
+            .is_some_and(|material| material.flags & GameMaterial::PASSABLE != 0);
+        let first = section.first_index as usize;
+        let end = (first + section.index_count as usize).min(collision.indices.len());
+        let indices = collision.indices.get(first..end).unwrap_or_default();
+        if passable {
+            removed += indices.len() / 3;
+            continue;
+        }
+        let mut out = *section;
+        out.first_index = kept.len() as u32;
+        kept.extend_from_slice(indices);
+        out.index_count = kept.len() as u32 - out.first_index;
+        sections.push(out);
+    }
+    collision.indices = kept;
+    collision.sections = sections;
+    removed
+}
+
+/// One collision cell, in a grid of 2 m buckets of the triangles over them.
+#[derive(Default)]
+struct Cell {
+    positions: Vec<[f32; 3]>,
+    indices: Vec<u32>,
+    /// Each triangle's game material.
+    materials: Vec<Option<usize>>,
+    min: [f32; 2],
+    size_x: i32,
+    size_y: i32,
+    grid: Vec<Vec<u32>>,
+}
+
+impl Cell {
+    fn triangle(&self, t: u32) -> [[f32; 3]; 3] {
+        let t = t as usize * 3;
+        [0, 1, 2].map(|k| self.positions[self.indices[t + k] as usize])
+    }
+
+    /// The bucket of a point, if it is in the cell's grid.
+    fn bucket(&self, x: f32, y: f32) -> Option<&[u32]> {
+        let gx = ((x - self.min[0]) / BUCKET).floor() as i32;
+        let gy = ((y - self.min[1]) / BUCKET).floor() as i32;
+        if gx < 0 || gy < 0 || gx >= self.size_x || gy >= self.size_y {
+            return None;
+        }
+        self.grid
+            .get((gy * self.size_x + gx) as usize)
+            .map(Vec::as_slice)
+    }
+}
+
+/// The surfaces of a level.
+pub struct Surfaces {
+    level_dir: PathBuf,
+    library: Option<GameMaterialLibrary>,
+    /// "default" in gamemtl.xr, for triangles that name none.
+    default_material: Option<usize>,
+    cells: HashMap<(i32, i32), Cell>,
+    /// Whether any cell read named its materials.
+    pub has_materials: bool,
+    /// What couldn't be read, for the log.
+    pub problems: Vec<String>,
+}
+
+impl Surfaces {
+    /// The surfaces of a level's folder, with the game materials of the
+    /// converted game's folder. Without a gamemtl.xr there are no materials
+    /// (and footsteps use one sound).
+    pub fn new(game_dir: &Path, level_dir: &Path) -> Surfaces {
+        let mut problems = Vec::new();
+        let file = game_dir.join("gamemtl.xr");
+        let library = match std::fs::read(&file) {
+            Ok(bytes) => {
+                let mut library = GameMaterialLibrary::default();
+                match library.load(&bytes) {
+                    Ok(()) => Some(library),
+                    Err(error) => {
+                        problems.push(format!("gamemtl.xr: {error}"));
+                        None
+                    }
+                }
+            }
+            Err(_) => {
+                problems.push(format!(
+                    "{} not found; no surface materials (footsteps use one sound)",
+                    file.display()
+                ));
+                None
+            }
+        };
+        Surfaces::with_library(level_dir, library, problems)
+    }
+
+    /// The surfaces of a level's folder with game materials already read.
+    pub fn with_library(
+        level_dir: &Path,
+        library: Option<GameMaterialLibrary>,
+        problems: Vec<String>,
+    ) -> Surfaces {
+        Surfaces {
+            level_dir: level_dir.to_owned(),
+            default_material: library
+                .as_ref()
+                .and_then(|library| library.index_of("default")),
+            library,
+            cells: HashMap::new(),
+            has_materials: false,
+            problems,
+        }
+    }
+
+    pub fn library(&self) -> Option<&GameMaterialLibrary> {
+        self.library.as_ref()
+    }
+
+    /// A game material by its index.
+    pub fn material(&self, index: usize) -> Option<&GameMaterial> {
+        self.library.as_ref()?.materials().get(index)
+    }
+
+    /// A collision cell, read the first time it is asked for.
+    fn cell(&mut self, x: i32, y: i32) -> &Cell {
+        if !self.cells.contains_key(&(x, y)) {
+            let cell = self.read_cell(x, y);
+            self.cells.insert((x, y), cell);
+        }
+        &self.cells[&(x, y)]
+    }
+
+    fn read_cell(&mut self, x: i32, y: i32) -> Cell {
+        let file = self.level_dir.join(format!("collision_{x}_{y}.nmesh"));
+        let Ok(bytes) = std::fs::read(&file) else {
+            return Cell::default(); // nothing in this cell
+        };
+        let mesh = match read_nmesh(&bytes) {
+            Ok(mesh) => mesh,
+            Err(error) => {
+                self.problems.push(format!("{}: {error}", file.display()));
+                return Cell::default();
+            }
+        };
+        let mut cell = Cell {
+            positions: mesh.vertices.iter().map(|vertex| vertex.position).collect(),
+            materials: vec![self.default_material; mesh.indices.len() / 3],
+            indices: mesh.indices,
+            ..Cell::default()
+        };
+        for section in &mesh.sections {
+            let mut material = self.default_material;
+            if let Some(shader) = mesh
+                .materials
+                .get(section.material_index as usize)
+                .map(|material| material.shader.as_str())
+                && shader.starts_with("gamemtl:")
+            {
+                material = self
+                    .library
+                    .as_ref()
+                    .and_then(|library| material_of_shader(shader, library))
+                    .or(self.default_material);
+                self.has_materials = true;
+            }
+            let first = section.first_index as usize / 3;
+            let count = section.index_count as usize / 3;
+            let end = (first + count).min(cell.materials.len());
+            for triangle in cell.materials.get_mut(first..end).unwrap_or_default() {
+                *triangle = material;
+            }
+        }
+
+        // Bucket the triangles by their 2D bounds.
+        if cell.positions.is_empty() {
+            return cell;
+        }
+        let mut min = [f32::INFINITY; 2];
+        let mut max = [f32::NEG_INFINITY; 2];
+        for p in &cell.positions {
+            for k in 0..2 {
+                min[k] = min[k].min(p[k]);
+                max[k] = max[k].max(p[k]);
+            }
+        }
+        cell.min = min;
+        cell.size_x = (((max[0] - min[0]) / BUCKET).ceil() as i32 + 1).max(1);
+        cell.size_y = (((max[1] - min[1]) / BUCKET).ceil() as i32 + 1).max(1);
+        cell.grid = vec![Vec::new(); (cell.size_x * cell.size_y) as usize];
+        let triangles = (cell.indices.len() / 3) as u32;
+        for t in 0..triangles {
+            let [a, b, c] = cell.triangle(t);
+            let span = |k: usize| {
+                let low = ((a[k].min(b[k]).min(c[k]) - min[k]) / BUCKET).floor() as i32;
+                let high = ((a[k].max(b[k]).max(c[k]) - min[k]) / BUCKET).floor() as i32;
+                (low, high)
+            };
+            let ((x0, x1), (y0, y1)) = (span(0), span(1));
+            for gy in y0.max(0)..=y1.min(cell.size_y - 1) {
+                for gx in x0.max(0)..=x1.min(cell.size_x - 1) {
+                    cell.grid[(gy * cell.size_x + gx) as usize].push(t);
+                }
+            }
+        }
+        cell
+    }
+
+    /// What a triangle's game material is: its flags and name.
+    fn hit(&self, ground_z: f32, material: Option<usize>) -> SurfaceHit {
+        let found = material.and_then(|index| self.material(index));
+        let flags = found.map_or(0, |material| material.flags);
+        SurfaceHit {
+            ground_z,
+            material,
+            material_name: found
+                .map(|material| material.name.clone())
+                .unwrap_or_default(),
+            passable: flags & GameMaterial::PASSABLE != 0,
+            liquid: flags & GameMaterial::LIQUID != 0,
+        }
+    }
+
+    /// The highest surface of a cell at (x, y) between `top` and `bottom`.
+    /// `QueryCell`.
+    fn query_cell(
+        &mut self,
+        key: (i32, i32),
+        point: [f32; 3],
+        top: f32,
+        bottom: f32,
+        skip: Skip,
+    ) -> Option<SurfaceHit> {
+        self.cell(key.0, key.1);
+        let cell = &self.cells[&key];
+        let (px, py) = (point[0], point[1]);
+        let mut best: Option<(f32, Option<usize>)> = None;
+        for &t in cell.bucket(px, py)? {
+            let [a, b, c] = cell.triangle(t);
+            let d = (b[1] - c[1]) * (a[0] - c[0]) + (c[0] - b[0]) * (a[1] - c[1]);
+            if d.abs() < 1.0 {
+                continue; // vertical (a wall) or degenerate
+            }
+            let u = ((b[1] - c[1]) * (px - c[0]) + (c[0] - b[0]) * (py - c[1])) / d;
+            let v = ((c[1] - a[1]) * (px - c[0]) + (a[0] - c[0]) * (py - c[1])) / d;
+            let w = 1.0 - u - v;
+            if u < -1e-4 || v < -1e-4 || w < -1e-4 {
+                continue;
+            }
+            let z = u * a[2] + v * b[2] + w * c[2];
+            if z > top || z < bottom || best.is_some_and(|(best, _)| z <= best) {
+                continue;
+            }
+            let material = cell
+                .materials
+                .get(t as usize)
+                .copied()
+                .unwrap_or(self.default_material);
+            let flags = material
+                .and_then(|index| self.material(index))
+                .map_or(0, |material| material.flags);
+            let skipped = match skip {
+                Skip::None => false,
+                Skip::Passable => flags & GameMaterial::PASSABLE != 0,
+                Skip::ActorObstacle => flags & GameMaterial::ACTOR_OBSTACLE != 0,
+            };
+            if !skipped {
+                best = Some((z, material));
+            }
+        }
+        best.map(|(z, material)| self.hit(z, material))
+    }
+
+    /// The highest level surface at (x, y) between z + `up` and z - `down`
+    /// (cm), looking through what `skip` says. `FindSurface`.
+    pub fn find_surface(
+        &mut self,
+        point: [f32; 3],
+        up: f32,
+        down: f32,
+        skip: Skip,
+    ) -> Option<SurfaceHit> {
+        let cx = (point[0] / CELL_SIZE).floor() as i32;
+        let cy = (point[1] / CELL_SIZE).floor() as i32;
+        let (top, bottom) = (point[2] + up, point[2] - down);
+        // Triangles belong to the cell holding their centre, so big ones near
+        // an edge sit in the neighbouring cell: look there too, keeping the
+        // highest surface.
+        let mut best: Option<SurfaceHit> = None;
+        for dy in -1..=1 {
+            for dx in -1..=1 {
+                let edge = |d: i32, p: f32, c: i32| match d {
+                    -1 => p - c as f32 * CELL_SIZE,
+                    1 => (c + 1) as f32 * CELL_SIZE - p,
+                    _ => 0.0,
+                };
+                if edge(dx, point[0], cx) > NEIGHBOUR_REACH
+                    || edge(dy, point[1], cy) > NEIGHBOUR_REACH
+                {
+                    continue; // more than 30 m from that neighbour
+                }
+                if let Some(hit) = self.query_cell((cx + dx, cy + dy), point, top, bottom, skip)
+                    && best
+                        .as_ref()
+                        .is_none_or(|best| hit.ground_z > best.ground_z)
+                {
+                    best = Some(hit);
+                }
+            }
+        }
+        best
+    }
+
+    /// The surface nearest a point, within `tolerance` (cm) of its plane, in
+    /// any direction (a wall, a ceiling). `FindMaterialAt`.
+    pub fn find_material_at(&mut self, point: [f32; 3], tolerance: f32) -> Option<SurfaceHit> {
+        let cx = (point[0] / CELL_SIZE).floor() as i32;
+        let cy = (point[1] / CELL_SIZE).floor() as i32;
+        let p = point;
+        let mut best_distance = tolerance;
+        let mut best: Option<(f32, Option<usize>)> = None;
+        for dy in -1..=1 {
+            for dx in -1..=1 {
+                self.cell(cx + dx, cy + dy);
+                let cell = &self.cells[&(cx + dx, cy + dy)];
+                let Some(bucket) = cell.bucket(p[0], p[1]) else {
+                    continue;
+                };
+                for &t in bucket {
+                    let [a, b, c] = cell.triangle(t);
+                    let mut n = cross(sub(b, a), sub(c, a));
+                    let area = length(n);
+                    if area < 1e-3 {
+                        continue;
+                    }
+                    n = n.map(|k| k / area);
+                    let along = dot(sub(p, a), n);
+                    let distance = along.abs();
+                    if distance > best_distance {
+                        continue;
+                    }
+                    // The point on the plane inside the triangle (barycentric,
+                    // with a little slack).
+                    let q = [0, 1, 2].map(|k| p[k] - n[k] * along);
+                    let slack = -area * 0.01;
+                    let inside = [(a, b), (b, c), (c, a)]
+                        .iter()
+                        .all(|&(from, to)| dot(cross(sub(to, from), sub(q, from)), n) >= slack);
+                    if !inside {
+                        continue;
+                    }
+                    let material = cell
+                        .materials
+                        .get(t as usize)
+                        .copied()
+                        .unwrap_or(self.default_material);
+                    best_distance = distance;
+                    best = Some((q[2], material));
+                }
+            }
+        }
+        best.map(|(z, material)| self.hit(z, material))
+    }
+}
+
+fn sub(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
+    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+}
+
+fn cross(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
+    [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ]
+}
+
+fn dot(a: [f32; 3], b: [f32; 3]) -> f32 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+
+fn length(a: [f32; 3]) -> f32 {
+    dot(a, a).sqrt()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use noolith_data::mesh::{MeshMaterial, NmeshSection, NmeshVertex, write_nmesh};
+
+    /// A cell of two squares, 10 m across, one at 1 m high and one, passable,
+    /// at 3 m over it.
+    fn cell() -> Mesh {
+        let vertex = |x: f32, y: f32, z: f32| NmeshVertex {
+            position: [x, y, z],
+            ..NmeshVertex::default()
+        };
+        let mut mesh = Mesh::default();
+        for z in [100.0, 300.0] {
+            let first = mesh.vertices.len() as u32;
+            for (x, y) in [(0.0, 0.0), (1000.0, 0.0), (1000.0, 1000.0), (0.0, 1000.0)] {
+                mesh.vertices.push(vertex(x, y, z));
+            }
+            mesh.indices
+                .extend([first, first + 1, first + 3, first + 1, first + 2, first + 3]);
+        }
+        mesh.sections = vec![
+            NmeshSection {
+                first_index: 0,
+                index_count: 6,
+                material_index: 0,
+            },
+            NmeshSection {
+                first_index: 6,
+                index_count: 6,
+                material_index: 1,
+            },
+        ];
+        mesh.materials = ["gamemtl:5", "gamemtl:9"]
+            .map(|shader| MeshMaterial {
+                shader: shader.to_owned(),
+                ..MeshMaterial::default()
+            })
+            .to_vec();
+        mesh
+    }
+
+    fn chunk(id: u32, data: &[u8]) -> Vec<u8> {
+        let mut out = id.to_le_bytes().to_vec();
+        out.extend_from_slice(&(data.len() as u32).to_le_bytes());
+        out.extend_from_slice(data);
+        out
+    }
+
+    /// gamemtl.xr of earth (id 5) and a passable bush (id 9).
+    fn library() -> GameMaterialLibrary {
+        let material = |index: u32, id: u32, name: &str, flags: u32| {
+            let main = [&id.to_le_bytes()[..], name.as_bytes(), &[0]].concat();
+            chunk(
+                index,
+                &[chunk(0x1000, &main), chunk(0x1001, &flags.to_le_bytes())].concat(),
+            )
+        };
+        let materials = [
+            material(0, 5, "materials\\earth", 0),
+            material(1, 9, "materials\\bush", GameMaterial::PASSABLE),
+        ]
+        .concat();
+        let mut library = GameMaterialLibrary::default();
+        library.load(&chunk(0x1002, &materials)).unwrap();
+        library
+    }
+
+    #[test]
+    fn walk_through_triangles_are_removed() {
+        let mut mesh = cell();
+        assert_eq!(remove_passable_triangles(&mut mesh, &library()), 2);
+        assert_eq!(mesh.indices.len(), 6);
+        assert_eq!(mesh.sections.len(), 1);
+        assert_eq!(atoi("12x"), 12);
+        assert_eq!(atoi("x"), 0);
+    }
+
+    #[test]
+    fn the_surface_under_a_point() {
+        let folder = std::env::temp_dir().join(format!("noolith-surfaces-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("collision_0_0.nmesh"), write_nmesh(&cell())).unwrap();
+        let mut surfaces = Surfaces::with_library(&folder, Some(library()), Vec::new());
+
+        let top = surfaces
+            .find_surface([500.0, 500.0, 1000.0], 0.0, 2000.0, Skip::None)
+            .unwrap();
+        assert!((top.ground_z - 300.0).abs() < 1e-3);
+        assert!(top.passable);
+        assert_eq!(top.material_name, "materials\\bush");
+        let ground = surfaces
+            .find_surface([500.0, 500.0, 1000.0], 0.0, 2000.0, Skip::Passable)
+            .unwrap();
+        assert!((ground.ground_z - 100.0).abs() < 1e-3);
+        assert_eq!(ground.material, Some(0));
+        assert!(surfaces.has_materials);
+        // Not between the top and the bottom, or not over the cell.
+        assert!(
+            surfaces
+                .find_surface([500.0, 500.0, 50.0], 10.0, 10.0, Skip::None)
+                .is_none()
+        );
+        assert!(
+            surfaces
+                .find_surface([-500.0, 500.0, 1000.0], 0.0, 2000.0, Skip::None)
+                .is_none()
+        );
+
+        let near = surfaces
+            .find_material_at([200.0, 300.0, 120.0], 50.0)
+            .unwrap();
+        assert!((near.ground_z - 100.0).abs() < 1e-3);
+        assert!(
+            surfaces
+                .find_material_at([200.0, 300.0, 200.0], 50.0)
+                .is_none()
+        );
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
+}

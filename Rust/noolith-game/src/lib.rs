@@ -15,7 +15,9 @@
 //! Stage 2, the level:
 //!
 //! - [`materials`]: what a converted material is drawn with;
-//! - [`lamps`]: the level's lamps.
+//! - [`lamps`]: the level's lamps;
+//! - [`surfaces`]: the game materials of the level's collision, and the
+//!   surface under a point.
 
 #![forbid(unsafe_code)]
 
@@ -25,3 +27,4 @@ pub mod lamps;
 pub mod materials;
 pub mod progress;
 pub mod settings;
+pub mod surfaces;
