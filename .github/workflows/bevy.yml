@@ -98,11 +98,16 @@ jobs:
             echo "::group::$name: the game's log"
             if ! timeout 600 xvfb-run -a -s "-screen 0 1280x720x24" target/debug/noolith-bevy \
                 --data "$RUNNER_TEMP/testdata" --screenshot "$RUNNER_TEMP/$name.png" \
-                --screenshot-after 5 "$@"; then
+                --screenshot-after 5 "$@" 2>&1 | tee "$RUNNER_TEMP/$name.log"; then
               echo "::error::$name: the game ended without its screenshot"
               status=1
             fi
             echo "::endgroup::"
+            # A shader that doesn't compile is only an error in the log: the game goes on.
+            if grep -E "ERROR|panicked" "$RUNNER_TEMP/$name.log"; then
+              echo "::error::$name: the game logged the errors above"
+              status=1
+            fi
             if [ -f "$RUNNER_TEMP/$name.png" ]; then
               convert "$RUNNER_TEMP/$name.png" -resize 640x360 -quality 80 "$RUNNER_TEMP/$name.jpg"
               echo "::group::$name.jpg"
