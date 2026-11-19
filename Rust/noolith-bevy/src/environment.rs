@@ -35,7 +35,7 @@ use bevy::render::render_resource::{
     Extent3d, TextureDimension, TextureUsages, TextureViewDescriptor, TextureViewDimension,
 };
 use noolith_data::texture::read_ntex;
-use noolith_data::weather::{WeatherMix, WeatherVec3};
+use noolith_data::weather::{WeatherMix, WeatherSoundChannel, WeatherVec3};
 use noolith_game::environment::{ClockSettings, Environment};
 use noolith_game::materials::texture_key;
 
@@ -87,6 +87,16 @@ impl LevelEnvironment {
     /// Seconds since midnight, game time.
     pub fn time(&self) -> f32 {
         self.environment.time()
+    }
+
+    /// The ambient sound set the weather names now, and a set's sound
+    /// channels.
+    pub fn ambient(&mut self) -> String {
+        self.environment.mix().ambient
+    }
+
+    pub fn ambient_channels(&self, ambient: &str) -> Vec<WeatherSoundChannel> {
+        self.environment.ambient_channels(ambient)
     }
 
     /// A sky (cube) or clouds (2D) texture by name, read the first time.

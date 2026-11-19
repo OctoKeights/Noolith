@@ -19,6 +19,7 @@ use std::sync::Arc;
 
 use noolith_data::chunks::ByteReader;
 use noolith_data::sound::{DecodedSound, decode_ogg};
+use noolith_data::weather::WeatherSoundChannel;
 
 use crate::environment::Dice;
 use crate::player::Step;
@@ -426,6 +427,98 @@ impl StaticSounds {
     }
 }
 
+/// An ambient sound to play: one of a channel's sounds, somewhere round the
+/// listener.
+#[derive(Clone, Debug, PartialEq)]
+pub struct AmbientPlay {
+    pub sound: String,
+    /// From the listener, level: metres along X-Ray's x and z.
+    pub offset: [f32; 2],
+}
+
+/// The weather's ambient sounds: X-Ray's `CEnvAmbient`. Each channel of the
+/// hour's ambient set plays a random one of its sounds at a random spot
+/// round the listener, then waits a random time.
+#[derive(Clone, Debug)]
+pub struct AmbientSounds {
+    name: String,
+    channels: Vec<WeatherSoundChannel>,
+    /// When each channel next plays.
+    next: Vec<f64>,
+    dice: Dice,
+}
+
+impl Default for AmbientSounds {
+    fn default() -> AmbientSounds {
+        AmbientSounds {
+            name: String::new(),
+            channels: Vec::new(),
+            next: Vec::new(),
+            dice: Dice::new(0x414d_4249),
+        }
+    }
+}
+
+impl AmbientSounds {
+    /// Seconds between two times in ms, a whole number of them.
+    fn between(&mut self, low: i32, high: i32) -> f64 {
+        let ms = if low >= high {
+            low
+        } else {
+            let span = (high - low + 1) as f32;
+            low + ((self.dice.roll() * span) as i32).min(high - low)
+        };
+        f64::from(ms) / 1000.0
+    }
+
+    /// The sounds to play at a time (`now`, real seconds), in the ambient set
+    /// the weather names. A new set's channels are asked of `channels`, and
+    /// each plays its first sound after the first of its periods; then one
+    /// every second period (or the first again, where it has no second), a
+    /// second apart at least.
+    pub fn update(
+        &mut self,
+        now: f64,
+        ambient: &str,
+        channels: impl FnOnce(&str) -> Vec<WeatherSoundChannel>,
+    ) -> Vec<AmbientPlay> {
+        if ambient != self.name {
+            self.name = ambient.to_owned();
+            self.channels = channels(ambient);
+            self.next = (0..self.channels.len())
+                .map(|index| {
+                    let [first, last, _, _] = self.channels[index].period;
+                    now + self.between(first, last)
+                })
+                .collect();
+        }
+        let mut plays = Vec::new();
+        for index in 0..self.channels.len() {
+            if now < self.next[index] || self.channels[index].sounds.is_empty() {
+                continue;
+            }
+            let channel = self.channels[index].clone();
+            let angle = self.dice.roll() * std::f32::consts::TAU;
+            let away = channel.min_distance
+                + (channel.max_distance - channel.min_distance) * self.dice.roll();
+            let pick = ((self.dice.roll() * channel.sounds.len() as f32) as usize)
+                .min(channel.sounds.len() - 1);
+            plays.push(AmbientPlay {
+                sound: channel.sounds[pick].clone(),
+                offset: [angle.cos() * away, angle.sin() * away],
+            });
+            let [first, last, from, to] = channel.period;
+            let wait = if from < to {
+                self.between(from, to)
+            } else {
+                self.between(first, last)
+            };
+            self.next[index] = now + wait.max(1.0);
+        }
+        plays
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -770,5 +863,79 @@ mod static_sounds {
         );
         assert!(sounds.update(5.5, 0.0, |_| false, |_| None).is_empty());
         assert_eq!(sounds.update(6.0, 0.0, |_| false, |_| None), [looping]);
+    }
+}
+
+#[cfg(test)]
+mod ambient {
+    use super::*;
+
+    fn channel(sounds: &[&str], period: [i32; 4]) -> WeatherSoundChannel {
+        WeatherSoundChannel {
+            sounds: sounds.iter().map(|s| s.to_string()).collect(),
+            min_distance: 10.0,
+            max_distance: 50.0,
+            period,
+        }
+    }
+
+    #[test]
+    fn channels_play_round_the_listener_by_their_periods() {
+        let mut ambient = AmbientSounds::default();
+        let set = || {
+            vec![
+                channel(&["owl", "wolf"], [2000, 2000, 5000, 5001]),
+                channel(&[], [0; 4]),
+            ]
+        };
+        // No set yet; then the set's first sound comes after its first period.
+        assert!(
+            ambient
+                .update(0.0, "", |_| panic!("no set to ask for"))
+                .is_empty()
+        );
+        assert!(ambient.update(10.0, "night", |_| set()).is_empty());
+        assert!(
+            ambient
+                .update(11.9, "night", |_| panic!("asked twice"))
+                .is_empty()
+        );
+        let plays = ambient.update(12.0, "night", |_| panic!("asked twice"));
+        assert_eq!(plays.len(), 1);
+        assert!(plays[0].sound == "owl" || plays[0].sound == "wolf");
+        let away = plays[0].offset[0].hypot(plays[0].offset[1]);
+        assert!((10.0..=50.0).contains(&away), "{away}");
+        // Then one every second period.
+        assert!(ambient.update(16.9, "night", |_| set()).is_empty());
+        assert_eq!(ambient.update(17.01, "night", |_| set()).len(), 1);
+        // Another set starts over.
+        assert!(
+            ambient
+                .update(17.5, "day", |_| vec![channel(&["bird"], [0, 0, 0, 0])])
+                .len()
+                == 1
+        );
+        // With no second period the first is used, a second apart at least.
+        assert!(ambient.update(18.4, "day", |_| set()).is_empty());
+        assert_eq!(ambient.update(18.5, "day", |_| set())[0].sound, "bird");
+    }
+
+    #[test]
+    fn sounds_are_spread_round_and_picked_among() {
+        let mut ambient = AmbientSounds::default();
+        let set = || vec![channel(&["a", "b", "c"], [0, 0, 1000, 1000])];
+        let (mut names, mut left, mut right) = (std::collections::HashSet::new(), 0, 0);
+        for second in 0..200 {
+            for play in ambient.update(f64::from(second), "set", |_| set()) {
+                names.insert(play.sound);
+                if play.offset[0] < 0.0 {
+                    left += 1;
+                } else {
+                    right += 1;
+                }
+            }
+        }
+        assert_eq!(names.len(), 3);
+        assert!(left > 50 && right > 50, "{left} {right}");
     }
 }

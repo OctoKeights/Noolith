@@ -69,7 +69,7 @@ Lines are those of the Unreal files on `unreal-last`, headers included.
 | `NoolithPlayerHud` | 473 | The hands and the item in them, playing the core's motions | `hud_models` | 4 |
 | `NoolithItems` | 388 | Items lying in the level, picked up and dropped | `items` | 4 |
 | `NoolithCombat` | 512 | The health of people and monsters; bullets flown as traces; deaths | `combat` | 4 |
-| `NoolithSound` | 936 | Decoded `.ogg` as 3D sounds; footsteps; reverb from `level.snd_env` or the space around | `noolith-game::sound`, `sound.rs` (playing sounds in 3D, the player's footsteps and the level's static sounds done; the weather's ambient sounds and reverb to come) | 5 |
+| `NoolithSound` | 936 | Decoded `.ogg` as 3D sounds; footsteps; reverb from `level.snd_env` or the space around | `noolith-game::sound`, `sound.rs` (playing sounds in 3D, the player's footsteps, the level's static sounds and the weather's ambient sounds done; reverb to come) | 5 |
 | `NoolithScripting`, `NoolithScriptEngine` (NoolithScript) | 2,790 | The script engine per game; a new game at level load; the actor's binder every frame; the weapon, hands and UI through the engine | `scripts`, on `noolith-script` (LuaJIT in the build) | 6 |
 | `NoolithScriptEffects` | 389 | The scripts' `sound_object` and `particles_object` | `scripts` | 6 |
 | `NoolithPopulation`, `NoolithServerEntities` | 1,200 | The game's config and characters; A-Life objects online as models walking the level graph | `population` | 6 |
@@ -195,13 +195,13 @@ When the game no longer needs the comparisons with the C++, the C++ core goes (S
     kept within 256 MB, a 3D sound's fade between X-Ray's minimum and maximum distances, and
     the footstep of the surface underfoot (the actor's material pair in gamemtl.xr), and the
     level's static sounds (level.snd_static) with when each plays, as X-Ray's level sound
-    manager decides it.
+    manager decides it, and the weather's ambient channels (`CEnvAmbient`).
   - In Bevy (`sound.rs`): the decoded samples as a sound source of Bevy's audio, heard left
     and right by Bevy and faded by X-Ray's distances; the player's footsteps, landings, and
     wading through water; the level's static sounds, started within hearing and through
-    their hours of the game's day.
-  - Still to come: the weather's ambient sounds, and reverb (the Reverb setting does nothing
-    yet).
+    their hours of the game's day; the weather's ambient sounds, each channel of the hour's
+    set playing a sound somewhere round the listener now and then.
+  - Still to come: reverb (the Reverb setting does nothing yet).
   - **Try:** walk, run and crouch over earth, grass, metal, wood and water, and jump down
     from something: the steps should be the surface's, from under you. Zaton's frogs sing
     by its ponds (`--camera -69,-4,455,0,0` stands by some).

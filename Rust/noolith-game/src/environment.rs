@@ -22,7 +22,7 @@ use std::path::{Path, PathBuf};
 
 use noolith_data::weather::{
     WEATHER_DAY_LENGTH, WeatherChances, WeatherConfigs, WeatherCycle, WeatherMix,
-    pick_dynamic_weather, weather_hour_changed,
+    WeatherSoundChannel, pick_dynamic_weather, weather_hour_changed,
 };
 
 /// The game's config folder: "configs" in Clear Sky and Call of Pripyat,
@@ -201,6 +201,12 @@ impl Environment {
         let roll = self.dice.roll();
         let next = pick_dynamic_weather(&self.graph, roll)?.to_owned();
         (next != self.weather && self.blend_to_weather(&next)).then_some(next)
+    }
+
+    /// The sound channels of an ambient set the weather names
+    /// (`CEnvAmbient::load`), from the game's configs.
+    pub fn ambient_channels(&self, ambient: &str) -> Vec<WeatherSoundChannel> {
+        self.configs.ambient_channels(ambient)
     }
 
     /// The weather now, as X-Ray blends it (in X-Ray's units and space).

@@ -13,8 +13,9 @@
 //! the difference between the ears as it was), and the volume follows
 //! X-Ray's fade as the listener moves.
 //!
-//! The level's static sounds (level.snd_static) play through their hours.
-//! Still to come: the weather's ambient sounds, and reverb.
+//! The level's static sounds (level.snd_static) play through their hours,
+//! and the weather's ambient sounds round the listener. Still to come:
+//! reverb.
 
 use std::collections::HashMap;
 use std::fs::File;
@@ -32,7 +33,8 @@ use bevy::prelude::*;
 use noolith_data::game_materials::GameMaterial;
 use noolith_data::sound::{DecodedSound, read_ogg_params};
 use noolith_game::sound::{
-    Footsteps, SoundCache, StaticCommand, StaticSounds, attenuation, read_static_sounds, sound_file,
+    AmbientSounds, Footsteps, SoundCache, StaticCommand, StaticSounds, attenuation,
+    read_static_sounds, sound_file,
 };
 use noolith_game::surfaces::{Skip, Surfaces};
 
@@ -152,6 +154,10 @@ impl LevelStatics {
     }
 }
 
+/// The weather's ambient sounds, and when each channel next plays.
+#[derive(Resource, Default)]
+struct LevelAmbient(AmbientSounds);
+
 /// A static sound being heard: which, and whether it loops until stopped.
 #[derive(Component)]
 struct StaticPlaying {
@@ -180,10 +186,12 @@ impl Plugin for SoundPlugin {
         app.add_audio_source::<GameSound>()
             .add_message::<PlaySound>()
             .init_resource::<Sounds>()
+            .init_resource::<LevelAmbient>()
             .add_systems(OnEnter(AppState::Playing), read_surfaces)
             .add_systems(OnExit(AppState::Playing), |mut commands: Commands| {
                 commands.remove_resource::<LevelSurfaces>();
                 commands.remove_resource::<LevelStatics>();
+                commands.insert_resource(LevelAmbient::default());
             })
             .add_systems(
                 Update,
@@ -193,6 +201,7 @@ impl Plugin for SoundPlugin {
                     listen,
                     play_sounds.after(footsteps),
                     static_sounds,
+                    ambient_sounds.before(play_sounds),
                     fade_sounds,
                 )
                     .run_if(in_state(AppState::Playing)),
@@ -350,6 +359,40 @@ fn play_sounds(
                 },
             ));
         }
+    }
+}
+
+/// The weather's ambient sounds: each channel of the hour's ambient set
+/// plays one of its sounds somewhere round the listener, now and then
+/// (`UpdateAmbient`).
+fn ambient_sounds(
+    time: Res<Time>,
+    shell: Res<Shell>,
+    environment: Option<ResMut<LevelEnvironment>>,
+    mut ambient: ResMut<LevelAmbient>,
+    listeners: Query<&GlobalTransform, With<SpatialListener>>,
+    mut sounds: MessageWriter<PlaySound>,
+) {
+    let (Some(mut environment), Some(ears)) = (
+        environment,
+        listeners.iter().next().map(GlobalTransform::translation),
+    ) else {
+        return;
+    };
+    let set = environment.ambient();
+    let plays = ambient.0.update(time.elapsed_secs_f64(), &set, |set| {
+        let channels = environment.ambient_channels(set);
+        debug!("Noolith: ambient {set}, {} sound channels", channels.len());
+        channels
+    });
+    for play in plays {
+        let [x, z] = play.offset;
+        sounds.write(PlaySound {
+            sound: play.sound,
+            at: Some(ears + space::xray_direction([x, 0.0, z])),
+            volume: shell.settings.get("noolith.AmbientVolume"),
+            pitch: 1.0,
+        });
     }
 }
 
