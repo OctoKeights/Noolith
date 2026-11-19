@@ -107,6 +107,31 @@ pub fn remove_passable_triangles(collision: &mut Mesh, library: &GameMaterialLib
     removed
 }
 
+/// The game materials of a converted game's folder (its gamemtl.xr), with
+/// what went wrong noted in `problems`. `None` without one.
+pub fn read_library(game_dir: &Path, problems: &mut Vec<String>) -> Option<GameMaterialLibrary> {
+    let file = game_dir.join("gamemtl.xr");
+    match std::fs::read(&file) {
+        Ok(bytes) => {
+            let mut library = GameMaterialLibrary::default();
+            match library.load(&bytes) {
+                Ok(()) => Some(library),
+                Err(error) => {
+                    problems.push(format!("gamemtl.xr: {error}"));
+                    None
+                }
+            }
+        }
+        Err(_) => {
+            problems.push(format!(
+                "{} not found; no surface materials (footsteps use one sound)",
+                file.display()
+            ));
+            None
+        }
+    }
+}
+
 /// One collision cell, in a grid of 2 m buckets of the triangles over them.
 #[derive(Default)]
 struct Cell {
@@ -158,26 +183,7 @@ impl Surfaces {
     /// (and footsteps use one sound).
     pub fn new(game_dir: &Path, level_dir: &Path) -> Surfaces {
         let mut problems = Vec::new();
-        let file = game_dir.join("gamemtl.xr");
-        let library = match std::fs::read(&file) {
-            Ok(bytes) => {
-                let mut library = GameMaterialLibrary::default();
-                match library.load(&bytes) {
-                    Ok(()) => Some(library),
-                    Err(error) => {
-                        problems.push(format!("gamemtl.xr: {error}"));
-                        None
-                    }
-                }
-            }
-            Err(_) => {
-                problems.push(format!(
-                    "{} not found; no surface materials (footsteps use one sound)",
-                    file.display()
-                ));
-                None
-            }
-        };
+        let library = read_library(game_dir, &mut problems);
         Surfaces::with_library(level_dir, library, problems)
     }
 

@@ -21,9 +21,11 @@
 //! - [`grass`]: the level's grass placed round the camera;
 //! - [`environment`]: the game's clock and weather.
 //! - [`spawn`]: the player start and the props of `level.spawn`.
+//! - [`collision`]: the collision cells and the props' boxes, for the physics.
 
 #![forbid(unsafe_code)]
 
+pub mod collision;
 pub mod environment;
 pub mod games;
 pub mod grass;

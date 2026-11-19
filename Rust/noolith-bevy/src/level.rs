@@ -13,6 +13,7 @@
 //! has the menu button, and the menu's Play page lists the levels. Everything
 //! spawned here goes when the level is left.
 
+use avian3d::prelude::RigidBody;
 use bevy::camera::{CameraMainTextureUsages, Exposure, Hdr};
 use bevy::camera_controller::free_camera::FreeCamera;
 use bevy::light::atmosphere::ScatteringMedium;
@@ -204,6 +205,18 @@ fn take_level(
         .into_iter()
         .map(|image| image_assets.add(image))
         .collect();
+    // What the physics bumps into stays as long as the level: drawing it
+    // again leaves it be.
+    let colliders = scene.colliders.len();
+    for (transform, collider) in scene.colliders {
+        commands.spawn((
+            RigidBody::Static,
+            collider,
+            transform,
+            DespawnOnExit(AppState::Playing),
+        ));
+    }
+    debug!("Noolith: {colliders} colliders");
     let meshes: Vec<Handle<Mesh>> = scene
         .meshes
         .into_iter()

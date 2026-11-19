@@ -626,11 +626,12 @@ fn game_materials() -> Vec<u8> {
     chunk(0x1002, &chunk(0, &earth))
 }
 
-/// The collision: the terrain, of earth. All in the cell of (0, 0): the
-/// surfaces look into a neighbouring cell for 30 m.
+/// The collision: the terrain and the box, of earth. All in the cell of
+/// (0, 0): the surfaces look into a neighbouring cell for 30 m.
 fn collision() -> Mesh {
     let mut mesh = Mesh::default();
     terrain(&mut mesh);
+    brick_box(&mut mesh);
     section(&mut mesh, 0, 0);
     mesh.materials = vec![material("gamemtl:1", "", BlendMode::Opaque)];
     mesh
@@ -948,7 +949,7 @@ fn main() {
     let json = format!(
         "{{\"format\": \"noolith-level\", \"version\": 1, \"name\": \"test\", \"xrlcVersion\": 14, \
          \"cells\": [{{\"mesh\": \"cell_0_0.nmesh\", \"triangles\": {}, \"min\": {:?}, \"max\": \
-         {:?}}}], \"trees\": [], \"collision\": [], \"lights\": [{{\"type\": 3, \"color\": [1, 1, \
+         {:?}}}], \"trees\": [], \"collision\": [\"collision_0_0.nmesh\"], \"lights\": [{{\"type\": 3, \"color\": [1, 1, \
          1], \"position\": [0, 0, 0], \"direction\": [0.3, 0.5, -0.8], \"range\": 0, \
          \"controller\": 1}}, {{\"type\": 1, \"color\": [2.0, 1.6, 1.0], \"position\": [600, \
          300, 250], \"direction\": [0, 0, -1], \"range\": 800, \"controller\": 2}}]}}\n",

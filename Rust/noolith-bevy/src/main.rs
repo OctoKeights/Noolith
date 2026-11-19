@@ -44,6 +44,7 @@ mod ui;
 
 use std::path::{Path, PathBuf};
 
+use avian3d::prelude::PhysicsPlugins;
 use bevy::camera_controller::free_camera::FreeCameraPlugin;
 use bevy::prelude::*;
 use bevy::solari::prelude::SolariPlugins;
@@ -215,6 +216,8 @@ fn main() -> AppExit {
         }),
         FreeCameraPlugin,
     ));
+    // The physics: the level's collision so far.
+    app.add_plugins(PhysicsPlugins::default());
     // Solari is there whatever the settings say, so that path tracing can be
     // turned on and off in a level. It leaves itself out on a GPU that can't
     // trace rays.

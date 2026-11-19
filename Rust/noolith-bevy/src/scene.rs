@@ -8,6 +8,7 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
+use avian3d::prelude::Collider;
 use bevy::asset::RenderAssetUsages;
 use bevy::mesh::{Indices, PrimitiveTopology};
 use bevy::prelude::*;
@@ -18,10 +19,12 @@ use noolith_data::mesh::{
     read_nmesh,
 };
 use noolith_data::texture::read_ntex;
+use noolith_game::collision::{self, CollisionCell};
 use noolith_game::grass::Grass;
 use noolith_game::materials::{self, Surface, TerrainShaders, TextureIndex};
 use noolith_game::spawn;
 use noolith_game::surfaces::Surfaces;
+use noolith_game::surfaces::read_library;
 
 use crate::grass::GrassScene;
 use crate::{space, textures};
@@ -113,6 +116,14 @@ pub struct Piece {
     pub transform: Transform,
 }
 
+/// What a .nmesh became: a mesh and look for each section, and its bounds
+/// (cm, in its own space).
+#[derive(Default)]
+struct Parts {
+    pieces: Vec<(usize, usize)>,
+    bounds: Option<([f32; 3], [f32; 3])>,
+}
+
 /// A level, read and converted to Bevy's space.
 pub struct LevelScene {
     pub name: String,
@@ -131,6 +142,9 @@ pub struct LevelScene {
     pub player_start: Option<Transform>,
     /// How many props were placed, for the log.
     pub props: usize,
+    /// What the physics bumps into, where: the collision cells, and boxes
+    /// round the props.
+    pub colliders: Vec<(Transform, Collider)>,
     /// The corners of the cells' bounds.
     pub min: Vec3,
     pub max: Vec3,
@@ -389,8 +403,9 @@ impl Builder<'_> {
     }
 
     /// A .nmesh of the level's folder, a mesh and look for each of its
-    /// sections. Empty, with the problem noted, if it can't be read.
-    fn nmesh(&mut self, folder: &Path, file: &str) -> Vec<(usize, usize)> {
+    /// sections, and its bounds (cm). Empty, with the problem noted, if it
+    /// can't be read.
+    fn nmesh(&mut self, folder: &Path, file: &str) -> Parts {
         let path = folder.join(file);
         let mesh = match fs::read(&path) {
             Ok(bytes) => read_nmesh(&bytes).map_err(|error| error.to_string()),
@@ -402,10 +417,13 @@ impl Builder<'_> {
                 self.scene
                     .problems
                     .push(format!("{}: {error}", path.display()));
-                return Vec::new();
+                return Parts::default();
             }
         };
-        let mut parts = Vec::new();
+        let mut parts = Parts {
+            bounds: collision::bounds(&mesh),
+            ..Parts::default()
+        };
         for section in &mesh.sections {
             let Some(geometry) = Geometry::of_section(&mesh, section) else {
                 continue;
@@ -423,10 +441,33 @@ impl Builder<'_> {
                 terrain.uv_per_metre = per_cm * 100.0;
             }
             self.scene.meshes.push(geometry.into_mesh());
-            parts.push((self.scene.meshes.len() - 1, look));
+            parts.pieces.push((self.scene.meshes.len() - 1, look));
         }
         parts
     }
+}
+
+/// A collision cell as a triangle mesh collider in Bevy's space, wound
+/// counter-clockwise as the drawn meshes are. `None` without triangles.
+fn cell_collider(cell: CollisionCell) -> Option<Collider> {
+    if cell.triangles.is_empty() {
+        return None;
+    }
+    let vertices = cell.positions.into_iter().map(space::position).collect();
+    let triangles = cell
+        .triangles
+        .into_iter()
+        .map(|[a, b, c]| [a, c, b])
+        .collect();
+    Some(Collider::trimesh(vertices, triangles))
+}
+
+/// A prop's box from its model's bounds (cm, in its own space): where its
+/// middle is in the model's space in Bevy's, and the box.
+fn prop_box(min: [f32; 3], max: [f32; 3]) -> (Vec3, Collider) {
+    let centre = space::position([0, 1, 2].map(|i| (min[i] + max[i]) / 2.0));
+    let size = (space::position(max) - space::position(min)).abs();
+    (centre, Collider::cuboid(size.x, size.y, size.z))
 }
 
 /// The way the sun's light goes, downwards: the level's sun if it has one.
@@ -452,9 +493,9 @@ fn sun_direction(unreal: Option<[f32; 3]>) -> Vec3 {
 pub const EYE_HEIGHT: f32 = 1.6;
 
 /// Reads a level of a converted game folder ("ConvertedData/cop_original")
-/// whole: every cell, every tree where it stands, and the props and player
-/// start of its level.spawn (`noolith_game::spawn`). The collision cells are
-/// left out: nothing walks yet.
+/// whole: every cell, every tree where it stands, the props and player start
+/// of its level.spawn (`noolith_game::spawn`), and its collision cells and
+/// the props' boxes as the physics' colliders (`noolith_game::collision`).
 ///
 /// Props are drawn where they stand. The items, physic objects and hanging
 /// lamps among them stay there too until the items and physics are ported;
@@ -508,6 +549,7 @@ pub fn load(
             grass: None,
             player_start: None,
             props: 0,
+            colliders: Vec::new(),
             min,
             max,
             problems,
@@ -521,7 +563,7 @@ pub fn load(
     let cells = manifest.cells.len();
     for (done, cell) in manifest.cells.iter().enumerate() {
         progress("cells", done, cells);
-        for (mesh, look) in builder.nmesh(&folder, &cell.mesh) {
+        for (mesh, look) in builder.nmesh(&folder, &cell.mesh).pieces {
             builder.scene.pieces.push(Piece {
                 mesh,
                 look,
@@ -540,7 +582,7 @@ pub fn load(
         if trees.instances.is_empty() {
             continue;
         }
-        let parts = builder.nmesh(&folder, &trees.mesh);
+        let parts = builder.nmesh(&folder, &trees.mesh).pieces;
         for instance in &trees.instances {
             let transform = space::instance(instance);
             for &(mesh, look) in &parts {
@@ -563,23 +605,52 @@ pub fn load(
         for (done, group) in spawn.props.iter().enumerate() {
             progress("props", done, groups);
             let parts = builder.nmesh(root, &format!("{}.nmesh", group.model));
-            if parts.is_empty() {
+            if parts.pieces.is_empty() {
                 continue;
             }
             builder.scene.props += group.instances.len();
+            // Something to bump into, for anything bigger than a bottle.
+            let block = parts
+                .bounds
+                .filter(|&(min, max)| collision::prop_blocks(&group.model, min, max))
+                .map(|(min, max)| prop_box(min, max));
             for instance in &group.instances {
                 let transform = space::instance(instance);
-                for &(mesh, look) in &parts {
+                for &(mesh, look) in &parts.pieces {
                     builder.scene.pieces.push(Piece {
                         mesh,
                         look,
                         transform,
                     });
                 }
+                if let Some((centre, collider)) = &block {
+                    builder.scene.colliders.push((
+                        transform * Transform::from_translation(*centre),
+                        collider.clone(),
+                    ));
+                }
             }
         }
         progress("props", groups, groups);
     }
+    // The collision cells, without what's walked through.
+    let library = read_library(root, &mut builder.scene.problems);
+    let cells = manifest.collision.len();
+    for (done, file) in manifest.collision.iter().enumerate() {
+        progress("collision", done, cells);
+        match CollisionCell::read(&folder.join(file), library.as_ref()) {
+            Ok(cell) => {
+                if let Some(collider) = cell_collider(cell) {
+                    builder
+                        .scene
+                        .colliders
+                        .push((Transform::IDENTITY, collider));
+                }
+            }
+            Err(problem) => builder.scene.problems.push(problem),
+        }
+    }
+    progress("collision", cells, cells);
     builder.scene.grass = builder.grass(&folder, level);
     let missing = std::mem::take(&mut builder.missing_textures);
     if !missing.is_empty() {
@@ -602,6 +673,7 @@ pub fn load(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use avian3d::prelude::SimpleCollider;
     use noolith_data::mesh::NmeshVertex;
 
     /// A mesh of two triangles of four vertices, the second section using
@@ -655,6 +727,35 @@ mod tests {
         mesh.indices[5] = 9;
         mesh.sections[1].index_count = 3;
         assert!(Geometry::of_section(&mesh, &mesh.sections[1]).is_none());
+    }
+
+    #[test]
+    fn a_collision_cell_is_where_the_level_is() {
+        // A square of 2 m on the ground, 3 m forward and 1 m up.
+        let cell = CollisionCell {
+            positions: vec![
+                [300.0, 0.0, 100.0],
+                [500.0, 0.0, 100.0],
+                [500.0, 200.0, 100.0],
+                [300.0, 200.0, 100.0],
+            ],
+            triangles: vec![[0, 1, 2], [0, 2, 3]],
+        };
+        let collider = cell_collider(cell).unwrap();
+        let aabb = collider.aabb(Vec3::ZERO, Quat::IDENTITY, 0.0);
+        assert!((aabb.min - Vec3::new(0.0, 1.0, -5.0)).length() < 1e-4);
+        assert!((aabb.max - Vec3::new(2.0, 1.0, -3.0)).length() < 1e-4);
+        assert!(cell_collider(CollisionCell::default()).is_none());
+    }
+
+    #[test]
+    fn a_props_box_is_round_its_model() {
+        // 40 cm forward, 60 cm across and 80 cm high, standing on its middle.
+        let (centre, collider) = prop_box([-20.0, -30.0, 0.0], [20.0, 30.0, 80.0]);
+        assert!((centre - Vec3::new(0.0, 0.4, 0.0)).length() < 1e-5);
+        let aabb = collider.aabb(centre, Quat::IDENTITY, 0.0);
+        assert!((aabb.min - Vec3::new(-0.3, 0.0, -0.2)).length() < 1e-4);
+        assert!((aabb.max - Vec3::new(0.3, 0.8, 0.2)).length() < 1e-4);
     }
 
     #[test]

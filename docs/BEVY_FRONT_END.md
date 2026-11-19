@@ -34,6 +34,9 @@ by Solari, Bevy's real-time path tracer.
   - Only `noolith-bevy` knows Bevy's space, and it converts in `space.rs` alone.
 - **Crates:** `noolith-bevy` may use Bevy's ecosystem (crates.io). Each crate added is named
   in this plan with the reason. `noolith-data` keeps its rule: no third-party crates.
+  - `avian3d` (https://github.com/avianphysics/avian), the physics (Sam's choice over Rapier,
+    19 November): its bodies and colliders are Bevy components, it is released with Bevy, and
+    it has the move-and-slide a walking player needs. The level's collision so far.
 - **Checks:**
   - `.github/workflows/bevy.yml` builds `noolith-bevy`, lints it and runs its tests on every
     push, then draws the test level and the menu on Mesa's CPU Vulkan and puts the
@@ -54,14 +57,14 @@ Lines are those of the Unreal files on `unreal-last`, headers included.
 | `NoolithSettings` | 166 | Noolith's settings, saved | `noolith-game::settings`: `Settings.ini` in the user's settings folder (done) | 1 |
 | `NoolithMenuGameMode`, `NoolithLevelMenu`, `NoolithDebugHUD` | 918 | Noolith's own menu (Play, Install, Settings, Quit); the level picker; textures on screen | `menu.rs`, `ui.rs`, `level.rs`'s corner, `noolith-game::games` (done but for the picker's drop-down and the games' own main menus, stage 7); textures on screen with the console | 1, 9 |
 | `NoolithLoadingScreen`, `NoolithTestBootstrap`, `NoolithGameMode` | 642 | The loading screen; the level chosen at start (command line, menu) | `loading.rs`, the app's states in `main.rs` (done; the test models and commands with the tools) | 1, 9 |
-| `NoolithLevelActor`, `NoolithMeshLoader`, `NoolithTextureLoader`, `NoolithMeshInfo` | 2,471 | A level from `level.json`: cells, trees, collision, lights, `level.spawn` props and player start, static particles, zones | `noolith-game::spawn`, `scene.rs`, `level.rs` (cells, trees, their materials, lamps, grass, props and player start done; collision and static particles to come) | 2 |
+| `NoolithLevelActor`, `NoolithMeshLoader`, `NoolithTextureLoader`, `NoolithMeshInfo` | 2,471 | A level from `level.json`: cells, trees, collision, lights, `level.spawn` props and player start, static particles, zones | `noolith-game::spawn`, `::collision`, `scene.rs`, `level.rs` (cells, trees, their materials, lamps, grass, props, player start and collision done; static particles to come) | 2 |
 | `NoolithMaterialBuilder` | 1,088 | The base materials: opaque, masked, foliage, terrain (four detail textures by mask), water, glass, grass, sky, particles | `noolith-game::materials`, `materials.rs` and `shaders/` (done for the level's surfaces and the sky; particles in stage 8, the torch's light in stage 4) | 2 |
 | `NoolithLamp`, `NoolithTorch` | 376 | The level's lamps; the player's torch from `[torch_definition]` | `noolith-game::lamps`, `lamps.rs` (the lamps done; the torch with the player) | 2, 4 |
 | `NoolithGrass`, `NoolithGpuGrass`, `NoolithGrass.usf` | 931 | `level.details` placed round the camera in 16 m blocks, on the GPU | `noolith-game::grass`, `grass.rs` (done, placed on the CPU; swaying in the wind to come) | 2 |
 | `NoolithEnvironment` | 986 | The day cycle and weather: sun, sky light, fog, the games' sky cube maps and clouds, ambient sounds | `noolith-game::environment`, `environment.rs`, `sky.rs`, `fog.rs` (done but for the eye adaptation; the ambient sounds with the sound) | 2, 5 |
-| `NoolithSurfaces` | 574 | The collision's game materials (what's underfoot); walk-through surfaces removed | `noolith-game::surfaces` (done; the collision itself with the physics) | 2, 4 |
+| `NoolithSurfaces` | 574 | The collision's game materials (what's underfoot); walk-through surfaces removed | `noolith-game::surfaces`, `::collision` (done) | 2, 4 |
 | `NoolithSkeletal` | 1,557 | Skinned meshes from `.nmesh`; `.nanim` motions; X-Ray's blending, partitions, FX motions, root motion | `animation` | 3 |
-| `NoolithPhysics` | 894 | Bone physics from `physics.json`; physic objects, doors, hanging lamps | `physics` (needs a physics crate) | 3 |
+| `NoolithPhysics` | 894 | Bone physics from `physics.json`; physic objects, doors, hanging lamps | `physics`, on Avian | 3 |
 | `NoolithCharacter` | 897 | First-person walking, jumping, crouching, sprinting, flying, noclip; held until the level is built | `player` | 4 |
 | `NoolithPlayerHud` | 473 | The hands and the item in them, playing the core's motions | `hud_models` | 4 |
 | `NoolithItems` | 388 | Items lying in the level, picked up and dropped | `items` | 4 |
@@ -93,7 +96,7 @@ Each stage ends with something Sam can try on Windows.
      doesn't draw, giving off the lamp's light (the raster renderer has real point lights).
 3. **Models and animation.** Skinned models and X-Ray's motion blending, then bone physics and
    physic objects.
-   - **Decide:** the physics crate (Avian or Rapier), when this stage starts.
+   - **Decided:** the physics crate is Avian (19 November).
 4. **The player.** Walking with collision, the torch, the hands and weapons, items in the
    world, bullets and health.
 5. **Sound.** 3D sounds, footsteps, ambient sounds and reverb.
@@ -149,11 +152,15 @@ When the game no longer needs the comparisons with the C++, the C++ core goes (S
     - the props of `level.spawn` where they stand, and the camera at its player start, at
       the eyes' height (`noolith-game::spawn`, `scene.rs`): items, physic objects and hanging
       lamps stand still until the items and physics come, anomalies wait for stage 6, and
-      people and monsters come with the simulation.
+      people and monsters come with the simulation;
+    - the collision (`noolith-game::collision`, `scene.rs`): the collision cells without what's
+      walked through (bushes, grass) as Avian's triangle meshes, and a box round each prop
+      bigger than a bottle, doors left out. Nothing bumps into them until the player walks
+      (stage 4).
   - Checked by CI: `--screenshot` takes a screenshot and quits, and CI draws a test level
     made of nothing from the games (`make_test_level` in `noolith-game`'s examples) with
     Solari and without, on Mesa's CPU Vulkan, and prints the pictures in its log.
-  - Still to come: the eye adaptation, the collision, and the static particles.
+  - Still to come: the eye adaptation and the static particles.
   - **Try:** a level with and without path tracing: the terrain's details, bumps on walls,
     water, glass, leaves, the lamps indoors, and grass round the camera. It starts at the
     player start, with the level's props (boxes, barrels, furniture, items) about. The sky and the sun

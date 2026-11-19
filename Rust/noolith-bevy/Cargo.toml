@@ -17,6 +17,10 @@ publish = false
 bevy = { version = "0.20", features = ["bevy_solari", "free_camera"] }
 noolith-data = { path = "../noolith-data" }
 noolith-game = { path = "../noolith-game" }
+# The physics (docs/BEVY_FRONT_END.md, stage 3): the level's collision, and later the
+# player, physic objects and bone physics. Its default features, less its debug drawing,
+# picking and scenes.
+avian3d = { version = "0.8", default-features = false, features = ["3d", "parry-f32", "parallel", "xpbd_joints"] }
 
 [features]
 # NVIDIA's DLSS Ray Reconstruction, to denoise Solari's lighting on an RTX GPU (Vulkan only).
