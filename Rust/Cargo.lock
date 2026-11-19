@@ -28,6 +28,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "noolith-game"
+version = "0.1.0"
+dependencies = [
+ "noolith-data",
+]
+
+[[package]]
 name = "noolith-parity"
 version = "0.1.0"
 dependencies = [

@@ -1,0 +1,20 @@
+//! What Unreal's Noolith module did in plain C++, ported for the Bevy front
+//! end (`docs/BEVY_FRONT_END.md`). X-Ray's own rules are in `noolith-data` and
+//! `noolith-script`; this crate is the front end's own logic that needs no
+//! engine: each module names the Unreal file it comes from, on the
+//! `unreal-last` branch, and keeps what it did. `noolith-bevy` turns its
+//! results into what is drawn.
+//!
+//! Stage 1, the game shell:
+//!
+//! - [`progress`]: long tasks with their stage, bar and time left;
+//! - [`settings`]: the player's settings and the game folders they added;
+//! - [`installs`]: finding the installed games and converting one;
+//! - [`games`]: the converted games and their levels, and their titles.
+
+#![forbid(unsafe_code)]
+
+pub mod games;
+pub mod installs;
+pub mod progress;
+pub mod settings;

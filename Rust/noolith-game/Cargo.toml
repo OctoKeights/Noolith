@@ -1,0 +1,10 @@
+[package]
+name = "noolith-game"
+description = "What Unreal's Noolith module did in plain C++, ported for the Bevy front end: the game shell (settings, installs, converting, progress, the converted games and levels), then the rest as the port goes on."
+version.workspace = true
+authors.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+noolith-data = { path = "../noolith-data" }

@@ -1,7 +1,7 @@
 # The Rust rewrite of Noolith's game core. See docs/RUST_REWRITE.md.
 [workspace]
 resolver = "2"
-members = ["noolith-converter", "noolith-data", "noolith-ffi", "noolith-parity", "noolith-script", "ogg-rs", "theora-rs"]
+members = ["noolith-converter", "noolith-data", "noolith-ffi", "noolith-game", "noolith-parity", "noolith-script", "ogg-rs", "theora-rs"]
 # The Bevy viewer is a workspace of its own (see its Cargo.toml).
 exclude = ["noolith-bevy"]
 
