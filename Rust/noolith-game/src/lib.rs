@@ -22,6 +22,11 @@
 //! - [`environment`]: the game's clock and weather.
 //! - [`spawn`]: the player start and the props of `level.spawn`.
 //! - [`collision`]: the collision cells and the props' boxes, for the physics.
+//!
+//! Stage 4, the player:
+//!
+//! - [`player`]: walking, sprinting, crouching, jumping and flying, the view,
+//!   and when a footstep falls.
 
 #![forbid(unsafe_code)]
 
@@ -32,6 +37,7 @@ pub mod grass;
 pub mod installs;
 pub mod lamps;
 pub mod materials;
+pub mod player;
 pub mod progress;
 pub mod settings;
 pub mod spawn;
