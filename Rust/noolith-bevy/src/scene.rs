@@ -1,6 +1,6 @@
 //! A converted level, read for Bevy: its cells' and trees' meshes, their
-//! textures, and the sun. The level is read whole before the app starts, so a
-//! level that can't be read is reported on the command line.
+//! textures and what they're drawn with, and the sun. The level is read whole
+//! on the loading screen; a level that can't be read is reported.
 
 use std::collections::HashMap;
 use std::fmt;
@@ -11,13 +11,15 @@ use std::path::{Path, PathBuf};
 use bevy::asset::RenderAssetUsages;
 use bevy::mesh::{Indices, PrimitiveTopology};
 use bevy::prelude::*;
-use bevy::render::render_resource::Face;
 use noolith_data::level::{ManifestError, read_level_manifest};
 use noolith_data::mesh::{
-    BlendMode, MATERIAL_ADDITIVE, MATERIAL_MODULATE, MATERIAL_TWO_SIDED, Mesh as Nmesh,
-    MeshMaterial, NmeshSection, read_nmesh,
+    BlendMode, MATERIAL_ADDITIVE, MATERIAL_MODULATE, Mesh as Nmesh, MeshMaterial, NmeshSection,
+    read_nmesh,
 };
 use noolith_data::texture::read_ntex;
+use noolith_game::materials::{
+    self, Shininess, ShininessSettings, Surface, TerrainShaders, TextureIndex,
+};
 
 use crate::{space, textures};
 
@@ -47,44 +49,48 @@ impl Blend {
     }
 }
 
-/// What a piece of the level looks like: one of the scene's images, and how
-/// it blends.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+/// What a piece of the level is drawn with: one of Noolith's base materials,
+/// with the scene's images (the material instances
+/// `UNoolithAssetSubsystem::GetMaterial` made; materials.rs makes them
+/// Bevy's).
+#[derive(Clone, Debug, PartialEq)]
 pub struct Look {
-    pub texture: Option<usize>,
     pub blend: Blend,
-    pub two_sided: bool,
+    /// The texture drawn (the terrain's colour map).
+    pub base: Option<usize>,
+    pub kind: LookKind,
+    pub shininess: Shininess,
+}
+
+/// Which base material a look is.
+#[derive(Clone, Debug, PartialEq)]
+pub enum LookKind {
+    /// Opaque, alpha-tested or see-through, with X-Ray's bump map and its
+    /// error map if both could be read; leaves let light through.
+    Surface {
+        bump: Option<(usize, usize)>,
+        foliage: bool,
+    },
+    Glass,
+    Water,
+    Terrain(TerrainLook),
+}
+
+/// The terrain's mask and details, with the scale they're drawn at.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TerrainLook {
+    pub mask: Option<usize>,
+    /// The details of the mask's R, G, B and A.
+    pub details: [Option<usize>; 4],
+    /// Their bump maps, if all four could be read.
+    pub detail_bumps: Option<[usize; 4]>,
+    pub detail_scale: f32,
+    /// How much of the colour map there is to a metre (0 if it can't be
+    /// told), for the details on steep ground.
+    pub uv_per_metre: f32,
 }
 
 impl Look {
-    /// The look as a Bevy material, with the scene's images as handles.
-    pub fn material(&self, images: &[Handle<Image>]) -> StandardMaterial {
-        // Alpha-tested leaves and fences are seen from both sides.
-        let two_sided = self.two_sided || self.blend == Blend::Mask;
-        let texture = self.texture.and_then(|index| images.get(index)).cloned();
-        StandardMaterial {
-            base_color: if texture.is_some() {
-                Color::WHITE
-            } else {
-                Color::srgb(0.5, 0.5, 0.5)
-            },
-            base_color_texture: texture,
-            // X-Ray's surfaces are mostly matt.
-            perceptual_roughness: 0.9,
-            reflectance: 0.3,
-            alpha_mode: match self.blend {
-                Blend::Opaque => AlphaMode::Opaque,
-                Blend::Mask => AlphaMode::Mask(0.5),
-                Blend::Alpha => AlphaMode::Blend,
-                Blend::Add => AlphaMode::Add,
-                Blend::Multiply => AlphaMode::Multiply,
-            },
-            double_sided: two_sided,
-            cull_mode: if two_sided { None } else { Some(Face::Back) },
-            ..default()
-        }
-    }
-
     /// Whether Solari traces rays against it. Its materials have no alpha, so
     /// an alpha-tested or see-through piece would block light as a solid
     /// card: those are drawn, and lit, but cast no shadows yet.
@@ -145,32 +151,6 @@ impl fmt::Display for LoadError {
 }
 
 impl std::error::Error for LoadError {}
-
-/// The key a material's texture is kept under, from the material's list of
-/// textures: the first, in lower case, with forward slashes and without an
-/// extension, under "textures/" unless it is a level's. As
-/// `UNoolithAssetSubsystem::NormalizeTexturePath`, on the first entry that
-/// `ParseIntoArray` keeps.
-pub fn texture_key(textures: &str) -> Option<String> {
-    let first = textures.split(',').find(|entry| !entry.is_empty())?;
-    let lower = first.to_lowercase().replace('\\', "/");
-    let mut path = lower.trim().trim_start_matches('/');
-    // fix_texture_name: X-Ray drops these extensions.
-    for extension in [".dds", ".tga", ".bmp", ".ogm", ".ntex"] {
-        if let Some(stem) = path.strip_suffix(extension) {
-            path = stem;
-            break;
-        }
-    }
-    if path.is_empty() {
-        return None;
-    }
-    if path.starts_with("textures/") || path.starts_with("levels/") {
-        Some(path.to_owned())
-    } else {
-        Some(format!("textures/{path}"))
-    }
-}
 
 /// One section of a .nmesh in Bevy's space, with only the vertices it uses.
 #[derive(Debug, Default, PartialEq)]
@@ -238,20 +218,48 @@ impl Geometry {
     }
 }
 
+/// What the level is read with: the player's settings for its materials.
+#[derive(Clone, Copy, Debug)]
+pub struct LoadOptions {
+    pub shininess: ShininessSettings,
+    /// How often the terrain's details repeat (the player's Terrain detail
+    /// repeat).
+    pub terrain_detail_scale: f32,
+}
+
+impl Default for LoadOptions {
+    fn default() -> Self {
+        LoadOptions {
+            shininess: ShininessSettings::default(),
+            terrain_detail_scale: 1.0,
+        }
+    }
+}
+
 /// The scene as it is built up: meshes, and the images and looks they share.
 struct Builder<'a> {
     root: &'a Path,
+    options: LoadOptions,
+    texture_index: TextureIndex,
+    terrain_shaders: TerrainShaders,
     scene: LevelScene,
     images: HashMap<String, Option<usize>>,
-    looks: HashMap<Look, usize>,
+    /// The looks by material, as Unreal kept its material instances:
+    /// "shader|textures|blend|flags".
+    looks: HashMap<String, usize>,
     missing_textures: Vec<String>,
 }
 
 impl Builder<'_> {
     /// The scene's image for a texture key, read the first time it is asked
-    /// for. `None` if it isn't in the converted data, or can't be drawn.
-    fn image(&mut self, key: &str) -> Option<usize> {
+    /// for. `None` if it isn't in the converted data, or can't be drawn; a
+    /// missing texture is reported if `report` (`LoadTexture`), and not for a
+    /// lookup that may well miss (`TryLoadTexture`).
+    fn image(&mut self, key: &str, report: bool) -> Option<usize> {
         if let Some(&index) = self.images.get(key) {
+            if index.is_none() && report && !self.missing_textures.iter().any(|k| k == key) {
+                self.missing_textures.push(key.to_owned());
+            }
             return index;
         }
         let path = self.root.join(format!("{key}.ntex"));
@@ -266,7 +274,9 @@ impl Builder<'_> {
                 }
             },
             Err(_) => {
-                self.missing_textures.push(key.to_owned());
+                if report {
+                    self.missing_textures.push(key.to_owned());
+                }
                 None
             }
         };
@@ -278,17 +288,82 @@ impl Builder<'_> {
         index
     }
 
+    /// The look of a material, made the first time it is asked for.
     fn look(&mut self, material: &MeshMaterial) -> usize {
-        let texture = texture_key(&material.textures).and_then(|key| self.image(&key));
-        let look = Look {
-            texture,
-            blend: Blend::of(material),
-            two_sided: material.flags & MATERIAL_TWO_SIDED != 0,
+        let key = format!(
+            "{}|{}|{}|{}",
+            material.shader, material.textures, material.blend as u32, material.flags
+        );
+        if let Some(&index) = self.looks.get(&key) {
+            return index;
+        }
+        let plan = materials::plan(
+            material,
+            &self.texture_index,
+            &self.terrain_shaders,
+            self.options.terrain_detail_scale,
+        );
+        let blend = Blend::of(material);
+        let shininess = plan.shininess(self.options.shininess, material.blend);
+        let look = match plan.surface {
+            Surface::Terrain(terrain) => {
+                let base = plan.base.as_deref().and_then(|key| self.image(key, false));
+                let [first, second] = &terrain.masks;
+                let mask = self
+                    .image(first, false)
+                    .or_else(|| self.image(second, false));
+                let details = terrain.details.each_ref().map(|key| self.image(key, false));
+                let bumps = terrain
+                    .detail_bumps
+                    .each_ref()
+                    .map(|key| self.image(key, false));
+                Look {
+                    blend,
+                    base,
+                    kind: LookKind::Terrain(TerrainLook {
+                        mask,
+                        details,
+                        detail_bumps: bumps
+                            .iter()
+                            .all(Option::is_some)
+                            .then(|| bumps.map(Option::unwrap_or_default)),
+                        detail_scale: terrain.detail_scale,
+                        uv_per_metre: 0.0,
+                    }),
+                    shininess,
+                }
+            }
+            surface => {
+                let base = plan.base.as_deref().and_then(|key| self.image(key, true));
+                let bump = plan.bump.as_deref().and_then(|bump| {
+                    let normal = self.image(bump, false)?;
+                    let error = self.image(&format!("{bump}#"), false)?;
+                    Some((normal, error))
+                });
+                let kind = match surface {
+                    Surface::Water => LookKind::Water,
+                    Surface::Glass => LookKind::Glass,
+                    Surface::Foliage => LookKind::Surface {
+                        bump,
+                        foliage: true,
+                    },
+                    Surface::Plain | Surface::Terrain(_) => LookKind::Surface {
+                        bump,
+                        foliage: false,
+                    },
+                };
+                Look {
+                    blend,
+                    base,
+                    kind,
+                    shininess,
+                }
+            }
         };
-        *self.looks.entry(look).or_insert_with(|| {
-            self.scene.looks.push(look);
-            self.scene.looks.len() - 1
-        })
+        self.scene.looks.push(look);
+        let index = self.scene.looks.len() - 1;
+        self.looks.insert(key, index);
+        index
     }
 
     /// A .nmesh of the level's folder, a mesh and look for each of its
@@ -317,6 +392,14 @@ impl Builder<'_> {
                 continue;
             };
             let look = self.look(material);
+            // The terrain's colour map is mapped straight down onto it: its
+            // scale, for the details on steep ground, comes from its
+            // vertices (the last section's, as the material is shared).
+            if let LookKind::Terrain(terrain) = &mut self.scene.looks[look].kind
+                && let Some(per_cm) = materials::terrain_uv_per_cm(&mesh, section)
+            {
+                terrain.uv_per_metre = per_cm * 100.0;
+            }
             self.scene.meshes.push(geometry.into_mesh());
             parts.push((self.scene.meshes.len() - 1, look));
         }
@@ -349,6 +432,7 @@ fn sun_direction(unreal: Option<[f32; 3]>) -> Vec3 {
 pub fn load(
     root: &Path,
     level: &str,
+    options: LoadOptions,
     progress: &dyn Fn(&str, usize, usize),
 ) -> Result<LevelScene, LoadError> {
     let folder = root.join("levels").join(level);
@@ -372,8 +456,16 @@ pub fn load(
         .find(|light| light.light_type == 3)
         .map(|light| light.direction);
 
+    let mut problems = Vec::new();
+    let texture_index = TextureIndex::read(root).unwrap_or_else(|problem| {
+        problems.push(problem);
+        TextureIndex::default()
+    });
     let mut builder = Builder {
         root,
+        options,
+        texture_index,
+        terrain_shaders: TerrainShaders::read(root),
         scene: LevelScene {
             name: manifest.name.clone(),
             meshes: Vec::new(),
@@ -383,7 +475,7 @@ pub fn load(
             sun: sun_direction(sun),
             min,
             max,
-            problems: Vec::new(),
+            problems,
         },
         images: HashMap::new(),
         looks: HashMap::new(),
@@ -449,23 +541,6 @@ pub fn load(
 mod tests {
     use super::*;
     use noolith_data::mesh::NmeshVertex;
-
-    #[test]
-    fn texture_keys_as_unreal_has_them() {
-        assert_eq!(
-            texture_key("Wood\\Wood_Board1,levels\\zaton\\lmap#1_1").as_deref(),
-            Some("textures/wood/wood_board1")
-        );
-        assert_eq!(
-            texture_key(",levels/l11_hospital/terrain/terrain_dry_gully_1.dds").as_deref(),
-            Some("levels/l11_hospital/terrain/terrain_dry_gully_1")
-        );
-        assert_eq!(
-            texture_key(" /textures/act/act_body.ntex").as_deref(),
-            Some("textures/act/act_body")
-        );
-        assert_eq!(texture_key(""), None);
-    }
 
     /// A mesh of two triangles of four vertices, the second section using
     /// only the last three.

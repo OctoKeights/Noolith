@@ -23,6 +23,7 @@
 
 mod level;
 mod loading;
+mod materials;
 mod menu;
 mod scene;
 mod shell;
@@ -44,6 +45,7 @@ use bevy::anti_alias::dlss::DlssProjectId;
 
 use level::{LevelPlugin, Rendering};
 use loading::{LevelChoice, LoadingPlugin};
+use materials::MaterialsPlugin;
 use menu::MenuPlugin;
 use shell::{Shell, ShellPlugin};
 use test_run::{TestRun, TestRunPlugin};
@@ -195,6 +197,7 @@ fn main() -> AppExit {
             MenuPlugin,
             LoadingPlugin,
             LevelPlugin,
+            MaterialsPlugin,
             TestRunPlugin,
         ));
     if let Some(screenshot) = options.screenshot.clone() {

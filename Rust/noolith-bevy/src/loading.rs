@@ -14,10 +14,11 @@ use bevy::prelude::*;
 use noolith_data::conversion::DataState;
 use noolith_game::games::{game_title, level_title};
 use noolith_game::installs::{self, BeforeLoading, ConvertRequest};
+use noolith_game::materials::ShininessSettings;
 use noolith_game::progress::LogLevel;
 
 use crate::level::{Level, LevelView, Rendering};
-use crate::scene::{self, LevelScene};
+use crate::scene::{self, LevelScene, LoadOptions};
 use crate::shell::{Shell, run_conversion};
 use crate::{AppState, ui};
 
@@ -83,6 +84,13 @@ fn start_loading(mut commands: Commands, shell: Res<Shell>, choice: Res<LevelCho
     let choice = choice.clone();
     let tried = shell.converted_before_loading.contains(&choice.game);
     let (folders, data_root, progress, converting) = shell.conversion_parts();
+    let options = LoadOptions {
+        shininess: ShininessSettings {
+            shininess: shell.settings.get("noolith.Shininess"),
+            ..ShininessSettings::default()
+        },
+        terrain_detail_scale: shell.settings.get("noolith.TerrainDetailScale"),
+    };
     let result = Arc::new(Mutex::new(None));
     let out = Arc::clone(&result);
     std::thread::spawn(move || {
@@ -138,7 +146,7 @@ fn start_loading(mut commands: Commands, shell: Res<Shell>, choice: Res<LevelCho
         let update = |stage: &str, done: usize, total: usize| {
             progress.update(task, stage, done as i64, total as i64);
         };
-        let level = scene::load(&choice.game_dir, &choice.level, &update);
+        let level = scene::load(&choice.game_dir, &choice.level, options, &update);
         match &level {
             Ok(scene) => progress.end(
                 task,

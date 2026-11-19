@@ -1,8 +1,8 @@
 //! A loaded level on screen: its pieces given to Bevy (and to Solari), the
 //! sun, the sky and a free camera, and the corner showing which level it is
 //! with the way back to the menu. The level's part of what Unreal's
-//! NoolithLevelActor.cpp built (the cells, trees and textures so far), and the
-//! level picker of NoolithLevelMenu.cpp, on the `unreal-last` branch.
+//! NoolithLevelActor.cpp built (the cells, trees and their materials so far),
+//! and the level picker of NoolithLevelMenu.cpp, on the `unreal-last` branch.
 //!
 //! Unreal's picker was a drop-down of every converted level; here the corner
 //! has the menu button, and the menu's Play page lists the levels. Everything
@@ -11,7 +11,7 @@
 use bevy::camera::{CameraMainTextureUsages, Exposure};
 use bevy::camera_controller::free_camera::FreeCamera;
 use bevy::light::atmosphere::ScatteringMedium;
-use bevy::light::{Atmosphere, AtmosphereEnvironmentMapLight};
+use bevy::light::{Atmosphere, AtmosphereEnvironmentMapLight, NotShadowCaster};
 use bevy::pbr::AtmosphereSettings;
 use bevy::prelude::*;
 use bevy::render::render_resource::TextureUsages;
@@ -22,6 +22,7 @@ use bevy::ui_widgets::{Activate, observe};
 use bevy::anti_alias::dlss::{Dlss, DlssRayReconstructionFeature, DlssRayReconstructionSupported};
 
 use crate::loading::LevelChoice;
+use crate::materials::{self, Drawn, MaterialAssets, Raster};
 use crate::scene::LevelScene;
 use crate::{AppState, ui};
 
@@ -77,7 +78,7 @@ fn spawn_level(
     view: Res<LevelView>,
     mut mesh_assets: ResMut<Assets<Mesh>>,
     mut image_assets: ResMut<Assets<Image>>,
-    mut material_assets: ResMut<Assets<StandardMaterial>>,
+    mut material_assets: MaterialAssets,
 ) {
     let Some(scene) = level.0.take() else {
         return;
@@ -87,10 +88,10 @@ fn spawn_level(
         .into_iter()
         .map(|image| image_assets.add(image))
         .collect();
-    let looks: Vec<(Handle<StandardMaterial>, bool)> = scene
+    let looks: Vec<Drawn> = scene
         .looks
         .iter()
-        .map(|look| (material_assets.add(look.material(&images)), look.traced()))
+        .map(|look| materials::draw(look, &images, view.raster, &mut material_assets))
         .collect();
     let meshes: Vec<Handle<Mesh>> = scene
         .meshes
@@ -98,16 +99,36 @@ fn spawn_level(
         .map(|mesh| mesh_assets.add(mesh))
         .collect();
     for piece in scene.pieces {
-        let (material, traced) = &looks[piece.look];
+        let drawn = &looks[piece.look];
         let mesh = &meshes[piece.mesh];
         let mut entity = commands.spawn((
             Mesh3d(mesh.clone()),
-            MeshMaterial3d(material.clone()),
             piece.transform,
             DespawnOnExit(AppState::Playing),
         ));
-        if *traced && !view.raster {
+        match &drawn.raster {
+            Raster::Standard(material) => entity.insert(MeshMaterial3d(material.clone())),
+            Raster::Surface(material) => entity.insert(MeshMaterial3d(material.clone())),
+            Raster::Terrain(material) => entity.insert(MeshMaterial3d(material.clone())),
+            Raster::Water(material) => entity.insert(MeshMaterial3d(material.clone())),
+        };
+        if !drawn.casts_shadows {
+            entity.insert(NotShadowCaster);
+        }
+        let Some(traced) = drawn.traced.as_ref().filter(|_| !view.raster) else {
+            continue;
+        };
+        // Solari traces the piece itself, or a stand-in of its colour that
+        // isn't drawn.
+        if drawn.traces_itself() {
             entity.insert(RaytracingMesh3d(mesh.clone()));
+        } else {
+            commands.spawn((
+                RaytracingMesh3d(mesh.clone()),
+                MeshMaterial3d(traced.clone()),
+                piece.transform,
+                DespawnOnExit(AppState::Playing),
+            ));
         }
     }
 }
