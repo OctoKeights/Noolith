@@ -230,6 +230,18 @@ fn vector(colour: WeatherVec3) -> Vec3 {
 /// What a sky, fog or light of 1 is: a white surface in a sun of 1.
 const SKY_LUMINANCE: f32 = SUN_LUX / PI;
 
+/// The level's camera, with its fog and exposure.
+type LevelCameras<'w, 's> = Query<
+    'w,
+    's,
+    (
+        Entity,
+        Option<&'static mut DistanceFog>,
+        Option<&'static Exposure>,
+    ),
+    (With<Camera3d>, With<LevelPart>),
+>;
+
 /// Runs the clock, and gives the weather of the moment to the sun, the sky
 /// and the fog.
 #[allow(clippy::too_many_arguments)]
@@ -241,10 +253,7 @@ fn run_environment(
     time: Res<Time>,
     mut images: ResMut<Assets<Image>>,
     mut suns: Query<(&mut DirectionalLight, &mut Transform), With<Sun>>,
-    mut cameras: Query<
-        (Entity, Option<&mut DistanceFog>, Option<&Exposure>),
-        (With<Camera3d>, With<LevelPart>),
-    >,
+    mut cameras: LevelCameras,
 ) {
     let level = &mut *level;
     if !menu.open {
