@@ -19,6 +19,7 @@ use noolith_game::progress::LogLevel;
 use crate::level::{Level, LevelView, Rendering};
 use crate::scene::{self, LevelScene};
 use crate::shell::{Shell, run_conversion};
+use crate::test_run::TestRun;
 use crate::{AppState, ui};
 
 /// How long the loading screen takes to fade out over the level.
@@ -282,8 +283,10 @@ fn finish_loading(
     job: Res<LoadJob>,
     choice: Res<LevelChoice>,
     rendering: Res<Rendering>,
+    test: Option<Res<TestRun>>,
     mut shell: ResMut<Shell>,
     mut next: ResMut<NextState<AppState>>,
+    mut exit: MessageWriter<AppExit>,
 ) {
     let Some((level, converted)) = job.0.lock().ok().and_then(|mut out| out.take()) else {
         return;
@@ -306,6 +309,10 @@ fn finish_loading(
                 &format!("Noolith: can't load {}: {error}", choice.level),
                 true,
             );
+            // An unattended run has nobody to go back to the menu for.
+            if test.is_some() {
+                exit.write(AppExit::error());
+            }
             next.set(AppState::Menu);
         }
     }

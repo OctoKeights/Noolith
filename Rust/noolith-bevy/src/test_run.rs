@@ -1,0 +1,82 @@
+//! Unattended runs, for checking a build without watching it: a screenshot of
+//! the loaded level (or of the menu, when no level is given) some seconds
+//! after it shows, then the game quits. A level that can't be loaded ends the
+//! run with an error. The port of `noolith.Test`'s `shot`, `endplay` and
+//! `quit` (NoolithTestRunner.cpp) and of `noolith.Shot`
+//! (NoolithTestBootstrap.cpp), on the `unreal-last` branch.
+//!
+//! `--screenshot <file.png> [--screenshot-after <seconds>]` asks for one; the
+//! wait is Unreal's eight seconds unless given.
+
+use std::path::PathBuf;
+
+use bevy::prelude::*;
+use bevy::render::view::screenshot::{Screenshot, ScreenshotCaptured, save_to_disk};
+
+use crate::AppState;
+
+/// Unreal's wait before the shot, in seconds.
+pub const DEFAULT_WAIT: f32 = 8.0;
+
+/// The run asked for on the command line.
+#[derive(Resource, Clone, Debug, PartialEq)]
+pub struct TestRun {
+    pub screenshot: PathBuf,
+    /// Seconds after the level (or the menu) shows.
+    pub after: f32,
+    /// The state the shot is of: the level's, or the menu's.
+    pub of: AppState,
+}
+
+/// When the state the shot is of began, and whether it's been asked for.
+#[derive(Resource, Default)]
+struct TestClock {
+    since: Option<f32>,
+    taken: bool,
+}
+
+pub struct TestRunPlugin;
+
+impl Plugin for TestRunPlugin {
+    fn build(&self, app: &mut App) {
+        app.init_resource::<TestClock>()
+            .add_systems(OnEnter(AppState::Menu), start_clock)
+            .add_systems(OnEnter(AppState::Playing), start_clock)
+            .add_systems(Update, take_screenshot.run_if(resource_exists::<TestRun>));
+    }
+}
+
+fn start_clock(
+    run: Option<Res<TestRun>>,
+    state: Res<State<AppState>>,
+    time: Res<Time>,
+    mut clock: ResMut<TestClock>,
+) {
+    if run.is_some_and(|run| run.of == *state.get()) {
+        clock.since = Some(time.elapsed_secs());
+    }
+}
+
+fn take_screenshot(
+    mut commands: Commands,
+    run: Res<TestRun>,
+    time: Res<Time>,
+    mut clock: ResMut<TestClock>,
+) {
+    let Some(since) = clock.since else {
+        return;
+    };
+    if clock.taken || time.elapsed_secs() - since < run.after {
+        return;
+    }
+    clock.taken = true;
+    info!("Noolith: screenshot to {}", run.screenshot.display());
+    commands
+        .spawn(Screenshot::primary_window())
+        .observe(save_to_disk(run.screenshot.clone()))
+        .observe(
+            |_: On<ScreenshotCaptured>, mut exit: MessageWriter<AppExit>| {
+                exit.write(AppExit::Success);
+            },
+        );
+}

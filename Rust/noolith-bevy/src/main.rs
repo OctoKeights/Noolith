@@ -10,12 +10,14 @@
 //! ```text
 //! noolith-bevy [--raster] [--data <folder>] [<game> <level>]
 //! noolith-bevy [--raster] <converted game folder> <level>
+//! noolith-bevy ... --screenshot <file.png> [--screenshot-after <seconds>]
 //! ```
 //!
 //! such as `noolith-bevy cop_original zaton`. `--data` names the folder of
 //! the converted games (by default the nearest `ConvertedData` folder above
 //! the program or the current folder). `--raster` draws with Bevy's ordinary
-//! lighting, for a GPU without ray tracing.
+//! lighting, for a GPU without ray tracing. `--screenshot` saves one of the
+//! level (or of the menu, without a level) and quits: see `test_run.rs`.
 
 #![forbid(unsafe_code)]
 
@@ -25,6 +27,7 @@ mod menu;
 mod scene;
 mod shell;
 mod space;
+mod test_run;
 mod textures;
 mod ui;
 
@@ -43,13 +46,16 @@ use level::{LevelPlugin, Rendering};
 use loading::{LevelChoice, LoadingPlugin};
 use menu::MenuPlugin;
 use shell::{Shell, ShellPlugin};
+use test_run::{TestRun, TestRunPlugin};
 use ui::UiStylePlugin;
 
 const USAGE: &str = "usage: noolith-bevy [--raster] [--data <folder>] [<game> <level>]
        noolith-bevy [--raster] <converted game folder> <level>
   such as: noolith-bevy cop_original zaton
-  --data    the folder of the converted games (ConvertedData)
-  --raster  draw with Bevy's ordinary lighting, for a GPU without ray tracing";
+  --data <folder>               the folder of the converted games (ConvertedData)
+  --raster                      draw with Bevy's ordinary lighting, for a GPU without ray tracing
+  --screenshot <file.png>       save a screenshot of the level (or the menu), then quit
+  --screenshot-after <seconds>  how long after it shows (8)";
 
 /// Where the game is: Noolith's menu, a level loading, or a level.
 #[derive(States, Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -67,6 +73,8 @@ struct Options {
     /// A game's name or a converted game's folder, and a level of it.
     level: Option<(String, String)>,
     raster: bool,
+    screenshot: Option<PathBuf>,
+    screenshot_after: Option<f32>,
 }
 
 /// The command line's options, or what is wrong with them. `Ok(None)` when it
@@ -81,6 +89,19 @@ fn options(args: impl IntoIterator<Item = String>) -> Result<Option<Options>, St
             "--data" => {
                 let folder = args.next().ok_or("--data needs a folder")?;
                 options.data_root = Some(PathBuf::from(folder));
+            }
+            "--screenshot" => {
+                let file = args.next().ok_or("--screenshot needs a file")?;
+                options.screenshot = Some(PathBuf::from(file));
+            }
+            "--screenshot-after" => {
+                let seconds = args.next().ok_or("--screenshot-after needs seconds")?;
+                let seconds = seconds
+                    .parse::<f32>()
+                    .ok()
+                    .filter(|seconds| *seconds >= 0.0)
+                    .ok_or_else(|| format!("--screenshot-after: {seconds} isn't seconds"))?;
+                options.screenshot_after = Some(seconds);
             }
             "--help" | "-h" => return Ok(None),
             flag if flag.starts_with("--") => return Err(format!("unknown option {flag}")),
@@ -174,7 +195,19 @@ fn main() -> AppExit {
             MenuPlugin,
             LoadingPlugin,
             LevelPlugin,
+            TestRunPlugin,
         ));
+    if let Some(screenshot) = options.screenshot.clone() {
+        app.insert_resource(TestRun {
+            screenshot,
+            after: options.screenshot_after.unwrap_or(test_run::DEFAULT_WAIT),
+            of: if start.is_some() {
+                AppState::Playing
+            } else {
+                AppState::Menu
+            },
+        });
+    }
     match start {
         Some(choice) => {
             app.insert_resource(choice).insert_state(AppState::Loading);
@@ -205,6 +238,7 @@ mod tests {
                 data_root: Some(PathBuf::from("D:/Noolith/ConvertedData")),
                 level: Some(("cop_original".to_owned(), "zaton".to_owned())),
                 raster: true,
+                ..Options::default()
             }))
         );
         assert_eq!(options(args("--help")), Ok(None));
@@ -212,6 +246,14 @@ mod tests {
         assert!(options(args("a b c")).is_err());
         assert!(options(args("a b --fast")).is_err());
         assert!(options(args("--data")).is_err());
+        let shot = options(args(
+            "--screenshot a.png --screenshot-after 5 test_game test",
+        ))
+        .unwrap()
+        .unwrap();
+        assert_eq!(shot.screenshot, Some(PathBuf::from("a.png")));
+        assert_eq!(shot.screenshot_after, Some(5.0));
+        assert!(options(args("--screenshot-after soon")).is_err());
     }
 
     #[test]
