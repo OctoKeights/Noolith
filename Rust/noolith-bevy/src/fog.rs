@@ -4,9 +4,12 @@
 //! `environment.rs`), but Solari's doesn't, so here a full-screen pass
 //! (`shaders/fog.wesl`) blends it over what Solari lit, by the depth its
 //! prepass left, before Ray Reconstruction denoises it (as Bevy's volumetric
-//! fog does). It is the same linear fog, and the sky has none.
+//! fog does). It is the same linear fog, and the sky has none. Where DLSS
+//! draws the level smaller and scales it up, the fog goes over the part of
+//! the view the level was drawn in.
 
 use bevy::asset::{embedded_asset, load_embedded_asset};
+use bevy::camera::MainPassResolutionOverride;
 use bevy::core_pipeline::FullscreenShader;
 use bevy::core_pipeline::prepass::ViewPrepassTextures;
 use bevy::core_pipeline::schedule::{Core3d, Core3dSystems};
@@ -27,7 +30,7 @@ use bevy::render::{Extract, ExtractSchedule, RenderApp, RenderStartup};
 const VIEW_FORMAT: TextureFormat = TextureFormat::Rgba16Float;
 
 /// The fog on a camera that Solari lights.
-#[derive(Component, Clone, Copy, Debug, Default, PartialEq, ShaderType)]
+#[derive(Component, Clone, Copy, Debug, Default, PartialEq)]
 pub struct GameFog {
     /// The fog's colour, as the view's light (exposed).
     pub colour: Vec3,
@@ -38,6 +41,18 @@ pub struct GameFog {
     pub near: f32,
     /// Its projection's x and y scales.
     pub scale: Vec2,
+}
+
+/// The fog as the shader has it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, ShaderType)]
+struct FogUniform {
+    colour: Vec3,
+    start: f32,
+    end: f32,
+    near: f32,
+    scale: Vec2,
+    /// The size of the part of the view the level was drawn in (pixels).
+    viewport: Vec2,
 }
 
 pub struct FogPlugin;
@@ -76,7 +91,7 @@ fn init_fog_pipeline(
         "noolith_fog",
         &BindGroupLayoutEntries::sequential(
             ShaderStages::FRAGMENT,
-            (texture_depth_2d(), uniform_buffer::<GameFog>(false)),
+            (texture_depth_2d(), uniform_buffer::<FogUniform>(false)),
         ),
     );
     let pipeline = pipeline_cache.queue_render_pipeline(RenderPipelineDescriptor {
@@ -114,16 +129,29 @@ fn extract_fog(mut commands: Commands, cameras: FogCameras) {
     }
 }
 
+/// The view, its prepass's depth and its fog, and the size DLSS has the
+/// level drawn at, if it does.
+type FogView<'w, 's> = ViewQuery<
+    'w,
+    's,
+    (
+        &'static ViewTarget,
+        &'static ViewPrepassTextures,
+        &'static GameFog,
+        Option<&'static MainPassResolutionOverride>,
+    ),
+>;
+
 /// Blends the fog over the view, by the depth of its prepass.
 fn draw_fog(
-    view: ViewQuery<(&ViewTarget, &ViewPrepassTextures, &GameFog)>,
+    view: FogView,
     pipeline: Option<Res<FogPipeline>>,
     pipeline_cache: Res<PipelineCache>,
     render_device: Res<RenderDevice>,
     render_queue: Res<RenderQueue>,
     mut render_context: RenderContext,
 ) {
-    let (target, prepass, fog) = view.into_inner();
+    let (target, prepass, fog, drawn_at) = view.into_inner();
     let Some(pipeline) = pipeline else {
         return;
     };
@@ -136,7 +164,18 @@ fn draw_fog(
     if target.main_texture_format() != VIEW_FORMAT {
         return;
     }
-    let mut uniform = UniformBuffer::from(*fog);
+    let viewport = drawn_at.map_or(
+        UVec2::new(prepass.size.width, prepass.size.height),
+        |size| size.0,
+    );
+    let mut uniform = UniformBuffer::from(FogUniform {
+        colour: fog.colour,
+        start: fog.start,
+        end: fog.end,
+        near: fog.near,
+        scale: fog.scale,
+        viewport: viewport.as_vec2(),
+    });
     uniform.write_buffer(&render_device, &render_queue);
     let group = render_device.create_bind_group(
         "noolith_fog",
@@ -161,6 +200,7 @@ fn draw_fog(
             occlusion_query_set: None,
             multiview_mask: None,
         });
+    pass.set_viewport(0.0, 0.0, viewport.x as f32, viewport.y as f32, 0.0, 1.0);
     pass.set_pipeline(render_pipeline);
     pass.set_bind_group(0, &group, &[]);
     pass.draw(0..3, 0..1);

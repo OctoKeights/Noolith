@@ -13,6 +13,8 @@ struct Fog {
     // The camera's near plane, and its projection's x and y scales.
     near: f32,
     scale: vec2<f32>,
+    // The size of the part of the view the level was drawn in (pixels).
+    viewport: vec2<f32>,
 }
 
 @group(0) @binding(0) var depth: texture_depth_2d;
@@ -20,7 +22,7 @@ struct Fog {
 
 @fragment
 fn fragment(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
-    let size = vec2<f32>(textureDimensions(depth));
+    let size = fog.viewport;
     let pixel = vec2<i32>(position.xy);
     let d = textureLoad(depth, pixel, 0);
     if d <= 0.0 {
