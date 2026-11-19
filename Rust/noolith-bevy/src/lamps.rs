@@ -148,6 +148,7 @@ fn octahedron(radius: f32) -> Mesh {
     ];
     let mut positions = Vec::new();
     let mut normals = Vec::new();
+    let mut uvs = Vec::new();
     let mut indices = Vec::new();
     // Each face its own three corners, so it is flat; counter-clockwise from
     // outside.
@@ -159,10 +160,16 @@ fn octahedron(radius: f32) -> Mesh {
                 if (face[1] - face[0]).cross(face[2] - face[0]).dot(normal) < 0.0 {
                     face.swap(1, 2);
                 }
-                for corner in face {
+                // UVs that cover a triangle too: Solari works out texture
+                // detail from them, and a face of no UV area divides by 0.
+                for (corner, uv) in face
+                    .into_iter()
+                    .zip([[0.0f32, 0.0], [1.0, 0.0], [0.0, 1.0]])
+                {
                     indices.push(positions.len() as u32);
                     positions.push((corner * radius).to_array());
                     normals.push(normal.to_array());
+                    uvs.push(uv);
                 }
             }
         }
@@ -174,7 +181,7 @@ fn octahedron(radius: f32) -> Mesh {
     )
     .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, positions)
     .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, normals)
-    .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, vec![[0.0f32, 0.0]; count])
+    .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, uvs)
     .with_inserted_attribute(
         Mesh::ATTRIBUTE_TANGENT,
         vec![[1.0f32, 0.0, 0.0, 1.0]; count],
