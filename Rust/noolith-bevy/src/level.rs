@@ -168,6 +168,9 @@ fn spawn_view(
     mut media: ResMut<Assets<ScatteringMedium>>,
     #[cfg(feature = "dlss")] dlss: Option<Res<DlssRayReconstructionSupported>>,
 ) {
+    // Bevy's own ambient light, 80 nits, is made for its default exposure:
+    // at the sun's it would flood the level. The sky lights the shadows.
+    commands.insert_resource(GlobalAmbientLight::NONE);
     commands.spawn((
         DirectionalLight {
             // The sun above the air: the atmosphere takes off what it scatters.
