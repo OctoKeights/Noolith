@@ -1,9 +1,9 @@
 //! Textures: reading X-Ray's DDS and THM data, and writing Noolith texture
 //! files (`.ntex`). The port of `Converter/NoolithData/src/Texture.cpp`.
 //!
-//! The `.ntex` layout is little-endian. [`read_ntex`] and the Unreal loader
-//! (`Source/Noolith/NoolithTextureLoader.cpp`) read the same layout, so please
-//! keep the three in step and raise [`NTEX_VERSION`] on any change.
+//! The `.ntex` layout is little-endian. [`write_ntex`], [`read_ntex`] and the
+//! C++ writer (`Converter/NoolithData/src/Texture.cpp`) have the same layout,
+//! so please keep the three in step and raise [`NTEX_VERSION`] on any change.
 //!
 //! ```text
 //! header                   64 bytes
@@ -876,11 +876,11 @@ impl fmt::Display for NtexError {
 
 impl std::error::Error for NtexError {}
 
-/// Reads a `.ntex` file as `write_ntex` writes it, checking it as the Unreal
-/// loader does (`FNoolithTextureLoader::LoadFromMemory`,
-/// Source/Noolith/NoolithTextureLoader.cpp). What the loader refuses because
-/// Unreal can't draw it yet (volumes, a format the platform lacks) is read
-/// here: each front end decides what it draws.
+/// Reads a `.ntex` file as `write_ntex` writes it, checking it as Unreal's
+/// loader did (`FNoolithTextureLoader::LoadFromMemory`,
+/// NoolithTextureLoader.cpp on the `unreal-last` branch). What that loader
+/// refused because Unreal couldn't draw it (volumes, a format the platform
+/// lacks) is read here: the front end decides what it draws.
 pub fn read_ntex(ntex: &[u8]) -> Result<Ntex, NtexError> {
     let header = ntex
         .first_chunk::<NTEX_HEADER_SIZE>()

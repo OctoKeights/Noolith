@@ -32,8 +32,7 @@ jobs:
       - name: Run Clippy
         working-directory: Rust
         # Clippy links nothing, so the script engine is checked whole without LuaJIT
-        # built (as Unreal's build compiles it, with the program bringing LuaJIT). Every
-        # crate is checked and everything it reports shown, then the job fails if there
+        # built (as when the program using it brings LuaJIT). Every crate is checked and everything it reports shown, then the job fails if there
         # was anything.
         env:
           NOOLITH_LUAJIT_EXTERNAL: "1"

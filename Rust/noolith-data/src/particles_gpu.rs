@@ -7,8 +7,9 @@
 //! pools of child effects. The layouts here and in the shader must match, and
 //! the constants are repeated there.
 //!
-//! It is used by the Unreal side (Source/NoolithGpu), and by the tests that run
-//! the shader's code on the CPU and compare it with [`crate::particles`].
+//! Unreal's NoolithGpu module used it (on the `unreal-last` branch), as will
+//! the Bevy front end's particles; the C++ tests run the shader's code on the
+//! CPU and compare it with the C++ particles.
 
 use crate::cpp::f32_to_i32;
 use crate::particles::{

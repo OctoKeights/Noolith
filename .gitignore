@@ -1,18 +1,6 @@
-# Unreal generated folders
-Binaries/
-DerivedDataCache/
-Intermediate/
-Build/
-# Saved/ holds logs, crash reports, screenshots, saved games and per-user editor settings...
-Saved/*
-# ...except the project's UnrealBuildTool settings, which belong in the repo
-!Saved/UnrealBuildTool/
-Saved/UnrealBuildTool/*
-!Saved/UnrealBuildTool/BuildConfiguration.xml
+# IDE and project files
 .vs/
 .idea/
-
-# IDE / project files (regenerate with "Generate Visual Studio project files")
 *.sln
 *.user
 *.suo
@@ -26,9 +14,8 @@ Saved/UnrealBuildTool/*
 # machine from their own install and must never be committed.
 # ---------------------------------------------------------------------------
 
-# Converter output, and the Content folder converted assets are imported into
+# Converter output
 ConvertedData/
-Content/Converted/
 
 # Safety net: original X-Ray formats, in case anything is extracted into the repo
 *.db

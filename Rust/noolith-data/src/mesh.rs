@@ -5,9 +5,9 @@
 //! right and Z up (left-handed, like X-Ray, so triangle winding is unchanged).
 //! Please use `to_unreal` on X-Ray data.
 //!
-//! The .nmesh layout is little-endian. `read_nmesh` and the Unreal loader
-//! (Source/Noolith/NoolithMeshLoader.cpp) read the same layout, so please keep
-//! the three in sync and bump `NMESH_VERSION` on any change.
+//! The .nmesh layout is little-endian. `write_nmesh`, `read_nmesh` and the C++
+//! writer (`Converter/NoolithData/src/Mesh.cpp`) have the same layout, so
+//! please keep the three in sync and bump `NMESH_VERSION` on any change.
 //!
 //! ```text
 //! NmeshHeader                  64 bytes
@@ -595,9 +595,9 @@ fn read_items<'a, T>(
     (0..count).map(|_| Ok(read(r)?)).collect()
 }
 
-/// Reads a .nmesh file as `write_nmesh` writes it, checking it as the Unreal
-/// loader does (`FNoolithMeshData::Parse`,
-/// Source/Noolith/NoolithMeshLoader.cpp).
+/// Reads a .nmesh file as `write_nmesh` writes it, checking it as Unreal's
+/// loader did (`FNoolithMeshData::Parse`, NoolithMeshLoader.cpp on the
+/// `unreal-last` branch).
 ///
 /// The triangles keep the file's order, X-Ray's (Direct3D front faces,
 /// clockwise): each front end turns them into its own. The bounds in the

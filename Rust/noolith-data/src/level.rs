@@ -1273,10 +1273,10 @@ fn manifest_floats<const N: usize>(value: Option<&JsonValue>) -> [f32; N] {
     out
 }
 
-/// Reads a level.json as `write_level` writes it, as leniently as the Unreal
-/// loader (`ANoolithLevelActor`, Source/Noolith/NoolithLevelActor.cpp) does:
-/// what is missing reads as empty or zero, and a tree whose transform hasn't
-/// 12 numbers is left out.
+/// Reads a level.json as `write_level` writes it, as leniently as Unreal's
+/// loader did (`ANoolithLevelActor`, NoolithLevelActor.cpp on the
+/// `unreal-last` branch): what is missing reads as empty or zero, and a tree
+/// whose transform hasn't 12 numbers is left out.
 pub fn read_level_manifest(bytes: &[u8]) -> Result<LevelManifest, ManifestError> {
     let root = parse_json(&from_game_bytes(bytes))
         .filter(JsonValue::is_object)

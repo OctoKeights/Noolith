@@ -4,11 +4,6 @@ root = true
 charset = utf-8
 insert_final_newline = true
 
-# The Unreal modules: Epic's style, tabs.
-[Source/**.{cpp,h,cs}]
-indent_style = tab
-indent_size = 4
-
 # The plain C++ libraries (the converter's NoolithData and its tests, the script engine's core):
 # four spaces.
 [Converter/**.{cpp,h,inc}]

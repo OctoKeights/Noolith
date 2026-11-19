@@ -1,7 +1,6 @@
-//! The player's game around the script engine: the port of what
-//! `Source/NoolithScript/Private/NoolithScriptEngine.cpp`
-//! (`FNoolithScriptEngine` and its `FPersistentGame`) did in plain C++ for
-//! Unreal.
+//! The player's game around the script engine: the port of what Unreal's
+//! `NoolithScriptEngine.cpp` (`FNoolithScriptEngine` and its
+//! `FPersistentGame`, on the `unreal-last` branch) did in plain C++.
 //!
 //! The actor, the item catalogue, the hands, the items lying in the levels and
 //! the ballistics outlive the script engine, which starts over with every level
