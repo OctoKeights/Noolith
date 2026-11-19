@@ -1,6 +1,7 @@
 //! Noolith's menu in a level: Escape opens Noolith's settings over the level,
 //! with the way back to the main menu, and Escape (or Back to the game)
-//! closes them again. The camera stays still while it's open. Settings the
+//! closes them again. The player stands still, and the cursor is let go,
+//! while it's open (player.rs). Settings the
 //! level is drawn with (path tracing, lamps, shininess, the terrain's detail)
 //! apply when it closes; the grass's as they change.
 //!
@@ -8,7 +9,6 @@
 //! corner); the games' own pause menu comes with their UI, stage 7 of
 //! `docs/BEVY_FRONT_END.md`.
 
-use bevy::camera_controller::free_camera::FreeCameraState;
 use bevy::prelude::*;
 use bevy::ui_widgets::{Activate, observe};
 
@@ -50,7 +50,6 @@ fn open_or_close(
     mut menu: ResMut<GameMenu>,
     shell: Res<Shell>,
     roots: Query<Entity, With<GameMenuRoot>>,
-    mut cameras: Query<&mut FreeCameraState>,
 ) {
     let escape = keys.just_pressed(KeyCode::Escape);
     let close = closes.read().count() > 0;
@@ -62,12 +61,6 @@ fn open_or_close(
     } else if !menu.open && escape {
         spawn_menu(&mut commands, &shell);
         menu.open = true;
-    } else {
-        return;
-    }
-    // The camera stays still, and lets go of the cursor, while it's open.
-    for mut camera in &mut cameras {
-        camera.enabled = !menu.open;
     }
 }
 

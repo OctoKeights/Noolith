@@ -25,7 +25,7 @@ Bevy. Two parts stand at very different points:
   - the script engine running the games' own Lua scripts, with the A-Life simulation.
 - **The front end (Bevy, `Rust/noolith-bevy`):** it has Noolith's own menu, which finds and
   converts the installed games, and the loading screen. A level shows its geometry, trees and
-  textures under a sun and sky, lit by Solari, with a free camera. Everything else the Unreal version drew and played is being ported to it:
+  textures, props, weather and sky, lit by Solari, and the player walks it on its collision. Everything else the Unreal version drew and played is being ported to it:
   - the plan: [docs/BEVY_FRONT_END.md](docs/BEVY_FRONT_END.md);
   - the Unreal code, which stays on the branch `unreal-last`.
 

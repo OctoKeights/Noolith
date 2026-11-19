@@ -13,8 +13,8 @@ publish = false
 [workspace]
 
 [dependencies]
-# Bevy's default features, with Solari's raytraced lighting and the free camera.
-bevy = { version = "0.20", features = ["bevy_solari", "free_camera"] }
+# Bevy's default features, with Solari's raytraced lighting.
+bevy = { version = "0.20", features = ["bevy_solari"] }
 noolith-data = { path = "../noolith-data" }
 noolith-game = { path = "../noolith-game" }
 # The physics (docs/BEVY_FRONT_END.md, stage 3): the level's collision, and later the

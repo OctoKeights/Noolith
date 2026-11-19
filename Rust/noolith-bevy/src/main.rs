@@ -5,7 +5,7 @@
 //! It opens on Noolith's own menu: Play, Install games, Settings and Quit. A
 //! level picked there, or given on the command line, loads behind the loading
 //! screen (its game converted again first if its data needs it), then shows
-//! with a free camera to fly round it.
+//! with the player in it, walking or flying (player.rs).
 //!
 //! ```text
 //! noolith-bevy [--raster] [--data <folder>] [<game> <level>]
@@ -35,6 +35,7 @@ mod level;
 mod loading;
 mod materials;
 mod menu;
+mod player;
 mod scene;
 mod shell;
 mod sky;
@@ -46,7 +47,6 @@ mod ui;
 use std::path::{Path, PathBuf};
 
 use avian3d::prelude::PhysicsPlugins;
-use bevy::camera_controller::free_camera::FreeCameraPlugin;
 use bevy::prelude::*;
 use bevy::solari::prelude::SolariPlugins;
 use noolith_game::installs;
@@ -65,6 +65,7 @@ use level::{LevelPlugin, PathTracing, Rendering, StartCamera};
 use loading::{LevelChoice, LoadingPlugin};
 use materials::MaterialsPlugin;
 use menu::MenuPlugin;
+use player::PlayerPlugin;
 use shell::{Shell, ShellPlugin};
 use sky::SkyPlugin;
 use test_run::{TestRun, TestRunPlugin};
@@ -208,16 +209,13 @@ fn main() -> AppExit {
     // DLSS has to know the program before the renderer starts.
     #[cfg(feature = "dlss")]
     app.insert_resource(DlssProjectId(DLSS_PROJECT_ID));
-    app.add_plugins((
-        DefaultPlugins.set(WindowPlugin {
-            primary_window: Some(Window {
-                title: "Noolith".to_owned(),
-                ..default()
-            }),
+    app.add_plugins((DefaultPlugins.set(WindowPlugin {
+        primary_window: Some(Window {
+            title: "Noolith".to_owned(),
             ..default()
         }),
-        FreeCameraPlugin,
-    ));
+        ..default()
+    }),));
     // The physics: the level's collision so far.
     app.add_plugins(PhysicsPlugins::default());
     // Solari is there whatever the settings say, so that path tracing can be
@@ -245,6 +243,7 @@ fn main() -> AppExit {
             MenuPlugin,
             LoadingPlugin,
             LevelPlugin,
+            PlayerPlugin,
             MaterialsPlugin,
             LampsPlugin,
             GrassPlugin,

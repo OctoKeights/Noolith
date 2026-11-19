@@ -137,9 +137,9 @@ pub struct LevelScene {
     pub lights: Vec<LevelLight>,
     /// The grass, if the level has any.
     pub grass: Option<GrassScene>,
-    /// Where the player's eyes are at the level's player start, if it has
-    /// one.
-    pub player_start: Option<Transform>,
+    /// The level's player start, if it has one: where it stands on the
+    /// ground, and its yaw in X-Ray's space (radians).
+    pub player_start: Option<(Vec3, f32)>,
     /// How many props were placed, for the log.
     pub props: usize,
     /// What the physics bumps into, where: the collision cells, and boxes
@@ -486,12 +486,6 @@ fn sun_direction(unreal: Option<[f32; 3]>) -> Vec3 {
     }
 }
 
-/// How high the player's eyes are above where they stand: Unreal's
-/// character, whose capsule (90 cm half height) was put 10 cm above the
-/// ground with its eyes 70 cm above its middle, then fell
-/// (NoolithCharacter.cpp).
-pub const EYE_HEIGHT: f32 = 1.6;
-
 /// Reads a level of a converted game folder ("ConvertedData/cop_original")
 /// whole: every cell, every tree where it stands, the props and player start
 /// of its level.spawn (`noolith_game::spawn`), and its collision cells and
@@ -599,7 +593,7 @@ pub fn load(
     if let Some(spawn) = spawn::read(root, level) {
         builder.scene.player_start = spawn
             .player_start
-            .map(|start| space::unreal_standing_view(start.position, start.yaw, EYE_HEIGHT));
+            .map(|start| (space::position(start.position), start.yaw.to_radians()));
         // A model's mesh is read once, for every prop of it.
         let groups = spawn.props.len();
         for (done, group) in spawn.props.iter().enumerate() {

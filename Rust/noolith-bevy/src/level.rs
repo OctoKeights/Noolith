@@ -1,5 +1,5 @@
 //! A loaded level on screen: its pieces given to Bevy (and to Solari), the
-//! sun, the sky and a free camera, and the corner showing which level it is
+//! sun, the sky and the view, and the corner showing which level it is
 //! with the way back to the menu. The weather moves the sun and draws the
 //! game's sky (`environment.rs`); without it, the sun stays where the level
 //! has it, under Bevy's atmosphere. It is drawn with path tracing (Solari) or
@@ -15,7 +15,6 @@
 
 use avian3d::prelude::RigidBody;
 use bevy::camera::{CameraMainTextureUsages, Exposure, Hdr};
-use bevy::camera_controller::free_camera::FreeCamera;
 use bevy::core_pipeline::tonemapping::Tonemapping;
 use bevy::light::atmosphere::ScatteringMedium;
 use bevy::light::{
@@ -43,6 +42,7 @@ use crate::grass::LevelGrass;
 use crate::lamps;
 use crate::loading::LevelChoice;
 use crate::materials::{self, DrawSettings, Drawn, MaterialAssets, Raster};
+use crate::player::LevelStart;
 use crate::scene::{LevelScene, Look, Piece};
 use crate::shell::Shell;
 use crate::{AppState, ui};
@@ -90,8 +90,6 @@ struct LevelData {
     looks: Vec<Look>,
     pieces: Vec<Piece>,
     lights: Vec<LevelLight>,
-    /// Where the player's eyes are at the player start.
-    player_start: Option<Transform>,
     sun: Vec3,
     min: Vec3,
     max: Vec3,
@@ -192,6 +190,7 @@ fn choose_rendering(
 /// played.
 fn take_level(
     mut commands: Commands,
+    start: Res<StartCamera>,
     mut level: ResMut<Level>,
     mut spawned: ResMut<Spawned>,
     mut mesh_assets: ResMut<Assets<Mesh>>,
@@ -218,6 +217,13 @@ fn take_level(
         ));
     }
     debug!("Noolith: {colliders} colliders");
+    commands.insert_resource(LevelStart {
+        view: start.0,
+        start: scene.player_start,
+        min: scene.min,
+        max: scene.max,
+        collision: colliders > 0,
+    });
     let meshes: Vec<Handle<Mesh>> = scene
         .meshes
         .into_iter()
@@ -232,7 +238,6 @@ fn take_level(
         looks: scene.looks,
         pieces: scene.pieces,
         lights: scene.lights,
-        player_start: scene.player_start,
         sun: scene.sun,
         min: scene.min,
         max: scene.max,
@@ -262,7 +267,6 @@ fn spawn_level(
     mut material_assets: MaterialAssets,
     mut media: ResMut<Assets<ScatteringMedium>>,
     environment: Option<Res<LevelEnvironment>>,
-    start: Res<StartCamera>,
     #[cfg(feature = "dlss")] dlss: Option<Res<DlssRayReconstructionSupported>>,
 ) {
     let cubes = environment.and_then(|environment| environment.cubes.clone());
@@ -281,14 +285,8 @@ fn spawn_level(
         );
     }
     spawned.0 = Some(settings);
-    // Where the camera was, else where the command line put it, else the
-    // player start.
-    let camera = cameras
-        .iter()
-        .next()
-        .copied()
-        .or(start.0)
-        .or(data.player_start);
+    // Where the camera was: the player puts it at its eyes (player.rs).
+    let camera = cameras.iter().next().copied();
     for entity in &parts {
         commands.entity(entity).despawn();
     }
@@ -372,8 +370,8 @@ struct View {
     denoise: bool,
 }
 
-/// The sun, the sky, and a free camera: where it was (or where the command
-/// line put it), or above the middle of the level looking down into it.
+/// The sun, the sky, and the camera: where it was, until the player puts it
+/// at its eyes (player.rs).
 fn spawn_view(
     commands: &mut Commands,
     data: &LevelData,
@@ -429,11 +427,6 @@ fn spawn_view(
             far: 5000.0,
             ..default()
         }),
-        FreeCamera {
-            walk_speed: 10.0,
-            run_speed: 60.0,
-            ..default()
-        },
         // Eye adaptation sets the exposure from here (exposure.rs).
         Exposure { ev100: EV100 },
         // The sky is brighter than 1, so it's tonemapped with the rest, as

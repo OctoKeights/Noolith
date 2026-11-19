@@ -65,7 +65,7 @@ Lines are those of the Unreal files on `unreal-last`, headers included.
 | `NoolithSurfaces` | 574 | The collision's game materials (what's underfoot); walk-through surfaces removed | `noolith-game::surfaces`, `::collision` (done) | 2, 4 |
 | `NoolithSkeletal` | 1,557 | Skinned meshes from `.nmesh`; `.nanim` motions; X-Ray's blending, partitions, FX motions, root motion | `animation` | 3 |
 | `NoolithPhysics` | 894 | Bone physics from `physics.json`; physic objects, doors, hanging lamps | `physics`, on Avian | 3 |
-| `NoolithCharacter` | 897 | First-person walking, jumping, crouching, sprinting, flying, noclip; held until the level is built | `player` | 4 |
+| `NoolithCharacter` | 897 | First-person walking, jumping, crouching, sprinting, flying, noclip; held until the level is built | `noolith-game::player`, `player.rs` (done; its torch and hands with theirs, footsteps' sounds and wading with the sound) | 4 |
 | `NoolithPlayerHud` | 473 | The hands and the item in them, playing the core's motions | `hud_models` | 4 |
 | `NoolithItems` | 388 | Items lying in the level, picked up and dropped | `items` | 4 |
 | `NoolithCombat` | 512 | The health of people and monsters; bullets flown as traces; deaths | `combat` | 4 |
@@ -155,8 +155,7 @@ When the game no longer needs the comparisons with the C++, the C++ core goes (S
       people and monsters come with the simulation;
     - the collision (`noolith-game::collision`, `scene.rs`): the collision cells without what's
       walked through (bushes, grass) as Avian's triangle meshes, and a box round each prop
-      bigger than a bottle, doors left out. Nothing bumps into them until the player walks
-      (stage 4).
+      bigger than a bottle, doors left out.
   - Checked by CI: `--screenshot` takes a screenshot and quits, and CI draws a test level
     made of nothing from the games (`make_test_level` in `noolith-game`'s examples) with
     Solari and without, on Mesa's CPU Vulkan, and prints the pictures in its log.
@@ -166,6 +165,20 @@ When the game no longer needs the comparisons with the C++, the C++ core goes (S
     player start, with the level's props (boxes, barrels, furniture, items) about. The sky and the sun
     move with the game's clock (the Game time speed setting makes it faster), and the fog
     closes in with the weather.
+- **Stage 4, the player (begun 19 November):**
+  - In the core (`noolith-game::player`): Noolith's character and the velocity rules of
+    Unreal's character movement it was set up with: walking, sprinting, crouching, jumping,
+    flying and noclip, the view, footsteps a stride apart, and wading.
+  - In Bevy (`player.rs`): a capsule moved through Avian's colliders with them: along floors
+    and ramps, up steps of 45 cm, held by walls, falling off edges. It waits for the level's
+    collision, then stands at the player start (or near the middle of a level without one).
+    Bevy's free camera is gone: flying is the player's own.
+  - Checked by CI: the player is walked through a small level of colliders without a window
+    (`player/walking.rs`).
+  - Still to come: the torch, the hands and weapons, items, bullets and health; footsteps'
+    sounds and wading wait for the sound (stage 5).
+  - **Try:** walk round a level: stairs, slopes, doorways, jumping onto and off things,
+    crouching under them. F2 flies, F3 flies through walls.
 
 ## Running it
 
@@ -208,18 +221,20 @@ converts from the command line too.
 The first build takes a while: Cargo builds Bevy. Problems with a level, such as missing
 textures (drawn grey), are in the log when it loads.
 
-Controls (Bevy's free camera):
+Controls:
 
-- Hold the right mouse button and move the mouse to look round; `M` keeps the cursor grabbed.
-- `W` `A` `S` `D` move; `E` goes up and `Q` down.
-- Hold `Shift` to go faster; the scroll wheel changes the speed.
+- The mouse looks round (the game holds the cursor; Escape lets it go, with the settings).
+- `W` `A` `S` `D` walk, `Shift` sprints, `Space` jumps and `Ctrl` crouches.
+- `F2` flies and lands again: `Space` or `E` up, `Ctrl` or `Q` down, `Shift` faster. `F3`
+  flies through walls. (They stand in for Unreal's `noolith.Fly` and `noolith.Noclip` until
+  the console is ported.)
 
 `--raster` draws with Bevy's ordinary lighting and shadow maps in place of Solari. Use it on
 a GPU without ray tracing, or to compare the two.
 
-`--camera <x,y,z,yaw,pitch>` starts the camera at a place in the game's own space (metres, y
-up), turned to the right and up by degrees. Without it, the camera starts at the level's
-player start, or above the level if it has none.
+`--camera <x,y,z,yaw,pitch>` starts the player flying, its eyes at a place in the game's own
+space (metres, y up), turned to the right and up by degrees. Without it, the player stands at
+the level's player start, or on the ground nearest the middle of a level that has none.
 
 `--screenshot <file.png>` saves a screenshot of the level (or of the menu, with no level
 given) some seconds after it shows, once no shader is still compiling, and quits;

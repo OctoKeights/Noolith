@@ -27,15 +27,6 @@ pub fn xray_view(position: [f32; 3], yaw: f32, pitch: f32) -> Transform {
     Transform::from_translation(xray_direction(position)).with_rotation(rotation)
 }
 
-/// A view standing on a place in Unreal space (cm), `eye` metres above it,
-/// looking level `yaw` degrees from Unreal's X towards its Y: where the
-/// player's eyes are at a player start.
-pub fn unreal_standing_view(ground: [f32; 3], yaw: f32, eye: f32) -> Transform {
-    let (sin, cos) = yaw.to_radians().sin_cos();
-    Transform::from_translation(position(ground) + Vec3::Y * eye)
-        .looking_to(direction([cos, sin, 0.0]), Vec3::Y)
-}
-
 /// A position, from Unreal space (cm) to Bevy's (m).
 pub fn position(unreal: [f32; 3]) -> Vec3 {
     direction(unreal) / 100.0
@@ -120,15 +111,6 @@ mod tests {
         assert!(near(*right.forward(), xray_direction([1.0, 0.0, 0.0])));
         let up = xray_view([0.0; 3], 0.0, 90.0);
         assert!(near(*up.forward(), Vec3::Y));
-    }
-
-    #[test]
-    fn a_player_start_looks_the_way_it_faces() {
-        let view = unreal_standing_view([100.0, 200.0, 300.0], 0.0, 1.6);
-        assert!(near(view.translation, Vec3::new(2.0, 4.6, -1.0)));
-        assert!(near(*view.forward(), direction([1.0, 0.0, 0.0])));
-        let right = unreal_standing_view([0.0; 3], 90.0, 1.6);
-        assert!(near(*right.forward(), direction([0.0, 1.0, 0.0])));
     }
 
     #[test]
