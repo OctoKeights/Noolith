@@ -13,7 +13,8 @@
 //! in the converter's space, as the converter writes levels: centimetres, X
 //! forward, Y right, Z up, and triangles clockwise seen from their front. The
 //! terrain's shader is in a shaders.xr of its own, holding only X-Ray's
-//! terrain blender.
+//! terrain blender; the grass grows on the flat ground, placed on the
+//! terrain's collision (of earth, in a gamemtl.xr of one material).
 
 use std::fs;
 use std::path::Path;
@@ -317,6 +318,108 @@ fn bump(
     })
 }
 
+/// An X-Ray chunk: its id, size and data.
+fn chunk(id: u32, data: &[u8]) -> Vec<u8> {
+    let mut out = id.to_le_bytes().to_vec();
+    out.extend((data.len() as u32).to_le_bytes());
+    out.extend(data);
+    out
+}
+
+/// level.details: tufts of grass on the flat ground, in a grid of 20 x 20
+/// slots of 2 m over the level, away from the box, the hill and the pond.
+/// X-Ray's detail objects are in its own space: metres, Y up.
+fn level_details() -> Vec<u8> {
+    let mut object = b"details\\blend\0test_grass_blades\0".to_vec();
+    object.extend(0u32.to_le_bytes()); // sways in the wind
+    object.extend(0.8f32.to_le_bytes());
+    object.extend(1.2f32.to_le_bytes());
+    // Two crossed cards of 0.5 x 0.4 m.
+    let vertices: [[f32; 5]; 8] = [
+        [-0.25, 0.0, 0.0, 0.0, 1.0],
+        [0.25, 0.0, 0.0, 1.0, 1.0],
+        [0.25, 0.4, 0.0, 1.0, 0.0],
+        [-0.25, 0.4, 0.0, 0.0, 0.0],
+        [0.0, 0.0, -0.25, 0.0, 1.0],
+        [0.0, 0.0, 0.25, 1.0, 1.0],
+        [0.0, 0.4, 0.25, 1.0, 0.0],
+        [0.0, 0.4, -0.25, 0.0, 0.0],
+    ];
+    let indices: [u16; 12] = [0, 1, 2, 0, 2, 3, 4, 5, 6, 4, 6, 7];
+    object.extend((vertices.len() as u32).to_le_bytes());
+    object.extend((indices.len() as u32).to_le_bytes());
+    object.extend(
+        vertices
+            .iter()
+            .flatten()
+            .flat_map(|value| value.to_le_bytes()),
+    );
+    object.extend(indices.iter().flat_map(|index| index.to_le_bytes()));
+
+    let (offset, size) = (10i32, 20u32);
+    let mut header = Vec::new();
+    for value in [3u32, 1, offset as u32, offset as u32, size, size] {
+        header.extend(value.to_le_bytes());
+    }
+    let ([px, py], pond_radius, _, _) = POND;
+    let mut slots = Vec::new();
+    // X-Ray's slot (x, z) is our (y, x): rows of z, each of x.
+    for sx in -offset..size as i32 - offset {
+        for sy in -offset..size as i32 - offset {
+            let (x0, y0) = (sx as f32 * 200.0, sy as f32 * 200.0);
+            let (cx, cy) = (x0 + 100.0, y0 + 100.0);
+            let corners = [
+                (0.0, 0.0),
+                (200.0, 0.0),
+                (0.0, 200.0),
+                (200.0, 200.0),
+                (100.0, 100.0),
+            ]
+            .map(|(dx, dy)| height(x0 + dx, y0 + dy));
+            let low = corners.iter().copied().fold(f32::INFINITY, f32::min);
+            let high = corners.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+            let by_box = (cx - 800.0).abs() < 300.0 && cy.abs() < 300.0;
+            let by_pond = (cx - px).hypot(cy - py) < pond_radius * 1.5;
+            let grassy = !by_box && !by_pond && high < 20.0;
+            // The base in 0.2 m steps from -200 m, the height in 0.1 m steps.
+            let base = ((low / 100.0 + 200.0) / 0.2).floor() as u32;
+            let tall = (((high - low) / 100.0 + 0.3) / 0.1).ceil().min(255.0) as u32;
+            let ids = if grassy { [0u32, 63, 63, 63] } else { [63; 4] };
+            let lo = base | (tall << 12) | (ids[0] << 20) | (ids[1] << 26);
+            let hi = ids[2] | (ids[3] << 6) | (15 << 12) | (5 << 16);
+            slots.extend(lo.to_le_bytes());
+            slots.extend(hi.to_le_bytes());
+            let palette: u16 = if grassy { 0xFFFF } else { 0 };
+            for part in [palette, 0, 0, 0] {
+                slots.extend(part.to_le_bytes());
+            }
+        }
+    }
+    [
+        chunk(0, &header),
+        chunk(1, &chunk(0, &object)),
+        chunk(2, &slots),
+    ]
+    .concat()
+}
+
+/// gamemtl.xr with one game material, earth (id 1), for the collision.
+fn game_materials() -> Vec<u8> {
+    let main = [&1u32.to_le_bytes()[..], b"materials\\earth\0"].concat();
+    let earth = [chunk(0x1000, &main), chunk(0x1001, &0u32.to_le_bytes())].concat();
+    chunk(0x1002, &chunk(0, &earth))
+}
+
+/// The collision: the terrain, of earth. All in the cell of (0, 0): the
+/// surfaces look into a neighbouring cell for 30 m.
+fn collision() -> Mesh {
+    let mut mesh = Mesh::default();
+    terrain(&mut mesh);
+    section(&mut mesh, 0, 0);
+    mesh.materials = vec![material("gamemtl:1", "", BlendMode::Opaque)];
+    mesh
+}
+
 /// shaders.xr with X-Ray's terrain blender (CLSID "BmmDold " reversed), its
 /// name, then its detail textures as the R2 properties.
 fn shaders_xr(name: &str, details: [&str; 4]) -> Vec<u8> {
@@ -489,6 +592,26 @@ fn main() {
         }),
         TextureRole::Diffuse,
     );
+    // Grass blades: thin green strokes, the rest cut away.
+    add(
+        "levels/test/test_grass_blades",
+        texture(64, |x, y| {
+            let blade = noise(x / 3, 0) * 0.6 + 0.2;
+            let tall = 1.0 - y as f32 / 64.0;
+            let alpha = if (x % 6) < 2 && tall < blade + 0.3 {
+                255
+            } else {
+                0
+            };
+            [
+                (60.0 + blade * 40.0) as u8,
+                (110.0 + blade * 60.0) as u8,
+                40,
+                alpha,
+            ]
+        }),
+        TextureRole::Diffuse,
+    );
     // Glass: pale, mostly clear.
     add(
         "textures/test/glass",
@@ -515,8 +638,11 @@ fn main() {
         };
         index.push(format!(
             "    \"{key}\": {{\"file\": \"{key}.ntex\", \"format\": \"RGBA8\", \"source\": \
-             \"A8R8G8B8\", \"kind\": \"2d\", \"width\": {side}, \"height\": {side}, \"mips\": 9, \
+             \"A8R8G8B8\", \"kind\": \"2d\", \"width\": {}, \"height\": {}, \"mips\": {}, \
              \"role\": \"{}\", \"srgb\": {}, \"alpha\": true{bump}}}",
+            image.width,
+            image.height,
+            image.mips.len(),
             role.name(),
             is_srgb_role(*role)
         ));
@@ -543,8 +669,15 @@ fn main() {
         ),
     );
 
+    write(&game.join("gamemtl.xr"), &game_materials());
+
     // The level.
     let level = game.join("levels").join("test");
+    write(&level.join("level.details"), &level_details());
+    write(
+        &level.join("collision_0_0.nmesh"),
+        &write_nmesh(&collision()),
+    );
     let mesh = cell();
     let (min, max) = bounds(&mesh);
     write(&level.join("cell_0_0.nmesh"), &write_nmesh(&mesh));
