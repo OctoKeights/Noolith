@@ -211,14 +211,16 @@ fn spawn_view(
         // The sky lights the shadows, under Solari too.
         AtmosphereEnvironmentMapLight::default(),
         Exposure { ev100: EV100 },
+        // Bevy's multisampling left only the sky in the screenshots once
+        // the water's transmission was drawn; Solari draws without it too.
+        Msaa::Off,
         DespawnOnExit(AppState::Playing),
     ));
     if !view.raster {
         camera.insert((
             SolariLighting::default(),
-            // Solari writes the view as storage, and draws without MSAA.
+            // Solari writes the view as storage.
             CameraMainTextureUsages::default().with(TextureUsages::STORAGE_BINDING),
-            Msaa::Off,
         ));
         // Ray Reconstruction denoises Solari's lighting, where the GPU has it.
         #[cfg(feature = "dlss")]
