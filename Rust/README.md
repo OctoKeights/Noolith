@@ -11,6 +11,7 @@ are in [`docs/RUST_REWRITE.md`](../docs/RUST_REWRITE.md).
 | `noolith-converter` | The converter's command line (`NoolithConverter`): finds the installed games, lists, checks and unpacks their files, and converts an install. The port of `Converter/NoolithConverter`, with the same commands, output and exit codes |
 | `noolith-script` | The script engine: LuaJIT through its C interface. Needs `NOOLITH_LUAJIT_LIB_DIR` (the folder with LuaJIT's static library); builds empty without it |
 | `noolith-parity` | Prints what the Rust port makes of a game file, to compare with the C++ (`parity.sh`) |
+| `noolith-game` | What Unreal's Noolith module did in plain C++, for the Bevy front end: the game shell (progress, settings, installs and converting, the converted games and levels), then more as the port goes on. The standard library and `noolith-data` only |
 | `noolith-ffi` | The C interface Unreal was to use (stage 7, stopped): its logic moves into the crates above as the Bevy port needs it, then it goes |
 | `noolith-bevy` | The game: Bevy draws and plays what the core works out. A workspace of its own, since Bevy comes from crates.io ([`docs/BEVY_FRONT_END.md`](../docs/BEVY_FRONT_END.md)) |
 

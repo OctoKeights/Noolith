@@ -47,11 +47,11 @@ Lines are those of the Unreal files on `unreal-last`, headers included.
 
 | Unreal | Lines | What it did | In Bevy | Stage |
 |---|---|---|---|---|
-| `NoolithAssetSubsystem` | 1,384 | Where converted data is; the game picked; textures, materials and meshes loaded and cached | `data`: the data root, the game, asset caches | 1, 2 |
-| `NoolithConversion`, `NoolithProgress` | 1,194 | Installs found (GOG, Steam, Epic, folders added); converting in the background; progress and time estimates | `convert`: the core's converter on a thread, progress in the UI | 1 |
-| `NoolithSettings` | 166 | Noolith's settings, saved | `settings`: a config file in the user's folder | 1 |
-| `NoolithMenuGameMode`, `NoolithLevelMenu`, `NoolithDebugHUD` | 918 | Noolith's own menu (Play, Install, Settings, Quit); the level picker; textures on screen | `menu` (Bevy UI) | 1 |
-| `NoolithLoadingScreen`, `NoolithTestBootstrap`, `NoolithGameMode` | 642 | The loading screen; the level chosen at start (command line, menu) | app states: menu, converting, loading, playing | 1 |
+| `NoolithAssetSubsystem` | 1,384 | Where converted data is; the game picked; what to convert before a level loads; textures, materials and meshes loaded and cached | `noolith-game::installs`, `loading.rs` (done); asset caches with the level | 1, 2 |
+| `NoolithConversion`, `NoolithProgress` | 1,194 | Installs found (GOG, Steam, Epic, folders added); converting in the background; progress and time estimates | `noolith-game::installs`, `::progress`, `shell.rs` (done; `FNoolithLoadTimes` and `RunOnGameThread` when a stage needs them) | 1 |
+| `NoolithSettings` | 166 | Noolith's settings, saved | `noolith-game::settings`: `Settings.ini` in the user's settings folder (done) | 1 |
+| `NoolithMenuGameMode`, `NoolithLevelMenu`, `NoolithDebugHUD` | 918 | Noolith's own menu (Play, Install, Settings, Quit); the level picker; textures on screen | `menu.rs`, `ui.rs`, `level.rs`'s corner, `noolith-game::games` (done but for the picker's drop-down and the games' own main menus, stage 7); textures on screen with the console | 1, 9 |
+| `NoolithLoadingScreen`, `NoolithTestBootstrap`, `NoolithGameMode` | 642 | The loading screen; the level chosen at start (command line, menu) | `loading.rs`, the app's states in `main.rs` (done; the test models and commands with the tools) | 1, 9 |
 | `NoolithLevelActor`, `NoolithMeshLoader`, `NoolithTextureLoader`, `NoolithMeshInfo` | 2,471 | A level from `level.json`: cells, trees, collision, lights, `level.spawn` props and player start, static particles, zones | `level` (begun: cells, trees and textures) | 2 |
 | `NoolithMaterialBuilder` | 1,088 | The base materials: opaque, masked, foliage, terrain (four detail textures by mask), water, glass, grass, sky, particles | `materials`: `StandardMaterial`, and custom materials where Solari allows | 2 |
 | `NoolithLamp`, `NoolithTorch` | 376 | The level's lamps; the player's torch from `[torch_definition]` | `lights` | 2, 4 |
@@ -112,26 +112,56 @@ When the game no longer needs the comparisons with the C++, the C++ core goes (S
   a free camera.
 - **Unreal removed (19 November):** the C++ reference moved out of `Source/`
   (`Converter/ScriptCore`, `ThirdParty/`), then Unreal deleted.
+- **Stage 1, the game shell (19 November):** built and tested by CI, not yet tried on a GPU.
+  - The core's part is a new crate, `noolith-game`: progress, settings, installs, and the
+    converted games.
+  - The Bevy part:
+    - Noolith's menu (Play, Install games, Settings, Quit);
+    - converting in the background, with its progress in the corner;
+    - the loading screen, which converts a game again first when its data needs it;
+    - the level, with its corner and Escape back to the menu;
+    - the command line.
+  - Left for later: the level picker's drop-down (the Play page does its job), the games'
+    own main menus (stage 7), and the load times and the test runner (stage 9).
 
 ## Running it
 
-You need a converted game and a GPU with hardware ray tracing (an NVIDIA RTX card, for one).
-Until stage 1 brings converting into the game, the converter program does it. From a command
+You need a GPU with hardware ray tracing (an NVIDIA RTX card, for one). From a command
 prompt:
 
 ```
-cd Rust
-cargo run --release -p noolith-converter -- convert "C:\Games\S.T.A.L.K.E.R. Call of Pripyat" ..\ConvertedData\cop_original
-cd noolith-bevy
-cargo run --release -- ..\..\ConvertedData\cop_original zaton
+cd Rust\noolith-bevy
+cargo run --release
 ```
 
-`NoolithConverter detect` lists the installs it finds. A game already converted by the Unreal
-version (`ConvertedData\cop_original`) works as it is.
+The game opens on Noolith's menu:
 
-The first build takes a while: Cargo builds Bevy. The level's name is its folder under
-`levels`. Problems with the level, such as missing textures (drawn grey), are listed when it
-starts.
+- **Install games** lists the games found through GOG, Steam and Epic. A game they don't know
+  (Anomaly, a copy installed by hand) is added with the folder box. Convert converts it in
+  the background, with its progress in the top-left corner.
+- **Play** lists every converted level by game.
+- **Settings** has Noolith's settings, saved as they change.
+- In a level, Escape or the Main menu button goes back.
+
+Converted games are kept in the nearest `ConvertedData` folder above the program or the
+current folder: the repository's own, when it runs from here. With none, they go to
+`%LOCALAPPDATA%\Noolith\ConvertedData`. A game already converted by the Unreal version works
+as it is, converted again only where it needs to be. The settings and the added game folders
+are in `%APPDATA%\Noolith\Settings.ini`.
+
+The command line can skip the menu:
+
+```
+cargo run --release -- cop_original zaton
+cargo run --release -- --data D:\Noolith\ConvertedData soc_original l01_escape
+```
+
+The first argument is either a game folder under `ConvertedData` or a converted game's own
+folder. The converter program (`cargo run --release -p noolith-converter` in `Rust`) still
+converts from the command line too.
+
+The first build takes a while: Cargo builds Bevy. Problems with a level, such as missing
+textures (drawn grey), are in the log when it loads.
 
 Controls (Bevy's free camera):
 

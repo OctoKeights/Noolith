@@ -23,9 +23,9 @@ Bevy. Two parts stand at very different points:
   - items, weapons, combat, anomalies, trade, tasks and dialogs;
   - X-Ray's UI windows;
   - the script engine running the games' own Lua scripts, with the A-Life simulation.
-- **The front end (Bevy, `Rust/noolith-bevy`):** it starts as a level viewer. It draws a
-  converted level's geometry, trees and textures under a sun and sky, lit by Solari, with a
-  free camera. Everything else the Unreal version drew and played is being ported to it:
+- **The front end (Bevy, `Rust/noolith-bevy`):** it has Noolith's own menu, which finds and
+  converts the installed games, and the loading screen. A level shows its geometry, trees and
+  textures under a sun and sky, lit by Solari, with a free camera. Everything else the Unreal version drew and played is being ported to it:
   - the plan: [docs/BEVY_FRONT_END.md](docs/BEVY_FRONT_END.md);
   - the Unreal code, which stays on the branch `unreal-last`.
 
@@ -47,27 +47,24 @@ More:
 
 1. Install Rust with rustup (on Windows, the MSVC toolchain, with Visual Studio's C++ build
    tools).
-2. Convert a game with the converter program. From a command prompt in `Rust`:
+2. Run the game. From a command prompt in `Rust\noolith-bevy`:
 
    ```
-   cargo run --release -p noolith-converter -- detect
-   cargo run --release -p noolith-converter -- convert <game folder> ..\ConvertedData\cop_original
-   ```
-
-3. Run the game on a level. From `Rust\noolith-bevy`:
-
-   ```
-   cargo run --release -- ..\..\ConvertedData\cop_original zaton
+   cargo run --release
    ```
 
    The first build takes a while. It needs a GPU with hardware ray tracing; `--raster` draws
-   without it. More in [docs/BEVY_FRONT_END.md](docs/BEVY_FRONT_END.md).
+   without it.
+3. In Noolith's menu, convert a game under Install games, then pick a level under Play.
+
+More in [docs/BEVY_FRONT_END.md](docs/BEVY_FRONT_END.md), with the command line.
 
 ## Layout
 
 | Path | What |
 |---|---|
 | `Rust/noolith-bevy` | The game: Bevy draws and plays what the core works out |
+| `Rust/noolith-game` | What Unreal did in plain C++, for the front end: the game shell (settings, installs, converting, progress), then more as the port goes on |
 | `Rust/noolith-data` | The core: X-Ray's formats, configs and game rules, the converter's steps, the UI's windows |
 | `Rust/noolith-script` | The script engine: LuaJIT running the games' scripts as X-Ray does, with the A-Life simulation |
 | `Rust/noolith-converter` | The converter program (`NoolithConverter`) |
