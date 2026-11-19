@@ -71,7 +71,7 @@ pub fn spawn_lamps(
                         intensity: lumens(lamp),
                         range: lamp.range / 100.0,
                         radius: 0.0,
-                        shadows_enabled: lamp.shadows,
+                        shadow_maps_enabled: lamp.shadows,
                         ..default()
                     },
                     at,
