@@ -137,7 +137,7 @@ When the game no longer needs the comparisons with the C++, the C++ core goes (S
     - X-Ray's bump maps (`shaders/surface.wesl`), the terrain's four detail textures by its
       mask with their bumps, projected from the sides on steep ground (`shaders/terrain.wesl`),
       water with Unreal's waves (`shaders/water.wesl`), glass, and leaves that let light
-      through (the bumps and the leaves' light under `--raster` only, for now);
+      through (the leaves' light under `--raster` only, for now);
     - the lamps, as point lights or as glowing balls for Solari (`lamps.rs`);
     - the grass round the camera (`grass.rs`), made on another thread;
     - the level lit in Unreal's units: a sun of 10 lux, lamps of 5, of which the nearest eight
@@ -311,10 +311,6 @@ Solari is still experimental, so some of what's missing is Bevy's and some is th
   Noolith's shaders (bump maps, the terrain) is traced as a `StandardMaterial` of its
   colour, a stand-in nothing draws. What the camera sees comes from the shaders, so only
   the light bouncing off those surfaces misses their bumps and details.
-- **Bump maps:** with the bumped normals in its deferred buffers, Solari's lighting went
-  black over large parts of the test level (and stayed so), and with the vertex normals it
-  didn't. Why isn't found yet, so under Solari the shaders write the vertex normal: the
-  colours, details and gloss are drawn, but the bumps light only under `--raster`.
 
 **The viewer's gaps:**
 
