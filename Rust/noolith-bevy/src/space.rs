@@ -3,7 +3,9 @@
 //! The converter writes Unreal space: centimetres, X forward, Y right and Z
 //! up, left-handed as X-Ray is. Bevy's is metres, X right, Y up and -Z
 //! forward, right-handed: X-Ray's axes with Z turned round. That is a mirror,
-//! so triangles wind the other way round and tangents' signs turn over.
+//! so triangles wind the other way round and tangents' signs turn over. The
+//! core's game state, such as the weather, is in X-Ray's own space: x right,
+//! y up, z forward, in metres.
 
 use bevy::math::{Mat3, Mat4, Vec3};
 use bevy::prelude::Transform;
@@ -11,6 +13,11 @@ use bevy::prelude::Transform;
 /// A direction, from Unreal space to Bevy's.
 pub fn direction(unreal: [f32; 3]) -> Vec3 {
     Vec3::new(unreal[1], unreal[2], -unreal[0])
+}
+
+/// A direction, from X-Ray's space to Bevy's.
+pub fn xray_direction(xray: [f32; 3]) -> Vec3 {
+    Vec3::new(xray[0], xray[1], -xray[2])
 }
 
 /// A position, from Unreal space (cm) to Bevy's (m).
@@ -71,6 +78,21 @@ mod tests {
             unreal_position(Vec3::new(2.0, 3.0, -1.0)),
             [100.0, 200.0, 300.0]
         );
+    }
+
+    #[test]
+    fn xray_axes_in_bevy() {
+        // X-Ray's (x, y, z) is Unreal's (z, x, y): the same way in Bevy.
+        for xray in [
+            [1.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [0.0, 0.0, 1.0],
+            [0.3, -0.8, 0.5],
+        ] {
+            let unreal = [xray[2], xray[0], xray[1]];
+            assert_eq!(xray_direction(xray), direction(unreal));
+        }
+        assert_eq!(xray_direction([0.0, 0.0, 1.0]), Vec3::NEG_Z);
     }
 
     #[test]

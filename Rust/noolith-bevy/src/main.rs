@@ -22,6 +22,7 @@
 
 #![forbid(unsafe_code)]
 
+mod environment;
 mod game_menu;
 mod grass;
 mod lamps;
@@ -31,6 +32,7 @@ mod materials;
 mod menu;
 mod scene;
 mod shell;
+mod sky;
 mod space;
 mod test_run;
 mod textures;
@@ -47,6 +49,7 @@ use noolith_game::settings;
 #[cfg(feature = "dlss")]
 use bevy::anti_alias::dlss::DlssProjectId;
 
+use environment::EnvironmentPlugin;
 use game_menu::GameMenuPlugin;
 use grass::GrassPlugin;
 use lamps::LampsPlugin;
@@ -55,6 +58,7 @@ use loading::{LevelChoice, LoadingPlugin};
 use materials::MaterialsPlugin;
 use menu::MenuPlugin;
 use shell::{Shell, ShellPlugin};
+use sky::SkyPlugin;
 use test_run::{TestRun, TestRunPlugin};
 use ui::UiStylePlugin;
 
@@ -213,6 +217,8 @@ fn main() -> AppExit {
             MaterialsPlugin,
             LampsPlugin,
             GrassPlugin,
+            EnvironmentPlugin,
+            SkyPlugin,
             TestRunPlugin,
         ));
     if let Some(screenshot) = options.screenshot.clone() {

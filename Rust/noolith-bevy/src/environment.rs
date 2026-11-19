@@ -1,0 +1,375 @@
+//! The games' day, night and weather on screen: the port of what
+//! `UNoolithEnvironmentSubsystem` (NoolithEnvironment.cpp, on the
+//! `unreal-last` branch) sent to Unreal. The clock and the weather are
+//! noolith-game's `environment`; here the weather of the moment becomes:
+//!
+//! - the sun: its direction, its colour, and its brightness, `SUN_LUX` for
+//!   a sun colour of 1, fading out as it sets;
+//! - the game's sky (`sky.rs`): the two hours' cube maps blended, tinted and
+//!   clouded, round the level and lighting it. The light is 2 x the
+//!   weather's hemisphere colour times the sky, as Unreal's sky light took it
+//!   from its sky dome;
+//! - the fog: linear from X-Ray's fog_near, full at its fog_far stretched by
+//!   the Fog setting (Unreal's noolith.FogScale), in the fog's colour. It is
+//!   Bevy's distance fog, which only Bevy's own lighting draws so far.
+//!
+//! A sky or fog of 1 is as bright as a white surface in a sun of 1 (SUN_LUX
+//! / pi cd/m²), as on X-Ray's screen, where they and the lit level are on
+//! one scale. (Unreal's sky dome was pi / SUN_LUX as bright, under its eye
+//! adaptation.) The clock stops while Noolith's menu is open over the level.
+//! A game without weathers keeps the level's own sun and Bevy's sky, and the
+//! Original skies setting off keeps Bevy's sky, lit by the weather's sun.
+
+use std::collections::HashMap;
+use std::f32::consts::PI;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use bevy::asset::RenderAssetUsages;
+use bevy::camera::Exposure;
+use bevy::pbr::{DistanceFog, FogFalloff};
+use bevy::prelude::*;
+use bevy::render::render_resource::{
+    Extent3d, TextureDimension, TextureUsages, TextureViewDescriptor, TextureViewDimension,
+};
+use noolith_data::texture::read_ntex;
+use noolith_data::weather::{WeatherMix, WeatherVec3};
+use noolith_game::environment::{ClockSettings, Environment};
+use noolith_game::materials::texture_key;
+
+use crate::game_menu::GameMenu;
+use crate::level::{LevelPart, SUN_LUX};
+use crate::loading::LevelChoice;
+use crate::shell::Shell;
+use crate::sky::{GameSky, SKY_FORMAT, SkyUniform};
+use crate::{AppState, space, textures};
+
+/// The face size of the sky the camera sees: about a texel to two pixels
+/// across a wide screen.
+const DISPLAY_SIZE: u32 = 1024;
+
+/// The face size of the sky that lights the level, as small as its light
+/// can be.
+const LIGHT_SIZE: u32 = 128;
+
+/// The level's sun, which the weather turns and colours.
+#[derive(Component)]
+pub struct Sun;
+
+/// The cube maps the game's sky is drawn into.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SkyCubes {
+    /// The sky the camera sees.
+    pub display: Handle<Image>,
+    /// The sky lighting the level.
+    pub light: Handle<Image>,
+}
+
+/// The level's clock and weather, and what its sky is drawn with.
+#[derive(Resource)]
+pub struct LevelEnvironment {
+    environment: Environment,
+    game_dir: PathBuf,
+    /// The sky and cloud textures by name; `None` for one that can't be
+    /// drawn (said once).
+    textures: HashMap<String, Option<Handle<Image>>>,
+    /// The cube maps, if the game's sky can be drawn: its first cube map
+    /// could be.
+    pub cubes: Option<SkyCubes>,
+    /// Real seconds the level has been played, for the clouds' drift.
+    seconds: f32,
+}
+
+impl LevelEnvironment {
+    /// A sky (cube) or clouds (2D) texture by name, read the first time.
+    fn texture(
+        &mut self,
+        name: &str,
+        cube: bool,
+        images: &mut Assets<Image>,
+    ) -> Option<Handle<Image>> {
+        if name.is_empty() {
+            return None;
+        }
+        if let Some(found) = self.textures.get(name) {
+            return found.clone();
+        }
+        let handle = match read_texture(&self.game_dir, name, cube) {
+            Ok(image) => Some(images.add(image)),
+            Err(problem) => {
+                let what = if cube { "sky" } else { "clouds" };
+                warn!("Noolith: {what} {name}: {problem}");
+                None
+            }
+        };
+        self.textures.insert(name.to_owned(), handle.clone());
+        handle
+    }
+}
+
+/// A converted texture by its game name, if it is a cube map (or isn't).
+fn read_texture(game_dir: &Path, name: &str, cube: bool) -> Result<Image, String> {
+    let key = texture_key(name).ok_or("no texture named")?;
+    let path = game_dir.join(format!("{key}.ntex"));
+    let bytes = fs::read(&path).map_err(|_| format!("{} not found", path.display()))?;
+    let ntex = read_ntex(&bytes).map_err(|error| error.to_string())?;
+    let image = textures::image(ntex).ok_or("its data can't be drawn")?;
+    let is_cube = image
+        .texture_view_descriptor
+        .as_ref()
+        .and_then(|view| view.dimension)
+        == Some(TextureViewDimension::Cube);
+    match (cube, is_cube) {
+        (true, false) => Err("not a cube map".to_owned()),
+        (false, true) => Err("a cube map".to_owned()),
+        _ => Ok(image),
+    }
+}
+
+/// A cube map for the sky shader to draw into, of a face size.
+fn sky_cube(size: u32, images: &mut Assets<Image>) -> Handle<Image> {
+    let mut image = Image::new_uninit(
+        Extent3d {
+            width: size,
+            height: size,
+            depth_or_array_layers: 6,
+        },
+        TextureDimension::D2,
+        SKY_FORMAT,
+        // The environment light looks for it in the main world too.
+        RenderAssetUsages::all(),
+    );
+    image.texture_view_descriptor = Some(TextureViewDescriptor {
+        dimension: Some(TextureViewDimension::Cube),
+        ..default()
+    });
+    image.texture_descriptor.usage =
+        TextureUsages::TEXTURE_BINDING | TextureUsages::STORAGE_BINDING | TextureUsages::COPY_SRC;
+    images.add(image)
+}
+
+pub struct EnvironmentPlugin;
+
+impl Plugin for EnvironmentPlugin {
+    fn build(&self, app: &mut App) {
+        app.add_systems(OnEnter(AppState::Playing), start_environment)
+            .add_systems(OnExit(AppState::Playing), |mut commands: Commands| {
+                commands.remove_resource::<LevelEnvironment>();
+                commands.remove_resource::<GameSky>();
+            })
+            .add_systems(
+                Update,
+                run_environment
+                    .run_if(in_state(AppState::Playing))
+                    .run_if(resource_exists::<LevelEnvironment>),
+            );
+    }
+}
+
+/// The player's clock settings.
+fn clock_settings(shell: &Shell) -> ClockSettings {
+    ClockSettings {
+        time_factor: shell.settings.get("noolith.TimeFactor"),
+        dynamic_weather: shell.settings.is_on("noolith.DynamicWeather"),
+    }
+}
+
+/// The game's clock and weather, from its configs, for the level being
+/// entered; and the cube maps for its sky, if its first one can be drawn.
+fn start_environment(
+    mut commands: Commands,
+    choice: Res<LevelChoice>,
+    shell: Res<Shell>,
+    mut images: ResMut<Assets<Image>>,
+) {
+    let seed = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(1, |since| since.as_nanos() as u64);
+    let environment = match Environment::new(&choice.game_dir, seed) {
+        Ok(environment) => environment,
+        Err(problem) => {
+            warn!("Noolith: {problem}, so the level keeps its own sun and Bevy's sky");
+            return;
+        }
+    };
+    info!("Noolith: {}", environment.describe(clock_settings(&shell)));
+    let mut level = LevelEnvironment {
+        environment,
+        game_dir: choice.game_dir.clone(),
+        textures: HashMap::new(),
+        cubes: None,
+        seconds: 0.0,
+    };
+    let first = level.environment.mix().sky_texture[0].clone();
+    if level.texture(&first, true, &mut images).is_some() {
+        level.cubes = Some(SkyCubes {
+            display: sky_cube(DISPLAY_SIZE, &mut images),
+            light: sky_cube(LIGHT_SIZE, &mut images),
+        });
+    }
+    commands.insert_resource(level);
+}
+
+/// A colour as a tint, brightest channel 1, and its brightness.
+fn normalised(colour: WeatherVec3) -> (Vec3, f32) {
+    let clamped = Vec3::new(colour.x, colour.y, colour.z).max(Vec3::ZERO);
+    let brightness = clamped.max_element();
+    if brightness > 1e-6 {
+        (clamped / brightness, brightness)
+    } else {
+        (Vec3::ONE, 0.0)
+    }
+}
+
+/// A colour of the weather's as a vector.
+fn vector(colour: WeatherVec3) -> Vec3 {
+    Vec3::new(colour.x, colour.y, colour.z)
+}
+
+/// What a sky, fog or light of 1 is: a white surface in a sun of 1.
+const SKY_LUMINANCE: f32 = SUN_LUX / PI;
+
+/// Runs the clock, and gives the weather of the moment to the sun, the sky
+/// and the fog.
+#[allow(clippy::too_many_arguments)]
+fn run_environment(
+    mut commands: Commands,
+    mut level: ResMut<LevelEnvironment>,
+    shell: Res<Shell>,
+    menu: Res<GameMenu>,
+    time: Res<Time>,
+    mut images: ResMut<Assets<Image>>,
+    mut suns: Query<(&mut DirectionalLight, &mut Transform), With<Sun>>,
+    mut cameras: Query<
+        (Entity, Option<&mut DistanceFog>, Option<&Exposure>),
+        (With<Camera3d>, With<LevelPart>),
+    >,
+) {
+    let level = &mut *level;
+    if !menu.open {
+        level.seconds += time.delta_secs();
+        let turned = level
+            .environment
+            .advance(time.delta_secs(), clock_settings(&shell));
+        if let Some(weather) = turned {
+            debug!("Noolith: the weather turns {weather}");
+        }
+    }
+    let mix = level.environment.mix();
+
+    for (mut light, mut transform) in &mut suns {
+        let (tint, brightness) = normalised(mix.sun_color);
+        light.color = Color::linear_rgb(tint.x, tint.y, tint.z);
+        light.illuminance = brightness * SUN_LUX;
+        let direction = space::xray_direction([mix.sun_dir.x, mix.sun_dir.y, mix.sun_dir.z]);
+        let up = if direction.y.abs() > 0.999 {
+            Vec3::Z
+        } else {
+            Vec3::Y
+        };
+        *transform = Transform::default().looking_to(direction, up);
+    }
+
+    let sky = shell
+        .settings
+        .is_on("noolith.GameSky")
+        .then(|| game_sky(level, &mix, &shell, &mut images))
+        .flatten();
+    match sky {
+        Some(sky) => commands.insert_resource(sky),
+        None => commands.remove_resource::<GameSky>(),
+    }
+
+    let scale = shell.settings.get("noolith.FogScale");
+    for (camera, fog, exposure) in &mut cameras {
+        if scale <= 0.0 {
+            if fog.is_some() {
+                commands.entity(camera).remove::<DistanceFog>();
+            }
+            continue;
+        }
+        // Bevy mixes the fog into light already exposed.
+        let exposure = exposure.copied().unwrap_or_default().exposure();
+        let colour = vector(mix.fog_color) * SKY_LUMINANCE * exposure;
+        let span = (mix.fog_far - mix.fog_near).max(1.0) / scale;
+        let wanted = DistanceFog {
+            color: Color::linear_rgb(colour.x, colour.y, colour.z),
+            directional_light_color: Color::NONE,
+            directional_light_exponent: 8.0,
+            falloff: FogFalloff::Linear {
+                start: mix.fog_near,
+                end: mix.fog_near + span,
+            },
+        };
+        match fog {
+            Some(mut fog) => *fog = wanted,
+            None => {
+                commands.entity(camera).insert(wanted);
+            }
+        }
+    }
+}
+
+/// The game's sky for this frame, if it has cube maps and the hours' sky
+/// textures can be drawn.
+fn game_sky(
+    level: &mut LevelEnvironment,
+    mix: &WeatherMix,
+    shell: &Shell,
+    images: &mut Assets<Image>,
+) -> Option<GameSky> {
+    let cubes = level.cubes.clone()?;
+    let first = level.texture(&mix.sky_texture[0], true, images)?;
+    let second = level
+        .texture(&mix.sky_texture[1], true, images)
+        .unwrap_or_else(|| first.clone());
+    let clouds = if shell.settings.is_on("noolith.Clouds") {
+        let first = level.texture(&mix.clouds_texture[0], false, images);
+        let second = level.texture(&mix.clouds_texture[1], false, images);
+        let second = second.or_else(|| first.clone());
+        [first, second]
+    } else {
+        [None, None]
+    };
+    let cover = mix.clouds_color;
+    let sky = SkyUniform {
+        colour: vector(mix.sky_color),
+        blend: mix.blend,
+        clouds: if clouds[0].is_some() {
+            Vec4::new(cover.x, cover.y, cover.z, cover.w)
+        } else {
+            Vec4::ZERO
+        },
+        scale: Vec3::splat(SKY_LUMINANCE),
+        rotation: mix.sky_rotation,
+        time: level.seconds,
+    };
+    Some(GameSky {
+        display: cubes.display,
+        light: cubes.light,
+        skies: [first, second],
+        clouds,
+        display_sky: sky,
+        light_sky: SkyUniform {
+            scale: 2.0 * vector(mix.hemi_color) * SKY_LUMINANCE,
+            ..sky
+        },
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_colour_is_a_tint_and_a_brightness() {
+        let (tint, brightness) = normalised(WeatherVec3 {
+            x: 0.5,
+            y: 0.25,
+            z: -1.0,
+        });
+        assert_eq!((tint, brightness), (Vec3::new(1.0, 0.5, 0.0), 0.5));
+        assert_eq!(normalised(WeatherVec3::default()), (Vec3::ONE, 0.0));
+    }
+}

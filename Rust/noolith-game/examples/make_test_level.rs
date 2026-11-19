@@ -14,7 +14,9 @@
 //! forward, Y right, Z up, and triangles clockwise seen from their front. The
 //! terrain's shader is in a shaders.xr of its own, holding only X-Ray's
 //! terrain blender; the grass grows on the flat ground, placed on the
-//! terrain's collision (of earth, in a gamemtl.xr of one material).
+//! terrain's collision (of earth, in a gamemtl.xr of one material). The game
+//! has one weather, default_clear, in Call of Pripyat's form, with its own
+//! sky cube maps and clouds, and starts at three in the afternoon.
 
 use std::fs;
 use std::path::Path;
@@ -74,6 +76,93 @@ fn texture(side: u32, pixel: impl Fn(u32, u32) -> [u8; 4]) -> TextureImage {
         size = half;
     }
     image
+}
+
+/// A cube map of a side, coloured by the direction each texel looks along
+/// (X-Ray's, as the game samples its cube maps), with its mips: each mip's
+/// six faces one after another, as a converted cube map has them.
+fn cube(side: u32, colour: impl Fn([f32; 3]) -> [u8; 4]) -> TextureImage {
+    let faces: Vec<TextureImage> = (0..6)
+        .map(|face| {
+            texture(side, |x, y| {
+                let c = |t: u32| 2.0 * (t as f32 + 0.5) / side as f32 - 1.0;
+                let (u, v) = (c(x), c(y));
+                // +X, -X, +Y, -Y, +Z, -Z, as Direct3D and Vulkan lay them out.
+                let d = match face {
+                    0 => [1.0, -v, -u],
+                    1 => [-1.0, -v, u],
+                    2 => [u, 1.0, v],
+                    3 => [u, -1.0, -v],
+                    4 => [u, -v, 1.0],
+                    _ => [-u, -v, -1.0],
+                };
+                let length = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
+                colour(d.map(|axis| axis / length))
+            })
+        })
+        .collect();
+    let mut image = TextureImage {
+        kind: TextureKind::Cube,
+        faces: 6,
+        has_alpha: false,
+        ..faces[0].clone()
+    };
+    image.data.clear();
+    let mut offset = 0;
+    for mip in &mut image.mips {
+        let bytes = mip.data_size as usize;
+        for face in &faces {
+            image.data.extend(&face.data[offset..offset + bytes]);
+        }
+        mip.data_size *= 6;
+        offset += bytes;
+    }
+    image
+}
+
+/// A sky: from the horizon's colour to the zenith's, and the ground's
+/// below.
+fn sky(horizon: [f32; 3], zenith: [f32; 3], ground: [f32; 3]) -> impl Fn([f32; 3]) -> [u8; 4] {
+    move |d: [f32; 3]| {
+        let up = d[1];
+        let colour: Vec<u8> = (0..3)
+            .map(|c| {
+                let value = if up >= 0.0 {
+                    let t = up.sqrt();
+                    horizon[c] + (zenith[c] - horizon[c]) * t
+                } else {
+                    let t = (-up * 4.0).min(1.0);
+                    horizon[c] + (ground[c] - horizon[c]) * t
+                };
+                value as u8
+            })
+            .collect();
+        [colour[0], colour[1], colour[2], 255]
+    }
+}
+
+/// One hour of the test weather, in Call of Pripyat's form.
+fn hour(time: &str, sky: &str, sun: [f32; 3], hemi: f32, sky_colour: f32, cover: f32) -> String {
+    let [r, g, b] = sun;
+    format!(
+        "[{time}]\n\
+         ambient = \n\
+         ambient_color = 0.02, 0.02, 0.02\n\
+         clouds_color = 1.0, 1.0, 1.0, {cover}, 1.6\n\
+         clouds_texture = sky\\test_clouds\n\
+         far_plane = 400\n\
+         fog_color = {f:.3}, {f:.3}, {g2:.3}\n\
+         fog_density = 0.4\n\
+         fog_distance = 300\n\
+         hemisphere_color = {hemi}, {hemi}, {h2:.3}, 1.0\n\
+         sky_color = {sky_colour}, {sky_colour}, {sky_colour}\n\
+         sky_rotation = 0\n\
+         sky_texture = sky\\{sky}\n\
+         sun_color = {r}, {g}, {b}\n\n",
+        f = sky_colour * 0.75,
+        g2 = sky_colour * 0.8,
+        h2 = hemi * 1.1,
+    )
 }
 
 /// A cheap repeatable noise in 0..1.
@@ -628,6 +717,41 @@ fn main() {
         TextureRole::Diffuse,
     );
 
+    // The sky by day and at dusk, and the clouds: soft white blobs.
+    add(
+        "textures/sky/test_sky",
+        cube(
+            64,
+            sky(
+                [200.0, 215.0, 230.0],
+                [70.0, 125.0, 210.0],
+                [120.0, 115.0, 105.0],
+            ),
+        ),
+        TextureRole::Sky,
+    );
+    add(
+        "textures/sky/test_sky_dusk",
+        cube(
+            64,
+            sky(
+                [235.0, 150.0, 90.0],
+                [60.0, 70.0, 120.0],
+                [60.0, 50.0, 45.0],
+            ),
+        ),
+        TextureRole::Sky,
+    );
+    add(
+        "textures/sky/test_clouds",
+        texture(128, |x, y| {
+            let blob = noise(x / 16, y / 16) * 0.6 + noise(x / 4, y / 4) * 0.3 + noise(x, y) * 0.1;
+            let alpha = ((blob - 0.45) * 2.5).clamp(0.0, 1.0);
+            [235, 235, 240, (alpha * 255.0) as u8]
+        }),
+        TextureRole::Sky,
+    );
+
     let mut index = Vec::new();
     for (key, image, role) in &textures {
         write(&game.join(format!("{key}.ntex")), &write_ntex(image, *role));
@@ -638,8 +762,13 @@ fn main() {
         };
         index.push(format!(
             "    \"{key}\": {{\"file\": \"{key}.ntex\", \"format\": \"RGBA8\", \"source\": \
-             \"A8R8G8B8\", \"kind\": \"2d\", \"width\": {}, \"height\": {}, \"mips\": {}, \
+             \"A8R8G8B8\", \"kind\": \"{}\", \"width\": {}, \"height\": {}, \"mips\": {}, \
              \"role\": \"{}\", \"srgb\": {}, \"alpha\": true{bump}}}",
+            if image.kind == TextureKind::Cube {
+                "cube"
+            } else {
+                "2d"
+            },
             image.width,
             image.height,
             image.mips.len(),
@@ -693,5 +822,32 @@ fn main() {
         max
     );
     write(&level.join("level.json"), json.as_bytes());
+
+    // The weather: night, dawn, the day and dusk, and a clock that starts in
+    // the afternoon.
+    let configs = game.join("configs");
+    let weather = [
+        hour("00:00:00", "test_sky_dusk", [0.0; 3], 0.08, 0.15, 0.3),
+        hour("06:00:00", "test_sky_dusk", [0.9, 0.6, 0.4], 0.25, 0.6, 0.4),
+        hour("12:00:00", "test_sky", [1.0, 0.97, 0.9], 0.45, 0.85, 0.5),
+        hour("16:00:00", "test_sky", [1.0, 0.92, 0.8], 0.42, 0.8, 0.6),
+        hour(
+            "20:00:00",
+            "test_sky_dusk",
+            [0.8, 0.45, 0.25],
+            0.2,
+            0.55,
+            0.4,
+        ),
+    ]
+    .concat();
+    write(
+        &configs.join("environment/weathers/default_clear.ltx"),
+        weather.as_bytes(),
+    );
+    write(
+        &configs.join("alife.ltx"),
+        b"[alife]\ntime_factor = 10\nstart_time = 15:00:00\n",
+    );
     println!("wrote {}", game.display());
 }

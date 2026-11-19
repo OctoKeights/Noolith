@@ -1,6 +1,8 @@
 //! A loaded level on screen: its pieces given to Bevy (and to Solari), the
 //! sun, the sky and a free camera, and the corner showing which level it is
-//! with the way back to the menu. It is drawn with path tracing (Solari) or
+//! with the way back to the menu. The weather moves the sun and draws the
+//! game's sky (`environment.rs`); without it, the sun stays where the level
+//! has it, under Bevy's atmosphere. It is drawn with path tracing (Solari) or
 //! Bevy's own lighting as the settings say, and drawn again when the
 //! settings it's drawn with change. The level's part of what Unreal's
 //! NoolithLevelActor.cpp built (the cells, trees, materials, lamps and grass
@@ -14,7 +16,10 @@
 use bevy::camera::{CameraMainTextureUsages, Exposure};
 use bevy::camera_controller::free_camera::FreeCamera;
 use bevy::light::atmosphere::ScatteringMedium;
-use bevy::light::{Atmosphere, AtmosphereEnvironmentMapLight, NotShadowCaster};
+use bevy::light::{
+    Atmosphere, AtmosphereEnvironmentMapLight, GeneratedEnvironmentMapLight, NotShadowCaster,
+    Skybox,
+};
 use bevy::pbr::AtmosphereSettings;
 use bevy::prelude::*;
 use bevy::render::RenderApp;
@@ -30,6 +35,7 @@ use noolith_data::level::LevelLight;
 use noolith_game::lamps::LampSettings;
 use noolith_game::materials::ShininessSettings;
 
+use crate::environment::{LevelEnvironment, SkyCubes, Sun};
 use crate::game_menu::GameMenu;
 use crate::grass::LevelGrass;
 use crate::lamps;
@@ -88,12 +94,15 @@ struct LevelData {
 struct SpawnSettings {
     draw: DrawSettings,
     lamps: Option<LampSettings>,
+    /// The game's sky, not Bevy's atmosphere.
+    game_sky: bool,
 }
 
 impl SpawnSettings {
-    fn of(shell: &Shell, rendering: Rendering) -> SpawnSettings {
+    fn of(shell: &Shell, rendering: Rendering, sky: bool) -> SpawnSettings {
         let settings = &shell.settings;
         SpawnSettings {
+            game_sky: sky && settings.is_on("noolith.GameSky"),
             draw: DrawSettings {
                 raster: rendering.raster,
                 shininess: ShininessSettings {
@@ -230,9 +239,11 @@ fn spawn_level(
     mut mesh_assets: ResMut<Assets<Mesh>>,
     mut material_assets: MaterialAssets,
     mut media: ResMut<Assets<ScatteringMedium>>,
+    environment: Option<Res<LevelEnvironment>>,
     #[cfg(feature = "dlss")] dlss: Option<Res<DlssRayReconstructionSupported>>,
 ) {
-    let settings = SpawnSettings::of(&shell, *rendering);
+    let cubes = environment.and_then(|environment| environment.cubes.clone());
+    let settings = SpawnSettings::of(&shell, *rendering, cubes.is_some());
     if spawned.0 == Some(settings) {
         return;
     }
@@ -310,7 +321,25 @@ fn spawn_level(
     let denoise = dlss.is_some();
     #[cfg(not(feature = "dlss"))]
     let denoise = false;
-    spawn_view(&mut commands, &data, raster, camera, &mut media, denoise);
+    let sky = cubes.filter(|_| settings.game_sky);
+    let view = View {
+        raster,
+        camera,
+        sky,
+        denoise,
+    };
+    spawn_view(&mut commands, &data, view, &mut media);
+}
+
+/// How the view is spawned.
+struct View {
+    raster: bool,
+    /// Where the camera was.
+    camera: Option<Transform>,
+    /// The game's sky, or else Bevy's atmosphere.
+    sky: Option<SkyCubes>,
+    /// Ray Reconstruction denoises Solari's lighting.
+    denoise: bool,
 }
 
 /// The sun, the sky, and a free camera: where it was, or above the middle of
@@ -318,31 +347,39 @@ fn spawn_level(
 fn spawn_view(
     commands: &mut Commands,
     data: &LevelData,
-    raster: bool,
-    camera: Option<Transform>,
+    view: View,
     media: &mut Assets<ScatteringMedium>,
-    denoise: bool,
 ) {
+    let View {
+        raster,
+        camera,
+        sky,
+        denoise,
+    } = view;
     // Bevy's own ambient light, 80 nits, is made for its default exposure:
     // at the sun's it would flood the level. The sky lights the shadows.
     commands.insert_resource(GlobalAmbientLight::NONE);
     commands.spawn((
         DirectionalLight {
-            // The sun above the air: the atmosphere takes off what it scatters.
+            // A sun of 1, where the level has it: the weather turns it and
+            // sets how bright it is (environment.rs).
             illuminance: SUN_LUX,
             // Solari traces the sun's shadows itself.
             shadow_maps_enabled: raster,
             ..default()
         },
         Transform::default().looking_to(data.sun, Vec3::Y),
+        Sun,
         LevelPart,
         DespawnOnExit(AppState::Playing),
     ));
-    commands.spawn((
-        Atmosphere::earth(media.add(ScatteringMedium::earth(256, 256))),
-        LevelPart,
-        DespawnOnExit(AppState::Playing),
-    ));
+    if sky.is_none() {
+        commands.spawn((
+            Atmosphere::earth(media.add(ScatteringMedium::earth(256, 256))),
+            LevelPart,
+            DespawnOnExit(AppState::Playing),
+        ));
+    }
 
     let transform = camera.unwrap_or_else(|| {
         let centre = (data.min + data.max) / 2.0;
@@ -367,9 +404,6 @@ fn spawn_view(
             run_speed: 60.0,
             ..default()
         },
-        AtmosphereSettings::default(),
-        // The sky lights the shadows, under Solari too.
-        AtmosphereEnvironmentMapLight::default(),
         Exposure { ev100: EV100 },
         // Bevy's multisampling left only the sky in the screenshots once
         // the water's transmission was drawn; Solari draws without it too.
@@ -377,6 +411,25 @@ fn spawn_view(
         LevelPart,
         DespawnOnExit(AppState::Playing),
     ));
+    // The sky round the level lights the shadows, under Solari too.
+    match sky {
+        Some(cubes) => camera.insert((
+            Skybox {
+                image: Some(cubes.display),
+                brightness: 1.0,
+                ..default()
+            },
+            GeneratedEnvironmentMapLight {
+                environment_map: cubes.light,
+                intensity: 1.0,
+                ..default()
+            },
+        )),
+        None => camera.insert((
+            AtmosphereSettings::default(),
+            AtmosphereEnvironmentMapLight::default(),
+        )),
+    };
     if !raster {
         camera.insert((
             SolariLighting::default(),
