@@ -239,7 +239,9 @@ type LevelCameras<'w, 's> = Query<
     (
         Entity,
         Option<&'static mut DistanceFog>,
+        Option<&'static mut GameFog>,
         Option<&'static Exposure>,
+        Option<&'static Projection>,
     ),
     (With<Camera3d>, With<LevelPart>),
 >;
