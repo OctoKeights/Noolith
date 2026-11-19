@@ -5,8 +5,12 @@
 # (Rust/noolith-game/examples/make_test_level.rs) and the menu, drawn on the CPU by Mesa's
 # lavapipe, with Solari and with --raster. They go into the log as small JPEGs in base64
 # (between "BEGIN <name>.jpg" and "END <name>.jpg"), since the log can be read where the run's
-# artifacts can't be downloaded. The dlss feature isn't built: that needs NVIDIA's DLSS SDK
-# (Bevy's own mock of it leaves the code out).
+# artifacts can't be downloaded.
+#
+# A second job runs Clippy with the dlss feature, which needs NVIDIA's DLSS SDK (Bevy's own mock
+# of it leaves the code out): it fetches the SDK's headers and Linux libraries from NVIDIA's
+# GitHub, the version dlss_wgpu asks for, and Vulkan's headers from Ubuntu. Nothing of the SDK
+# is kept or passed on.
 #
 # The Rust version is the one the other Rust checks use: please move them on together.
 name: Bevy viewer
@@ -134,3 +138,36 @@ jobs:
         run: |
           git ls-files --error-unmatch Rust/noolith-bevy/Cargo.lock > /dev/null 2>&1 ||
             cat Rust/noolith-bevy/Cargo.lock
+
+  dlss:
+    name: clippy with DLSS
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - name: Install the libraries Bevy links on Linux, Vulkan's headers and libclang
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libasound2-dev libudev-dev libwayland-dev libxkbcommon-dev libvulkan-dev libclang-dev
+      - name: Fetch NVIDIA's DLSS SDK's headers and Linux libraries
+        run: |
+          git clone --quiet --depth 1 --filter=blob:none --sparse --branch v310.9.1 \
+            https://github.com/NVIDIA/DLSS "$RUNNER_TEMP/DLSS"
+          git -C "$RUNNER_TEMP/DLSS" sparse-checkout set include lib/Linux_x86_64
+          echo "DLSS_SDK=$RUNNER_TEMP/DLSS" >> "$GITHUB_ENV"
+          echo "VULKAN_SDK=/usr" >> "$GITHUB_ENV"
+      - name: Install Rust
+        run: |
+          rustup toolchain install "$RUST_VERSION" --profile minimal --component clippy
+          rustup default "$RUST_VERSION"
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            Rust/noolith-bevy/target
+          key: bevy-dlss-${{ env.RUST_VERSION }}-${{ hashFiles('Rust/noolith-bevy/Cargo.lock', 'Rust/noolith-bevy/Cargo.toml', 'Rust/Cargo.lock') }}
+          restore-keys: bevy-dlss-${{ env.RUST_VERSION }}-
+      - name: Run Clippy with the dlss feature
+        working-directory: Rust/noolith-bevy
+        run: cargo clippy --locked --all-targets --features dlss -- -D warnings

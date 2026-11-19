@@ -171,6 +171,21 @@ impl Plugin for LevelPlugin {
         if !supported {
             info!("Noolith: this GPU can't trace rays, so the game draws with Bevy's own lighting");
         }
+        // Built with DLSS: say whether this GPU and its driver denoise with it.
+        #[cfg(feature = "dlss")]
+        if supported {
+            if app
+                .world()
+                .contains_resource::<DlssRayReconstructionSupported>()
+            {
+                info!("Noolith: DLSS Ray Reconstruction denoises the path tracing");
+            } else {
+                warn!(
+                    "Noolith: DLSS Ray Reconstruction isn't there (it needs an RTX GPU, a recent \
+                     driver and Vulkan), so the path tracing stays noisy"
+                );
+            }
+        }
     }
 }
 

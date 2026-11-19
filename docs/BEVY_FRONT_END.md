@@ -282,17 +282,20 @@ cargo run --release --features dlss -- <path to ConvertedData\cop_original> zato
 Building it needs three things (see https://github.com/bevyengine/dlss_wgpu):
 
 - **The DLSS SDK:** NVIDIA's DLSS SDK, v310.9.1. Clone https://github.com/NVIDIA/DLSS at the
-  tag `v310.9.1`, and set `DLSS_SDK` to the full path of the clone
-  (`set DLSS_SDK=C:\SDKs\DLSS`). Its licence is NVIDIA's own.
+  tag `v310.9.1` (about 1.6 GB), and set `DLSS_SDK` to the full path of the clone for good
+  (`setx DLSS_SDK C:\SDKs\DLSS`, then a new terminal). Its licence is NVIDIA's own.
 - **The Vulkan SDK** (https://vulkan.lunarg.com), with `VULKAN_SDK` set, as its installer
   does.
-- **clang**, which builds the SDK's bindings.
+- **clang**, which builds the SDK's bindings: LLVM (`winget install LLVM.LLVM`).
 
-To run it, copy `nvngx_dlss.dll` and `nvngx_dlssd.dll` from
-`%DLSS_SDK%\lib\Windows_x86_64\rel` into `target\release`, next to `noolith-bevy.exe`.
+While `DLSS_SDK` is set, the game finds DLSS's DLLs in the SDK as it starts. Without it, as
+on a player's machine, `nvngx_dlss.dll` and `nvngx_dlssd.dll` from
+`%DLSS_SDK%\lib\Windows_x86_64\rel` go next to `noolith-bevy.exe`, with the licence text the
+SDK's programming guide asks for.
 
-DLSS works through Vulkan only. If the viewer starts on DirectX 12 without DLSS, set
-`WGPU_BACKEND=vulkan`.
+DLSS works through Vulkan only, and the `dlss` feature has Bevy start on Vulkan. The log says
+whether Ray Reconstruction is denoising ("Noolith: DLSS Ray Reconstruction denoises the path
+tracing") or why not. CI runs Clippy with the feature, on the SDK's Linux libraries.
 
 ## Spaces
 
