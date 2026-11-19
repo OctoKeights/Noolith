@@ -143,7 +143,8 @@ fn start_loading(mut commands: Commands, shell: Res<Shell>, choice: Res<LevelCho
             Ok(scene) => progress.end(
                 task,
                 &format!(
-                    "{} pieces of {} meshes, {} textures",
+                    "{}: {} pieces of {} meshes, {} textures",
+                    scene.name,
                     scene.pieces.len(),
                     scene.meshes.len(),
                     scene.images.len()

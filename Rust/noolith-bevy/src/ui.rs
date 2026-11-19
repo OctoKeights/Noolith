@@ -215,17 +215,37 @@ impl Plugin for UiStylePlugin {
     }
 }
 
+/// A button's state, its colour and its label.
+type ButtonParts = (
+    &'static Hovered,
+    Has<Pressed>,
+    Has<InteractionDisabled>,
+    &'static mut BackgroundColor,
+    &'static Children,
+);
+
+/// A slider's place, value, range and state.
+type SliderParts = (
+    Entity,
+    &'static SliderValue,
+    &'static SliderRange,
+    &'static Hovered,
+    &'static SliderDragState,
+);
+
+/// A slider whose value, range or state changed.
+type ChangedSlider = (
+    Or<(
+        Changed<SliderValue>,
+        Changed<SliderRange>,
+        Changed<Hovered>,
+        Changed<SliderDragState>,
+    )>,
+    With<MenuSlider>,
+);
+
 fn style_buttons(
-    mut buttons: Query<
-        (
-            &Hovered,
-            Has<Pressed>,
-            Has<InteractionDisabled>,
-            &mut BackgroundColor,
-            &Children,
-        ),
-        With<MenuButton>,
-    >,
+    mut buttons: Query<ButtonParts, With<MenuButton>>,
     mut texts: Query<&mut TextColor>,
 ) {
     for (hovered, pressed, disabled, mut background, children) in &mut buttons {
@@ -250,24 +270,7 @@ fn style_buttons(
 }
 
 fn style_sliders(
-    sliders: Query<
-        (
-            Entity,
-            &SliderValue,
-            &SliderRange,
-            &Hovered,
-            &SliderDragState,
-        ),
-        (
-            Or<(
-                Changed<SliderValue>,
-                Changed<SliderRange>,
-                Changed<Hovered>,
-                Changed<SliderDragState>,
-            )>,
-            With<MenuSlider>,
-        ),
-    >,
+    sliders: Query<SliderParts, ChangedSlider>,
     children: Query<&Children>,
     mut thumbs: Query<(&mut Node, &mut BackgroundColor), With<MenuSliderThumb>>,
 ) {
