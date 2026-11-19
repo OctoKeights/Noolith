@@ -13,7 +13,7 @@
 //! has the menu button, and the menu's Play page lists the levels. Everything
 //! spawned here goes when the level is left.
 
-use bevy::camera::{CameraMainTextureUsages, Exposure};
+use bevy::camera::{CameraMainTextureUsages, Exposure, Hdr};
 use bevy::camera_controller::free_camera::FreeCamera;
 use bevy::light::atmosphere::ScatteringMedium;
 use bevy::light::{
@@ -411,6 +411,9 @@ fn spawn_view(
             ..default()
         },
         Exposure { ev100: EV100 },
+        // The sky is brighter than 1, so it's tonemapped with the rest, as
+        // Solari's view is.
+        Hdr,
         // Bevy's multisampling left only the sky in the screenshots once
         // the water's transmission was drawn; Solari draws without it too.
         Msaa::Off,
