@@ -69,7 +69,7 @@ Lines are those of the Unreal files on `unreal-last`, headers included.
 | `NoolithPlayerHud` | 473 | The hands and the item in them, playing the core's motions | `hud_models` | 4 |
 | `NoolithItems` | 388 | Items lying in the level, picked up and dropped | `items` | 4 |
 | `NoolithCombat` | 512 | The health of people and monsters; bullets flown as traces; deaths | `combat` | 4 |
-| `NoolithSound` | 936 | Decoded `.ogg` as 3D sounds; footsteps; reverb from `level.snd_env` or the space around | `noolith-game::sound`, `sound.rs` (playing sounds in 3D, the player's footsteps, the level's static sounds and the weather's ambient sounds done; reverb to come) | 5 |
+| `NoolithSound` | 936 | Decoded `.ogg` as 3D sounds; footsteps; reverb from `level.snd_env` or the space around | `noolith-game::sound`, `::reverb`, `sound.rs` (done; the reverb is Noolith's own, as Bevy's audio has none) | 5 |
 | `NoolithScripting`, `NoolithScriptEngine` (NoolithScript) | 2,790 | The script engine per game; a new game at level load; the actor's binder every frame; the weapon, hands and UI through the engine | `scripts`, on `noolith-script` (LuaJIT in the build) | 6 |
 | `NoolithScriptEffects` | 389 | The scripts' `sound_object` and `particles_object` | `scripts` | 6 |
 | `NoolithPopulation`, `NoolithServerEntities` | 1,200 | The game's config and characters; A-Life objects online as models walking the level graph | `population` | 6 |
@@ -190,7 +190,7 @@ When the game no longer needs the comparisons with the C++, the C++ core goes (S
   - **Try:** walk round a level: stairs, slopes, doorways, jumping onto and off things,
     crouching under them. F2 flies, F3 flies through walls. L switches the torch: try it
     indoors and at night, with and without path tracing.
-- **Stage 5, the sound (begun 19 November):**
+- **Stage 5, the sound (19 and 20 November):** checked by the tests and the game's log on real levels, not yet by ear.
   - In the core (`noolith-game::sound`): where a game sound's file is, the decoded sounds
     kept within 256 MB, a 3D sound's fade between X-Ray's minimum and maximum distances, and
     the footstep of the surface underfoot (the actor's material pair in gamemtl.xr), and the
@@ -201,10 +201,17 @@ When the game no longer needs the comparisons with the C++, the C++ core goes (S
     wading through water; the level's static sounds, started within hearing and through
     their hours of the game's day; the weather's ambient sounds, each channel of the hour's
     set playing a sound somewhere round the listener now and then.
-  - Still to come: reverb (the Reverb setting does nothing yet).
+  - Reverb (`noolith-game::reverb`): the listener's sound environment is the preset
+    level.snd_env gives there, or without one (most levels) the space judged from the level
+    round the listener: a room, a house, a plant, a corridor, a yard, or open ground with
+    none. Unreal gave the preset to its own reverb effect. Bevy's audio has none, so every
+    sound goes through a reverb of Noolith's own (a Schroeder reverb), set from the preset's
+    decay time, HF ratio, diffusion, delays and gains, at half the Reverb setting as
+    Unreal's was. It follows the same numbers, not Unreal's reverb sample for sample.
   - **Try:** walk, run and crouch over earth, grass, metal, wood and water, and jump down
     from something: the steps should be the surface's, from under you. Zaton's frogs sing
-    by its ponds (`--camera -69,-4,455,0,0` stands by some).
+    by its ponds (`--camera -69,-4,455,0,0` stands by some). Indoors, steps and shots
+    should ring as the room is big; the log (at `debug`) names the environment.
 
 ## Running it
 
@@ -348,5 +355,9 @@ Solari is still experimental, so some of what's missing is Bevy's and some is th
 - **Shininess:** Unreal's `noolith.Matte` was on by default, so surfaces are fully matte, as
   they were there, and the Shininess setting changes nothing until it is turned off.
 - **Other textures:** volume textures aren't drawn.
+- **Sun blockers:** the hulls X-Ray puts over underground levels to keep the sun out (their
+  "NO SUN" boxes) are drawn, and stood on: a level without a player start in its
+  level.spawn (jupiter_underground) puts the player on the ground nearest its middle from
+  above, which is the hull's top.
 - **Memory:** meshes are kept in both Bevy's main world and its render world, which doubles
   what they take.

@@ -14,8 +14,9 @@
 //! X-Ray's fade as the listener moves.
 //!
 //! The level's static sounds (level.snd_static) play through their hours,
-//! and the weather's ambient sounds round the listener. Still to come:
-//! reverb.
+//! and the weather's ambient sounds round the listener. Every sound goes
+//! through the reverb of the sound environment the listener is in
+//! (`noolith_game::reverb`): Bevy's audio has no reverb of its own.
 
 use std::collections::HashMap;
 use std::fs::File;
@@ -25,6 +26,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
+use avian3d::prelude::{SpatialQuery, SpatialQueryFilter};
 use bevy::audio::{
     AddAudioSource, ChannelCount, Decodable, PlaybackMode, Sample, SampleRate, Source,
     SpatialScale, Volume,
@@ -32,6 +34,12 @@ use bevy::audio::{
 use bevy::prelude::*;
 use noolith_data::game_materials::GameMaterial;
 use noolith_data::sound::{DecodedSound, read_ogg_params};
+use noolith_data::sound_environment::{
+    SoundEnvironmentGeometry, SoundEnvironmentLibrary, to_reverb,
+};
+use noolith_game::reverb::{
+    self, CEILING_REACH, Reverberator, SharedReverb, WALL_REACH, guess_environment,
+};
 use noolith_game::sound::{
     AmbientSounds, Footsteps, SoundCache, StaticCommand, StaticSounds, attenuation,
     read_static_sounds, sound_file,
@@ -75,23 +83,92 @@ impl PlaySound {
     }
 }
 
-/// A decoded game sound, as Bevy's audio takes it.
+/// A decoded game sound, as Bevy's audio takes it: played once or round and
+/// round, through the reverb of where the listener is.
 #[derive(Asset, TypePath, Clone)]
-pub struct GameSound(Arc<DecodedSound>);
+pub struct GameSound {
+    sound: Arc<DecodedSound>,
+    /// Starts over at its end, until it's stopped.
+    looped: bool,
+    reverb: Arc<SharedReverb>,
+}
 
-/// A game sound being played: its samples, one after another.
+/// How many samples a playing sound goes between looks at the reverb it
+/// should have.
+const REVERB_CHECK: usize = 2048;
+
+/// A game sound being played: its samples, one after another, each channel
+/// through its reverb, which rings on after the sound's end.
 pub struct Samples {
     sound: Arc<DecodedSound>,
+    looped: bool,
     next: usize,
+    /// Samples played, for the channel each is of.
+    played: usize,
+    shared: Arc<SharedReverb>,
+    /// The reverb's changes seen, and when to look again.
+    seen: Option<u64>,
+    check: usize,
+    reverbs: Vec<Reverberator>,
+    /// Samples of the reverb's tail still to come once the sound has ended.
+    tail: Option<usize>,
+}
+
+impl Samples {
+    fn channel_count(&self) -> usize {
+        self.sound.channels.clamp(1, 8) as usize
+    }
+
+    fn rate(&self) -> u32 {
+        self.sound.sample_rate.max(1) as u32
+    }
 }
 
 impl Iterator for Samples {
     type Item = Sample;
 
     fn next(&mut self) -> Option<Sample> {
-        let sample = *self.sound.samples.get(self.next)?;
-        self.next += 1;
-        Some(Sample::from(sample) / 32768.0)
+        if self.check == 0 {
+            self.check = REVERB_CHECK;
+            let version = self.shared.version();
+            if self.seen != Some(version) {
+                self.seen = Some(version);
+                let environment = self.shared.get();
+                for reverb in &mut self.reverbs {
+                    reverb.set(environment);
+                }
+            }
+        }
+        self.check -= 1;
+        let channels = self.channel_count();
+        if self.looped && self.next >= self.sound.samples.len() {
+            self.next = 0;
+        }
+        let dry = match self.sound.samples.get(self.next) {
+            Some(&sample) => {
+                self.next += 1;
+                Sample::from(sample) / 32768.0
+            }
+            None => {
+                // The sound has ended: its echo, while the reverb rings.
+                let rate = self.rate() as f32;
+                let ringing = self.reverbs.first().map_or(0.0, Reverberator::tail_seconds);
+                let left = self
+                    .tail
+                    .get_or_insert((ringing * rate) as usize * channels);
+                if *left == 0 {
+                    return None;
+                }
+                *left -= 1;
+                0.0
+            }
+        };
+        let channel = self.played % channels;
+        self.played += 1;
+        Some(match self.reverbs.get_mut(channel) {
+            Some(reverb) => reverb.process(dry),
+            None => dry,
+        })
     }
 }
 
@@ -101,15 +178,15 @@ impl Source for Samples {
     }
 
     fn channels(&self) -> ChannelCount {
-        NonZero::new(self.sound.channels.clamp(1, 8) as u16).unwrap_or(NonZero::<u16>::MIN)
+        NonZero::new(self.channel_count() as u16).unwrap_or(NonZero::<u16>::MIN)
     }
 
     fn sample_rate(&self) -> SampleRate {
-        NonZero::new(self.sound.sample_rate.max(1) as u32).unwrap_or(NonZero::<u32>::MIN)
+        NonZero::new(self.rate()).unwrap_or(NonZero::<u32>::MIN)
     }
 
     fn total_duration(&self) -> Option<Duration> {
-        Some(Duration::from_secs_f64(self.sound.seconds()))
+        None
     }
 }
 
@@ -117,16 +194,31 @@ impl Decodable for GameSound {
     type Decoder = Samples;
 
     fn decoder(&self) -> Samples {
+        let channels = self.sound.channels.clamp(1, 8) as usize;
+        let rate = self.sound.sample_rate.max(1) as u32;
         Samples {
-            sound: self.0.clone(),
+            sound: self.sound.clone(),
+            looped: self.looped && !self.sound.samples.is_empty(),
             next: 0,
+            played: 0,
+            shared: self.reverb.clone(),
+            seen: None,
+            check: 0,
+            reverbs: (0..channels)
+                .map(|channel| Reverberator::new(rate, channel))
+                .collect(),
+            tail: None,
         }
     }
 }
 
 /// The decoded sounds.
 #[derive(Resource, Default)]
-struct Sounds(SoundCache);
+struct Sounds {
+    cache: SoundCache,
+    /// The reverb every sound is played through.
+    reverb: Arc<SharedReverb>,
+}
 
 /// The level's static sounds (level.snd_static), and which are heard now.
 #[derive(Resource)]
@@ -187,10 +279,17 @@ impl Plugin for SoundPlugin {
             .add_message::<PlaySound>()
             .init_resource::<Sounds>()
             .init_resource::<LevelAmbient>()
-            .add_systems(OnEnter(AppState::Playing), read_surfaces)
+            .add_systems(
+                OnEnter(AppState::Playing),
+                (read_surfaces, read_environments),
+            )
+            .add_systems(OnExit(AppState::Playing), |sounds: Res<Sounds>| {
+                sounds.reverb.set(None, 0.0);
+            })
             .add_systems(OnExit(AppState::Playing), |mut commands: Commands| {
                 commands.remove_resource::<LevelSurfaces>();
                 commands.remove_resource::<LevelStatics>();
+                commands.remove_resource::<LevelReverb>();
                 commands.insert_resource(LevelAmbient::default());
             })
             .add_systems(
@@ -203,6 +302,7 @@ impl Plugin for SoundPlugin {
                     static_sounds,
                     ambient_sounds.before(play_sounds),
                     fade_sounds,
+                    update_reverb,
                 )
                     .run_if(in_state(AppState::Playing)),
             );
@@ -317,7 +417,7 @@ fn play_sounds(
 ) {
     let ears = listeners.iter().next().map(GlobalTransform::translation);
     for play in asked.read() {
-        let sound = match sounds.0.load(&choice.game_dir, &play.sound) {
+        let sound = match sounds.cache.load(&choice.game_dir, &play.sound) {
             Ok(Some(sound)) if !sound.samples.is_empty() => sound,
             Ok(_) => continue,
             Err(problem) => {
@@ -338,7 +438,11 @@ fn play_sounds(
             _ => 1.0,
         };
         let mut playing = commands.spawn((
-            AudioPlayer(assets.add(GameSound(sound))),
+            AudioPlayer(assets.add(GameSound {
+                sound,
+                looped: false,
+                reverb: sounds.reverb.clone(),
+            })),
             PlaybackSettings {
                 mode: PlaybackMode::Despawn,
                 volume: Volume::Linear(volume * fade),
@@ -444,7 +548,7 @@ fn static_sounds(
     let game = &choice.game_dir;
     let is_playing = |index: usize| statics.playing[index].is_some();
     let length = |sound: &str| {
-        let sound = sounds.0.load(game, sound).ok().flatten()?;
+        let sound = sounds.cache.load(game, sound).ok().flatten()?;
         Some(sound.seconds())
     };
     let volume_setting =
@@ -469,7 +573,7 @@ fn static_sounds(
         if away > reach {
             continue;
         }
-        let sound = match sounds.0.load(game, &wanted.sound) {
+        let sound = match sounds.cache.load(game, &wanted.sound) {
             Ok(Some(sound)) if !sound.samples.is_empty() => sound,
             other => {
                 if let Err(problem) = other {
@@ -487,13 +591,14 @@ fn static_sounds(
         let (min_distance, max_distance) = (sound.params.min_dist, sound.params.max_dist);
         let entity = commands
             .spawn((
-                AudioPlayer(assets.add(GameSound(sound))),
+                // A loop goes round by itself until it's stopped.
+                AudioPlayer(assets.add(GameSound {
+                    sound,
+                    looped,
+                    reverb: sounds.reverb.clone(),
+                })),
                 PlaybackSettings {
-                    mode: if looped {
-                        PlaybackMode::Loop
-                    } else {
-                        PlaybackMode::Despawn
-                    },
+                    mode: PlaybackMode::Despawn,
                     volume: Volume::Linear(volume * attenuation(away, min_distance, max_distance)),
                     speed: wanted.pitch,
                     spatial: true,
@@ -512,6 +617,134 @@ fn static_sounds(
             .id();
         statics.playing[index] = Some(entity);
     }
+}
+
+/// The sound environments: the game's presets (senvironment.xr), the
+/// level's geometry that says which applies where (level.snd_env, where it
+/// has one), and the one the listener is in now.
+#[derive(Resource, Default)]
+struct LevelReverb {
+    library: Option<SoundEnvironmentLibrary>,
+    geometry: Option<SoundEnvironmentGeometry>,
+    /// The preset applied, and at what strength.
+    current: Option<usize>,
+    strength: f32,
+    /// When to look again, and where the space was last judged from.
+    next_time: f64,
+    judged_from: Option<Vec3>,
+}
+
+/// Reads the sound environments of the game and the level entered.
+fn read_environments(mut commands: Commands, choice: Res<LevelChoice>) {
+    let mut reverb = LevelReverb::default();
+    let file = choice.game_dir.join("senvironment.xr");
+    match std::fs::read(&file) {
+        Ok(bytes) => {
+            let mut library = SoundEnvironmentLibrary::default();
+            match library.load(&bytes) {
+                Ok(()) => {
+                    debug!(
+                        "Noolith: {} sound environments",
+                        library.environments().len()
+                    );
+                    reverb.library = Some(library);
+                }
+                Err(error) => warn!("Noolith: {}: {error}", file.display()),
+            }
+        }
+        Err(_) => debug!("Noolith: {} not found; no reverb", file.display()),
+    }
+    let level = choice.game_dir.join("levels").join(&choice.level);
+    if let (Some(library), Ok(bytes)) =
+        (&reverb.library, std::fs::read(level.join("level.snd_env")))
+    {
+        let mut geometry = SoundEnvironmentGeometry::default();
+        match geometry.load(&bytes, library) {
+            Ok(()) => {
+                debug!(
+                    "Noolith: level.snd_env, {} triangles",
+                    geometry.triangle_count()
+                );
+                reverb.geometry = Some(geometry);
+            }
+            Err(error) => warn!("Noolith: level.snd_env: {error}"),
+        }
+    }
+    commands.insert_resource(reverb);
+}
+
+/// The reverb of where the listener is, looked at four times a second
+/// (`UpdateReverb`): the preset level.snd_env gives there, or without one
+/// the space judged from the level round the listener, again once it has
+/// moved a metre.
+fn update_reverb(
+    time: Res<Time>,
+    shell: Res<Shell>,
+    sounds: Res<Sounds>,
+    reverb: Option<ResMut<LevelReverb>>,
+    query: SpatialQuery,
+    listeners: Query<&GlobalTransform, With<SpatialListener>>,
+) {
+    let (Some(mut reverb), Some(ears)) = (
+        reverb,
+        listeners.iter().next().map(GlobalTransform::translation),
+    ) else {
+        return;
+    };
+    let now = time.elapsed_secs_f64();
+    if now < reverb.next_time {
+        return;
+    }
+    reverb.next_time = now + 0.25;
+    let strength = shell.settings.get("noolith.Reverb").clamp(0.0, 2.0);
+    let reverb = &mut *reverb;
+    let mut preset = None;
+    if let Some(library) = reverb.library.as_ref().filter(|_| strength > 0.0) {
+        let moved = reverb
+            .judged_from
+            .is_none_or(|from| from.distance(ears) > 1.0);
+        preset = match reverb
+            .geometry
+            .as_ref()
+            .filter(|geometry| !geometry.is_empty())
+        {
+            Some(geometry) => geometry.query(space::unreal_position(ears)),
+            None if moved || reverb.current.is_none() => {
+                reverb.judged_from = Some(ears);
+                let filter = SpatialQueryFilter::default();
+                let reach = |direction: Vec3, reach: f32| {
+                    Dir3::new(direction)
+                        .ok()
+                        .and_then(|direction| {
+                            query.cast_ray(ears, direction, reach / 100.0, true, &filter)
+                        })
+                        .map_or(f32::MAX, |hit| hit.distance * 100.0)
+                };
+                let ceiling = reach(Vec3::Y, CEILING_REACH);
+                let walls = std::array::from_fn(|i| {
+                    let angle = std::f32::consts::TAU * i as f32 / 8.0;
+                    reach(Vec3::new(angle.cos(), 0.0, angle.sin()), WALL_REACH)
+                });
+                guess_environment(ceiling, &walls).and_then(|name| library.index_of(name))
+            }
+            None => reverb.current,
+        };
+    }
+    if preset == reverb.current && (reverb.strength - strength).abs() < 1e-4 {
+        return;
+    }
+    reverb.current = preset;
+    reverb.strength = strength;
+    let environment = preset
+        .zip(reverb.library.as_ref())
+        .and_then(|(index, library)| library.environments().get(index));
+    debug!(
+        "Noolith: sound environment {}",
+        environment.map_or("(none)", |environment| environment.name.as_str())
+    );
+    sounds
+        .reverb
+        .set(environment.map(to_reverb), reverb::level(strength));
 }
 
 /// The 3D sounds' volume, as far as the listener is from them now.
@@ -541,14 +774,90 @@ mod tests {
             samples: vec![0, 16384, -32768, 32767],
             ..DecodedSound::default()
         });
-        let source = GameSound(sound).decoder();
+        let source = GameSound {
+            sound,
+            looped: false,
+            reverb: Arc::default(),
+        }
+        .decoder();
         assert_eq!(source.channels().get(), 2);
         assert_eq!(source.sample_rate().get(), 44100);
         assert_eq!(source.current_span_len(), None);
-        let seconds = source.total_duration().unwrap().as_secs_f64();
-        assert!((seconds - 2.0 / 44100.0).abs() < 1e-9);
         let samples: Vec<Sample> = source.collect();
         assert_eq!(samples[..3], [0.0, 0.5, -1.0]);
         assert!((samples[3] - 1.0).abs() < 1e-4);
+    }
+}
+
+#[cfg(test)]
+mod reverb_tests {
+    use super::*;
+    use noolith_data::sound_environment::ReverbSettings;
+
+    fn click(looped: bool, reverb: Arc<SharedReverb>) -> Samples {
+        let sound = Arc::new(DecodedSound {
+            channels: 1,
+            sample_rate: 8000,
+            samples: vec![16384, 0, 0, 0],
+            ..DecodedSound::default()
+        });
+        GameSound {
+            sound,
+            looped,
+            reverb,
+        }
+        .decoder()
+    }
+
+    fn hall() -> ReverbSettings {
+        ReverbSettings {
+            density: 1.0,
+            diffusion: 1.0,
+            gain: 0.3,
+            gain_hf: 0.9,
+            decay_time: 0.5,
+            decay_hf_ratio: 0.8,
+            reflections_gain: 0.1,
+            reflections_delay: 0.01,
+            late_gain: 1.2,
+            late_delay: 0.01,
+            air_absorption_gain_hf: 1.0,
+            room_rolloff_factor: 0.0,
+            silent: false,
+        }
+    }
+
+    #[test]
+    fn a_loop_goes_round_until_its_stopped() {
+        let samples: Vec<Sample> = click(true, Arc::default()).take(10).collect();
+        assert_eq!(samples, [0.5, 0.0, 0.0, 0.0, 0.5, 0.0, 0.0, 0.0, 0.5, 0.0]);
+        // Once through, without an environment, ends with the sound.
+        assert_eq!(click(false, Arc::default()).count(), 4);
+    }
+
+    #[test]
+    fn the_reverb_rings_on_after_the_sound() {
+        let shared = Arc::new(SharedReverb::default());
+        shared.set(Some(hall()), 1.0);
+        let samples: Vec<Sample> = click(false, shared.clone()).collect();
+        // The sound, then the half second of decay and the two delays.
+        assert_eq!(samples.len(), 4 + (0.52 * 8000.0) as usize);
+        assert_eq!(samples[0], 0.5);
+        assert!(samples[4..].iter().any(|sample| sample.abs() > 1e-4));
+        // Leaving the room while it plays stops the echo.
+        let mut playing = click(true, shared.clone());
+        let before: Vec<Sample> = playing.by_ref().take(REVERB_CHECK * 2).collect();
+        assert!(
+            before[REVERB_CHECK..]
+                .chunks(4)
+                .any(|round| round[1].abs() > 1e-5)
+        );
+        shared.set(None, 0.0);
+        let after: Vec<Sample> = playing.take(REVERB_CHECK * 2).collect();
+        assert!(
+            after[REVERB_CHECK..]
+                .chunks(4)
+                .all(|round| round[1..] == [0.0; 3])
+        );
     }
 }
