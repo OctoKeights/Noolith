@@ -26,7 +26,9 @@
 //! Stage 4, the player:
 //!
 //! - [`player`]: walking, sprinting, crouching, jumping and flying, the view,
-//!   and when a footstep falls.
+//!   and when a footstep falls;
+//! - [`torch`]: the player's torch as the game defines it, its beam lagging
+//!   the view.
 
 #![forbid(unsafe_code)]
 
@@ -42,3 +44,4 @@ pub mod progress;
 pub mod settings;
 pub mod spawn;
 pub mod surfaces;
+pub mod torch;
