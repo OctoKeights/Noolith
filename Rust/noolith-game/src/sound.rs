@@ -17,6 +17,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use noolith_data::chunks::ByteReader;
 use noolith_data::sound::{DecodedSound, decode_ogg};
 
 use crate::environment::Dice;
@@ -244,6 +245,187 @@ impl Footsteps {
     }
 }
 
+/// One of a level's static sounds (level.snd_static): a sound at a place,
+/// looping for good or played and paused by turns, through the hours it is
+/// active.
+#[derive(Clone, Debug, PartialEq)]
+pub struct StaticSound {
+    pub sound: String,
+    /// In X-Ray's space (m).
+    pub position: [f32; 3],
+    pub volume: f32,
+    pub pitch: f32,
+    /// ms of the game's day it is heard between; both 0 for always.
+    pub active: [i32; 2],
+    /// How long it plays each time, between these (ms); both 0 for the
+    /// whole sound.
+    pub play: [i32; 2],
+    /// How long it pauses between, between these (ms); both 0 for a loop
+    /// without end.
+    pub pause: [i32; 2],
+}
+
+/// Reads level.snd_static: one chunk a sound, each holding chunk 0 with the
+/// sound's name, its position, volume and frequency, and its active, play
+/// and pause times. A sound that doesn't read is left out.
+pub fn read_static_sounds(data: &[u8]) -> Vec<StaticSound> {
+    ByteReader::new(data)
+        .chunks_with_ids()
+        .filter_map(|(_, chunk)| {
+            let mut r = chunk.chunk(0)?;
+            let sound = r.string_z();
+            let position: [f32; 3] = r.get().ok()?;
+            let volume = r.f32().ok()?;
+            let frequency = r.f32().ok()?;
+            let mut time = || r.u32().map(|ms| ms as i32);
+            let times = [time(), time(), time(), time(), time(), time()];
+            let [a0, a1, p0, p1, w0, w1] = times.map(Result::ok);
+            Some(StaticSound {
+                sound,
+                position,
+                volume,
+                pitch: if frequency > 0.0 { frequency } else { 1.0 },
+                active: [a0?, a1?],
+                play: [p0?, p1?],
+                pause: [w0?, w1?],
+            })
+        })
+        .collect()
+}
+
+/// What to do with a static sound now.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StaticCommand {
+    /// Start it, looping (until it is stopped) or once through.
+    Start {
+        index: usize,
+        looped: bool,
+    },
+    Stop {
+        index: usize,
+    },
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+struct StaticState {
+    next_time: f64,
+    stop_time: f64,
+}
+
+/// A level's static sounds and when each plays: X-Ray's
+/// `CLevelSoundManager` (`SStaticSound::Update`).
+#[derive(Clone, Debug)]
+pub struct StaticSounds {
+    sounds: Vec<StaticSound>,
+    states: Vec<StaticState>,
+    dice: Dice,
+}
+
+impl StaticSounds {
+    pub fn new(sounds: Vec<StaticSound>) -> StaticSounds {
+        StaticSounds {
+            states: vec![StaticState::default(); sounds.len()],
+            sounds,
+            dice: Dice::new(0x5354_4154),
+        }
+    }
+
+    pub fn sounds(&self) -> &[StaticSound] {
+        &self.sounds
+    }
+
+    /// Seconds between two times in ms, as `FMath::RandRange` picks a whole
+    /// number of them.
+    fn between(&mut self, [low, high]: [i32; 2]) -> f64 {
+        let ms = if low >= high {
+            low
+        } else {
+            let span = (high - low + 1) as f32;
+            low + ((self.dice.roll() * span) as i32).min(high - low)
+        };
+        f64::from(ms) / 1000.0
+    }
+
+    /// A sound that was to start couldn't be played (its file is missing):
+    /// a loop without end isn't tried again.
+    pub fn failed(&mut self, index: usize, now: f64) {
+        let Some(sound) = self.sounds.get(index) else {
+            return;
+        };
+        if sound.pause == [0, 0] {
+            self.states[index].next_time = now + 1.0e9;
+            self.states[index].stop_time = now + 1.0e9;
+        }
+    }
+
+    /// What to start and stop at a time (`now`, real seconds) of the game's
+    /// day (`game_ms`). `playing` says whether a sound is being heard, and
+    /// `seconds` how long one is (`None` if it can't be had).
+    pub fn update(
+        &mut self,
+        now: f64,
+        game_ms: f32,
+        playing: impl Fn(usize) -> bool,
+        mut seconds: impl FnMut(&str) -> Option<f64>,
+    ) -> Vec<StaticCommand> {
+        let mut commands = Vec::new();
+        for index in 0..self.sounds.len() {
+            let sound = self.sounds[index].clone();
+            let state = self.states[index];
+            let is_playing = playing(index);
+            let active = sound.active == [0, 0]
+                || (game_ms >= sound.active[0] as f32 && game_ms < sound.active[1] as f32);
+            if !active {
+                if is_playing {
+                    commands.push(StaticCommand::Stop { index });
+                }
+                continue;
+            }
+            if is_playing {
+                if now >= state.stop_time {
+                    commands.push(StaticCommand::Stop { index });
+                }
+                continue;
+            }
+            if now < state.next_time {
+                continue;
+            }
+            if sound.pause == [0, 0] {
+                // Looped for good: started again if it stops (out of
+                // hearing), but no more than once a second.
+                commands.push(StaticCommand::Start {
+                    index,
+                    looped: true,
+                });
+                self.states[index] = StaticState {
+                    next_time: now + 1.0,
+                    stop_time: f64::MAX,
+                };
+                continue;
+            }
+            let whole = sound.play == [0, 0];
+            commands.push(StaticCommand::Start {
+                index,
+                looped: !whole,
+            });
+            self.states[index] = if whole {
+                let length = seconds(&sound.sound).unwrap_or(1.0);
+                StaticState {
+                    next_time: now + length + self.between(sound.pause),
+                    stop_time: f64::MAX,
+                }
+            } else {
+                let stop_time = now + self.between(sound.play);
+                StaticState {
+                    next_time: stop_time + self.between(sound.pause),
+                    stop_time,
+                }
+            };
+        }
+        commands
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -445,5 +627,148 @@ mod tests {
         assert_eq!(material, "materials\\tin");
         assert_eq!(off.unwrap().at, [-500.0, 500.0, 50.0]);
         std::fs::remove_dir_all(&folder).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod static_sounds {
+    use super::*;
+
+    fn chunk(id: u32, data: &[u8]) -> Vec<u8> {
+        let mut out = id.to_le_bytes().to_vec();
+        out.extend_from_slice(&(data.len() as u32).to_le_bytes());
+        out.extend_from_slice(data);
+        out
+    }
+
+    fn record(
+        name: &str,
+        position: [f32; 3],
+        volume: f32,
+        frequency: f32,
+        times: [u32; 6],
+    ) -> Vec<u8> {
+        let mut data = name.as_bytes().to_vec();
+        data.push(0);
+        for value in position.iter().chain(&[volume, frequency]) {
+            data.extend(value.to_le_bytes());
+        }
+        for time in times {
+            data.extend(time.to_le_bytes());
+        }
+        chunk(0, &data)
+    }
+
+    fn sound(active: [i32; 2], play: [i32; 2], pause: [i32; 2]) -> StaticSound {
+        StaticSound {
+            sound: "ambient_fire".into(),
+            position: [0.0; 3],
+            volume: 1.0,
+            pitch: 1.0,
+            active,
+            play,
+            pause,
+        }
+    }
+
+    #[test]
+    fn the_file_is_read() {
+        let file = [
+            chunk(
+                0,
+                &record("ambient_fire", [1.0, 2.0, 3.0], 0.5, 0.0, [0; 6]),
+            ),
+            chunk(1, &[1, 2, 3]),
+            chunk(2, &record("x", [0.0; 3], 1.0, 1.0, [0; 6])[..20]),
+            chunk(
+                3,
+                &record("ambient_owl", [4.0, 5.0, 6.0], 1.0, 1.5, [1, 2, 3, 4, 5, 6]),
+            ),
+        ]
+        .concat();
+        let sounds = read_static_sounds(&file);
+        assert_eq!(sounds.len(), 2);
+        assert_eq!(sounds[0].sound, "ambient_fire");
+        assert_eq!(sounds[0].position, [1.0, 2.0, 3.0]);
+        // No frequency is the sound's own pitch.
+        assert_eq!((sounds[0].volume, sounds[0].pitch), (0.5, 1.0));
+        assert_eq!(sounds[1].pitch, 1.5);
+        assert_eq!(
+            (sounds[1].active, sounds[1].play, sounds[1].pause),
+            ([1, 2], [3, 4], [5, 6])
+        );
+        assert!(read_static_sounds(b"junk").is_empty());
+    }
+
+    #[test]
+    fn a_loop_without_end_starts_and_is_started_again() {
+        let mut sounds = StaticSounds::new(vec![sound([0, 0], [0, 0], [0, 0])]);
+        let start = StaticCommand::Start {
+            index: 0,
+            looped: true,
+        };
+        assert_eq!(sounds.update(0.0, 0.0, |_| false, |_| None), [start]);
+        assert!(sounds.update(0.5, 0.0, |_| true, |_| None).is_empty());
+        // It stopped (out of hearing): again, but not within the second.
+        assert!(sounds.update(0.9, 0.0, |_| false, |_| None).is_empty());
+        assert_eq!(sounds.update(1.1, 0.0, |_| false, |_| None), [start]);
+        // Its file is missing: not again.
+        sounds.failed(0, 1.1);
+        assert!(sounds.update(100.0, 0.0, |_| false, |_| None).is_empty());
+    }
+
+    #[test]
+    fn a_sound_is_heard_in_its_hours() {
+        // From 06:00 to 07:00.
+        let mut sounds = StaticSounds::new(vec![sound([21_600_000, 25_200_000], [0, 0], [0, 0])]);
+        assert!(sounds.update(0.0, 0.0, |_| false, |_| None).is_empty());
+        assert_eq!(
+            sounds.update(1.0, 21_600_000.0, |_| false, |_| None).len(),
+            1
+        );
+        assert!(
+            sounds
+                .update(2.0, 22_000_000.0, |_| true, |_| None)
+                .is_empty()
+        );
+        assert_eq!(
+            sounds.update(3.0, 25_200_000.0, |_| true, |_| None),
+            [StaticCommand::Stop { index: 0 }]
+        );
+    }
+
+    #[test]
+    fn a_whole_sound_waits_its_length_and_its_pause() {
+        // The whole sound (3 s), then a pause of 2 to 4 s.
+        let mut sounds = StaticSounds::new(vec![sound([0, 0], [0, 0], [2000, 4000])]);
+        let once = StaticCommand::Start {
+            index: 0,
+            looped: false,
+        };
+        assert_eq!(sounds.update(10.0, 0.0, |_| false, |_| Some(3.0)), [once]);
+        assert!(
+            sounds
+                .update(14.9, 0.0, |_| false, |_| Some(3.0))
+                .is_empty()
+        );
+        assert_eq!(sounds.update(17.1, 0.0, |_| false, |_| Some(3.0)), [once]);
+    }
+
+    #[test]
+    fn a_timed_sound_loops_then_pauses() {
+        // 5 s of it, looping, then 1 s of pause.
+        let mut sounds = StaticSounds::new(vec![sound([0, 0], [5000, 5000], [1000, 1000])]);
+        let looping = StaticCommand::Start {
+            index: 0,
+            looped: true,
+        };
+        assert_eq!(sounds.update(0.0, 0.0, |_| false, |_| None), [looping]);
+        assert!(sounds.update(4.9, 0.0, |_| true, |_| None).is_empty());
+        assert_eq!(
+            sounds.update(5.0, 0.0, |_| true, |_| None),
+            [StaticCommand::Stop { index: 0 }]
+        );
+        assert!(sounds.update(5.5, 0.0, |_| false, |_| None).is_empty());
+        assert_eq!(sounds.update(6.0, 0.0, |_| false, |_| None), [looping]);
     }
 }
