@@ -423,7 +423,7 @@ fn update_install_rows(
     time: Res<Time>,
     mut timer: ResMut<StatusTimer>,
     shell: Res<Shell>,
-    mut parts: InstallRowParts,
+    parts: InstallRowParts,
 ) {
     let due = timer.0.tick(time.delta()).just_finished();
     if !due && parts.added.is_empty() {
