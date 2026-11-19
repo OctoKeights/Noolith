@@ -11,6 +11,7 @@
 //! noolith-bevy [--raster] [--data <folder>] [<game> <level>]
 //! noolith-bevy [--raster] <converted game folder> <level>
 //! noolith-bevy ... --screenshot <file.png> [--screenshot-after <seconds>]
+//! noolith-bevy ... --camera <x,y,z,yaw,pitch>
 //! ```
 //!
 //! such as `noolith-bevy cop_original zaton`. `--data` names the folder of
@@ -19,6 +20,8 @@
 //! lighting for this run, whatever the Path tracing setting says (a GPU
 //! without ray tracing always does). `--screenshot` saves one of the
 //! level (or of the menu, without a level) and quits: see `test_run.rs`.
+//! `--camera` starts the camera at a place in the game's own space (metres,
+//! y up), turned to the right and up by degrees.
 
 #![forbid(unsafe_code)]
 
@@ -55,7 +58,7 @@ use fog::FogPlugin;
 use game_menu::GameMenuPlugin;
 use grass::GrassPlugin;
 use lamps::LampsPlugin;
-use level::{LevelPlugin, PathTracing, Rendering};
+use level::{LevelPlugin, PathTracing, Rendering, StartCamera};
 use loading::{LevelChoice, LoadingPlugin};
 use materials::MaterialsPlugin;
 use menu::MenuPlugin;
@@ -69,6 +72,8 @@ const USAGE: &str = "usage: noolith-bevy [--raster] [--data <folder>] [<game> <l
   such as: noolith-bevy cop_original zaton
   --data <folder>               the folder of the converted games (ConvertedData)
   --raster                      draw with Bevy's ordinary lighting this time, not path tracing
+  --camera <x,y,z,yaw,pitch>    start the camera there (the game's metres) and turned so
+                                (degrees right of looking along z, and up)
   --screenshot <file.png>       save a screenshot of the level (or the menu), then quit
   --screenshot-after <seconds>  how long after it shows (8)";
 
@@ -88,6 +93,8 @@ struct Options {
     /// A game's name or a converted game's folder, and a level of it.
     level: Option<(String, String)>,
     raster: bool,
+    /// Where the camera starts: x, y, z, yaw and pitch.
+    camera: Option<[f32; 5]>,
     screenshot: Option<PathBuf>,
     screenshot_after: Option<f32>,
 }
@@ -104,6 +111,18 @@ fn options(args: impl IntoIterator<Item = String>) -> Result<Option<Options>, St
             "--data" => {
                 let folder = args.next().ok_or("--data needs a folder")?;
                 options.data_root = Some(PathBuf::from(folder));
+            }
+            "--camera" => {
+                let view = args.next().ok_or("--camera needs x,y,z,yaw,pitch")?;
+                let numbers: Vec<f32> = view
+                    .split(',')
+                    .map(|number| number.trim().parse::<f32>())
+                    .collect::<Result<_, _>>()
+                    .map_err(|_| format!("--camera: {view} isn't x,y,z,yaw,pitch"))?;
+                let camera = numbers
+                    .try_into()
+                    .map_err(|_| format!("--camera: {view} isn't five numbers"))?;
+                options.camera = Some(camera);
             }
             "--screenshot" => {
                 let file = args.next().ok_or("--screenshot needs a file")?;
@@ -209,6 +228,11 @@ fn main() -> AppExit {
             supported: true,
             forced_off: options.raster,
         })
+        .insert_resource(StartCamera(
+            options
+                .camera
+                .map(|[x, y, z, yaw, pitch]| space::xray_view([x, y, z], yaw, pitch)),
+        ))
         .add_plugins((
             GameMenuPlugin,
             UiStylePlugin,
@@ -281,6 +305,12 @@ mod tests {
         assert_eq!(shot.screenshot, Some(PathBuf::from("a.png")));
         assert_eq!(shot.screenshot_after, Some(5.0));
         assert!(options(args("--screenshot-after soon")).is_err());
+        let placed = options(args("--camera 1,2,-3,90,10.5 test_game test"))
+            .unwrap()
+            .unwrap();
+        assert_eq!(placed.camera, Some([1.0, 2.0, -3.0, 90.0, 10.5]));
+        assert!(options(args("--camera 1,2,3")).is_err());
+        assert!(options(args("--camera 1,2,3,a,b")).is_err());
     }
 
     #[test]

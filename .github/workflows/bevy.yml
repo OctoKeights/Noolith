@@ -120,6 +120,9 @@ jobs:
           shot menu
           shot raster --raster test_game test
           shot solari test_game test
+          # From the level's edge towards the box, with the sky above it.
+          shot raster-sky --raster --camera 0,2,-15,0,8 test_game test
+          shot solari-sky --camera 0,2,-15,0,8 test_game test
           exit $status
       # Until the viewer's Cargo.lock is committed, the one Cargo chose goes into the log, to be
       # committed once it builds.

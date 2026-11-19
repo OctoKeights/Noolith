@@ -70,6 +70,11 @@ pub struct PathTracing {
     pub forced_off: bool,
 }
 
+/// Where the command line put the camera, if it did: where a level's camera
+/// starts.
+#[derive(Resource, Clone, Copy, Debug, Default)]
+pub struct StartCamera(pub Option<Transform>);
+
 /// The level, until it is spawned.
 #[derive(Resource)]
 pub struct Level(pub Option<LevelScene>);
@@ -240,6 +245,7 @@ fn spawn_level(
     mut material_assets: MaterialAssets,
     mut media: ResMut<Assets<ScatteringMedium>>,
     environment: Option<Res<LevelEnvironment>>,
+    start: Res<StartCamera>,
     #[cfg(feature = "dlss")] dlss: Option<Res<DlssRayReconstructionSupported>>,
 ) {
     let cubes = environment.and_then(|environment| environment.cubes.clone());
@@ -258,7 +264,7 @@ fn spawn_level(
         );
     }
     spawned.0 = Some(settings);
-    let camera = cameras.iter().next().copied();
+    let camera = cameras.iter().next().copied().or(start.0);
     for entity in &parts {
         commands.entity(entity).despawn();
     }
@@ -334,7 +340,7 @@ fn spawn_level(
 /// How the view is spawned.
 struct View {
     raster: bool,
-    /// Where the camera was.
+    /// Where the camera was, or where the command line put it.
     camera: Option<Transform>,
     /// The game's sky, or else Bevy's atmosphere.
     sky: Option<SkyCubes>,
@@ -342,8 +348,8 @@ struct View {
     denoise: bool,
 }
 
-/// The sun, the sky, and a free camera: where it was, or above the middle of
-/// the level looking down into it.
+/// The sun, the sky, and a free camera: where it was (or where the command
+/// line put it), or above the middle of the level looking down into it.
 fn spawn_view(
     commands: &mut Commands,
     data: &LevelData,

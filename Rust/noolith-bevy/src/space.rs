@@ -7,7 +7,7 @@
 //! core's game state, such as the weather, is in X-Ray's own space: x right,
 //! y up, z forward, in metres.
 
-use bevy::math::{Mat3, Mat4, Vec3};
+use bevy::math::{EulerRot, Mat3, Mat4, Quat, Vec3};
 use bevy::prelude::Transform;
 
 /// A direction, from Unreal space to Bevy's.
@@ -18,6 +18,13 @@ pub fn direction(unreal: [f32; 3]) -> Vec3 {
 /// A direction, from X-Ray's space to Bevy's.
 pub fn xray_direction(xray: [f32; 3]) -> Vec3 {
     Vec3::new(xray[0], xray[1], -xray[2])
+}
+
+/// A view from a place in X-Ray's space (metres), turned `yaw` degrees to
+/// the right of looking along its z and `pitch` degrees up.
+pub fn xray_view(position: [f32; 3], yaw: f32, pitch: f32) -> Transform {
+    let rotation = Quat::from_euler(EulerRot::YXZ, -yaw.to_radians(), pitch.to_radians(), 0.0);
+    Transform::from_translation(xray_direction(position)).with_rotation(rotation)
 }
 
 /// A position, from Unreal space (cm) to Bevy's (m).
@@ -93,6 +100,17 @@ mod tests {
             assert_eq!(xray_direction(xray), direction(unreal));
         }
         assert_eq!(xray_direction([0.0, 0.0, 1.0]), Vec3::NEG_Z);
+    }
+
+    #[test]
+    fn a_view_looks_where_its_turned() {
+        let ahead = xray_view([1.0, 2.0, 3.0], 0.0, 0.0);
+        assert_eq!(ahead.translation, Vec3::new(1.0, 2.0, -3.0));
+        assert!(near(*ahead.forward(), xray_direction([0.0, 0.0, 1.0])));
+        let right = xray_view([0.0; 3], 90.0, 0.0);
+        assert!(near(*right.forward(), xray_direction([1.0, 0.0, 0.0])));
+        let up = xray_view([0.0; 3], 0.0, 90.0);
+        assert!(near(*up.forward(), Vec3::Y));
     }
 
     #[test]
