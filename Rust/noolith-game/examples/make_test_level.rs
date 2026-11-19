@@ -7,10 +7,12 @@
 //! `Rust`, writes `<folder>/test_game`. Then
 //! `noolith-bevy --data <folder> test_game test` loads it.
 //!
-//! The level is a flat square of ground, 40 m across, with a box standing on
-//! it, under the sun. It is in the converter's space, as the converter writes
-//! levels: centimetres, X forward, Y right, Z up, and triangles clockwise seen
-//! from their front.
+//! The level is a square of terrain 40 m across, with a hill and a pond of
+//! water, a brick box with X-Ray's bump maps, a pane of glass and a bush,
+//! under the sun: one of each of the level's base materials. It is in the
+//! converter's space, as the converter writes levels: centimetres, X forward,
+//! Y right, Z up, and triangles clockwise seen from their front. The terrain's
+//! shader is in a shaders.xr of its own, holding only X-Ray's terrain blender.
 
 use std::fs;
 use std::path::Path;
@@ -19,7 +21,7 @@ use noolith_data::mesh::{
     BlendMode, Mesh, MeshMaterial, NmeshSection, NmeshVertex, compute_tangents, write_nmesh,
 };
 use noolith_data::texture::{
-    NtexMip, PixelFormat, TextureImage, TextureKind, TextureRole, write_ntex,
+    NtexMip, PixelFormat, TextureImage, TextureKind, TextureRole, is_srgb_role, write_ntex,
 };
 
 /// An RGBA image of a side, with its mips halved by averaging.
@@ -120,21 +122,54 @@ fn material(shader: &str, textures: &str, blend: BlendMode) -> MeshMaterial {
     }
 }
 
-/// The ground and the box, one cell.
-fn cell() -> Mesh {
-    let mut mesh = Mesh::default();
-    let up = [0.0, 0.0, 1.0];
-    let l = 2000.0;
-    quad(
-        &mut mesh,
-        [[-l, -l, 0.0], [l, -l, 0.0], [l, l, 0.0], [-l, l, 0.0]],
-        up,
-        8.0,
-    );
-    section(&mut mesh, 0, 0);
+/// Half the side of the level (cm).
+const HALF: f32 = 2000.0;
+/// The terrain's squares along a side.
+const SQUARES: u32 = 64;
+/// The pond: its middle, radius and depth (cm), and its water's height.
+const POND: ([f32; 2], f32, f32, f32) = ([-1000.0, 1000.0], 500.0, 200.0, -40.0);
 
-    // A box of 2 m, 8 m ahead.
-    let first = mesh.indices.len() as u32;
+/// The terrain's height (cm): flat, with a steep hill and the pond's hollow.
+fn height(x: f32, y: f32) -> f32 {
+    let bump = |centre: [f32; 2], radius: f32| {
+        let (dx, dy) = (x - centre[0], y - centre[1]);
+        (-(dx * dx + dy * dy) / (radius * radius)).exp()
+    };
+    let (pond, radius, depth, _) = POND;
+    900.0 * bump([-1200.0, -1200.0], 550.0) - depth * bump(pond, radius)
+}
+
+/// The terrain: a grid of squares with its colour map laid straight down
+/// over the whole level.
+fn terrain(mesh: &mut Mesh) {
+    let step = 2.0 * HALF / SQUARES as f32;
+    let first = mesh.vertices.len() as u32;
+    for j in 0..=SQUARES {
+        for i in 0..=SQUARES {
+            let (x, y) = (-HALF + i as f32 * step, -HALF + j as f32 * step);
+            let e = 1.0;
+            let dx = (height(x + e, y) - height(x - e, y)) / (2.0 * e);
+            let dy = (height(x, y + e) - height(x, y - e)) / (2.0 * e);
+            let length = (dx * dx + dy * dy + 1.0).sqrt();
+            mesh.vertices.push(vertex(
+                [x, y, height(x, y)],
+                [-dx / length, -dy / length, 1.0 / length],
+                [i as f32 / SQUARES as f32, 1.0 - j as f32 / SQUARES as f32],
+            ));
+        }
+    }
+    let at = |i: u32, j: u32| first + j * (SQUARES + 1) + i;
+    for j in 0..SQUARES {
+        for i in 0..SQUARES {
+            let (a, b, c, d) = (at(i, j), at(i + 1, j), at(i + 1, j + 1), at(i, j + 1));
+            mesh.indices.extend([a, b, d, b, c, d]);
+        }
+    }
+}
+
+/// A box of 2 m on the flat ground, 8 m ahead.
+fn brick_box(mesh: &mut Mesh) {
+    let up = [0.0, 0.0, 1.0];
     let (x0, x1, y0, y1, z1) = (700.0, 900.0, -100.0, 100.0, 200.0);
     let faces = [
         // Top, front (facing -X), back, left (-Y), right (+Y).
@@ -157,16 +192,132 @@ fn cell() -> Mesh {
         ),
     ];
     for (corners, normal) in faces {
-        quad(&mut mesh, corners, normal, 1.0);
+        quad(mesh, corners, normal, 1.0);
     }
-    section(&mut mesh, first, 1);
+}
+
+/// A bush of two crossed cards, each with a mirrored copy, as X-Ray's
+/// two-sided leaves are.
+fn bush(mesh: &mut Mesh) {
+    let (x, y, half, top) = (300.0, 600.0, 90.0, 160.0);
+    for (dx, dy) in [(half, 0.0), (0.0, half)] {
+        let corners = [
+            [x - dx, y - dy, 0.0],
+            [x + dx, y + dy, 0.0],
+            [x + dx, y + dy, top],
+            [x - dx, y - dy, top],
+        ];
+        let normal = [dy / half, -dx / half, 0.0];
+        quad(mesh, corners, normal, 1.0);
+        let [a, b, c, d] = corners;
+        quad(mesh, [b, a, d, c], normal.map(|n| -n), 1.0);
+    }
+}
+
+/// The cell: the terrain, the box, the bush, a pane of glass and the pond's
+/// water, a section each.
+fn cell() -> Mesh {
+    let mut mesh = Mesh::default();
+    let mut first = 0;
+    let mut next = |mesh: &mut Mesh, material: u32| {
+        section(mesh, first, material);
+        first = mesh.indices.len() as u32;
+    };
+    terrain(&mut mesh);
+    next(&mut mesh, 0);
+    brick_box(&mut mesh);
+    next(&mut mesh, 1);
+    bush(&mut mesh);
+    next(&mut mesh, 2);
+    // Glass, 2 m wide, beside the box, facing the way back.
+    quad(
+        &mut mesh,
+        [
+            [500.0, 400.0, 0.0],
+            [500.0, 200.0, 0.0],
+            [500.0, 200.0, 150.0],
+            [500.0, 400.0, 150.0],
+        ],
+        [-1.0, 0.0, 0.0],
+        1.0,
+    );
+    next(&mut mesh, 3);
+    let ([px, py], radius, _, level) = POND;
+    let r = radius * 1.4;
+    quad(
+        &mut mesh,
+        [
+            [px - r, py - r, level],
+            [px + r, py - r, level],
+            [px + r, py + r, level],
+            [px - r, py + r, level],
+        ],
+        [0.0, 0.0, 1.0],
+        4.0,
+    );
+    next(&mut mesh, 4);
 
     mesh.materials = vec![
-        material("default", "textures/test/ground", BlendMode::Opaque),
+        material(
+            "terrain\\test_terrain",
+            "levels/test/terrain/test_terrain",
+            BlendMode::Opaque,
+        ),
         material("default", "textures/test/bricks", BlendMode::Opaque),
+        material(
+            "flora\\leaf_wave",
+            "textures/test/leaves",
+            BlendMode::Masked,
+        ),
+        material("default", "textures/test/glass", BlendMode::Translucent),
+        material(
+            "effects\\water",
+            "textures/water/test_water",
+            BlendMode::Translucent,
+        ),
     ];
     compute_tangents(&mut mesh);
     mesh
+}
+
+/// X-Ray's `*_bump` of a height field (0..1 of a side, from 0..1): the
+/// normal in A, B and G, the gloss's square root in R.
+fn bump(
+    side: u32,
+    height: impl Fn(u32, u32) -> f32,
+    gloss: impl Fn(u32, u32) -> f32,
+) -> TextureImage {
+    let at = |x: i64, y: i64| {
+        height(
+            x.rem_euclid(i64::from(side)) as u32,
+            y.rem_euclid(i64::from(side)) as u32,
+        )
+    };
+    texture(side, |x, y| {
+        let (x, y) = (i64::from(x), i64::from(y));
+        let dx = (at(x + 1, y) - at(x - 1, y)) * 2.0;
+        let dy = (at(x, y + 1) - at(x, y - 1)) * 2.0;
+        let length = (dx * dx + dy * dy + 1.0).sqrt();
+        let unit = |n: f32| ((n / length * 0.5 + 0.5) * 255.0).round() as u8;
+        let shine = (gloss(x as u32, y as u32).sqrt() * 255.0) as u8;
+        [shine, unit(1.0), unit(dy), unit(-dx)]
+    })
+}
+
+/// shaders.xr with X-Ray's terrain blender (CLSID "BmmDold " reversed), its
+/// name, then its detail textures as the R2 properties.
+fn shaders_xr(name: &str, details: [&str; 4]) -> Vec<u8> {
+    let mut bytes = b" dloDmmB".to_vec();
+    bytes.extend(name.as_bytes());
+    bytes.push(0);
+    bytes.extend([0u8; 16]);
+    for (prop, detail) in ["R2-R", "R2-G", "R2-B", "R2-A"].iter().zip(details) {
+        for text in [*prop, detail] {
+            bytes.extend(text.as_bytes());
+            bytes.push(0);
+        }
+    }
+    bytes
 }
 
 fn bounds(mesh: &Mesh) -> ([f32; 3], [f32; 3]) {
@@ -195,40 +346,166 @@ fn main() {
     };
     let game = Path::new(&out).join("test_game");
 
-    // The textures: grassy ground, and bricks.
-    let ground = texture(256, |x, y| {
-        let n = noise(x, y) * 0.3 + noise(x / 8, y / 8) * 0.7;
-        [
-            (60.0 + n * 50.0) as u8,
-            (85.0 + n * 60.0) as u8,
-            (40.0 + n * 30.0) as u8,
-            255,
-        ]
-    });
-    let bricks = texture(256, |x, y| {
-        let row = y / 32;
-        let shift = if row % 2 == 0 { 0 } else { 32 };
-        let mortar = y % 32 < 3 || (x + shift) % 64 < 3;
-        if mortar {
-            [180, 175, 165, 255]
-        } else {
-            let n = (noise(x, y) * 30.0) as u8;
-            [140 + n, 60 + n / 2, 45 + n / 2, 255]
-        }
-    });
-    let mut index = Vec::new();
-    for (key, image) in [
-        ("textures/test/ground", &ground),
-        ("textures/test/bricks", &bricks),
-    ] {
-        write(
-            &game.join(format!("{key}.ntex")),
-            &write_ntex(image, TextureRole::Diffuse),
+    // The textures, with their roles.
+    let mut textures: Vec<(String, TextureImage, TextureRole)> = Vec::new();
+    let mut add = |key: &str, image: TextureImage, role: TextureRole| {
+        textures.push((key.to_owned(), image, role));
+    };
+    // The terrain's colour map: grassy, browner by the pond and greyer on the
+    // hill.
+    let side = 256;
+    let place = |x: u32, y: u32| {
+        let to_cm = |t: u32| -HALF + (t as f32 + 0.5) / side as f32 * 2.0 * HALF;
+        (to_cm(x), HALF - (y as f32 + 0.5) / side as f32 * 2.0 * HALF)
+    };
+    add(
+        "levels/test/terrain/test_terrain",
+        texture(side, |x, y| {
+            let n = noise(x / 4, y / 4);
+            let (cx, cy) = place(x, y);
+            let (hill, pond) = (
+                (height(cx, cy) / 900.0).max(0.0),
+                (-height(cx, cy) / 200.0).max(0.0),
+            );
+            let mix = |a: f32, b: f32, t: f32| (a + (b - a) * t.clamp(0.0, 1.0)) as u8;
+            [
+                mix(105.0 + n * 20.0, 130.0, hill + pond),
+                mix(120.0 + n * 20.0, 115.0, hill + pond),
+                mix(80.0 + n * 15.0, 100.0, hill),
+                255,
+            ]
+        }),
+        TextureRole::Diffuse,
+    );
+    // Its mask: grass, stone on the hill, earth by the pond, moss in patches.
+    add(
+        "levels/test/terrain/test_terrain_mask",
+        texture(side, |x, y| {
+            let (cx, cy) = place(x, y);
+            let stone = (height(cx, cy) / 300.0).clamp(0.0, 1.0);
+            let earth = (-height(cx, cy) / 40.0).clamp(0.0, 1.0);
+            let moss = (noise(x / 32, y / 32) - 0.6).max(0.0) * 2.5 * (1.0 - stone);
+            let grass = (1.0 - stone - earth - moss).max(0.0);
+            let total = grass + stone + earth + moss;
+            let byte = |w: f32| (w / total * 255.0).round() as u8;
+            [byte(grass), byte(stone), byte(earth), byte(moss)]
+        }),
+        TextureRole::Mask,
+    );
+    // The four details, about mid grey (the terrain is 2 x colour x detail),
+    // and their bumps.
+    let details: [(&str, [f32; 3], u32); 4] = [
+        ("grass", [120.0, 135.0, 110.0], 4),
+        ("stone", [130.0, 128.0, 125.0], 16),
+        ("earth", [135.0, 122.0, 110.0], 8),
+        ("moss", [110.0, 135.0, 105.0], 2),
+    ];
+    for (name, colour, grain) in details {
+        let roughness = move |x: u32, y: u32| noise(x / grain, y / grain) * 0.7 + noise(x, y) * 0.3;
+        add(
+            &format!("textures/detail/test_{name}"),
+            texture(side, |x, y| {
+                let n = roughness(x, y) - 0.5;
+                colour
+                    .map(|c| (c + n * 50.0) as u8)
+                    .into_iter()
+                    .chain([255])
+                    .collect::<Vec<_>>()
+                    .try_into()
+                    .unwrap()
+            }),
+            TextureRole::Detail,
         );
+        add(
+            &format!("textures/detail/test_{name}_bump"),
+            bump(side, roughness, |_, _| 0.1),
+            TextureRole::Bump,
+        );
+    }
+    // Bricks, with their bump: the mortar sunk between them, the bricks a
+    // little shiny.
+    let mortar = |x: u32, y: u32| {
+        let shift = if (y / 32).is_multiple_of(2) { 0 } else { 32 };
+        y % 32 < 3 || (x + shift) % 64 < 3
+    };
+    add(
+        "textures/test/bricks",
+        texture(side, |x, y| {
+            if mortar(x, y) {
+                [180, 175, 165, 255]
+            } else {
+                let n = (noise(x, y) * 30.0) as u8;
+                [140 + n, 60 + n / 2, 45 + n / 2, 255]
+            }
+        }),
+        TextureRole::Diffuse,
+    );
+    add(
+        "textures/test/bricks_bump",
+        bump(
+            side,
+            |x, y| {
+                if mortar(x, y) {
+                    0.0
+                } else {
+                    0.4 + noise(x, y) * 0.05
+                }
+            },
+            |x, y| if mortar(x, y) { 0.0 } else { 0.6 },
+        ),
+        TextureRole::Bump,
+    );
+    add(
+        "textures/test/bricks_bump#",
+        texture(side, |_, _| [128, 128, 128, 128]),
+        TextureRole::BumpError,
+    );
+    // Leaves: green blobs, the rest cut away.
+    add(
+        "textures/test/leaves",
+        texture(side, |x, y| {
+            let n = noise(x / 16, y / 16) * 0.6 + noise(x / 4, y / 4) * 0.4;
+            let edge = (y as f32 / side as f32 - 0.5).abs() * 0.6;
+            let alpha = if n > 0.35 + edge { 255 } else { 0 };
+            [
+                (50.0 + n * 40.0) as u8,
+                (90.0 + n * 60.0) as u8,
+                (35.0 + n * 20.0) as u8,
+                alpha,
+            ]
+        }),
+        TextureRole::Diffuse,
+    );
+    // Glass: pale, mostly clear.
+    add(
+        "textures/test/glass",
+        texture(side, |_, _| [200, 220, 225, 70]),
+        TextureRole::Diffuse,
+    );
+    // Water (Unreal's water doesn't draw it, but levels have one).
+    add(
+        "textures/water/test_water",
+        texture(side, |x, y| {
+            let n = (noise(x / 8, y / 8) * 20.0) as u8;
+            [40 + n, 60 + n, 55 + n, 160]
+        }),
+        TextureRole::Diffuse,
+    );
+
+    let mut index = Vec::new();
+    for (key, image, role) in &textures {
+        write(&game.join(format!("{key}.ntex")), &write_ntex(image, *role));
+        let bump = if key == "textures/test/bricks" {
+            ", \"bump\": \"textures/test/bricks_bump\""
+        } else {
+            ""
+        };
         index.push(format!(
             "    \"{key}\": {{\"file\": \"{key}.ntex\", \"format\": \"RGBA8\", \"source\": \
-             \"A8R8G8B8\", \"kind\": \"2d\", \"width\": 256, \"height\": 256, \"mips\": 9, \
-             \"role\": \"diffuse\", \"srgb\": true, \"alpha\": true}}"
+             \"A8R8G8B8\", \"kind\": \"2d\", \"width\": {side}, \"height\": {side}, \"mips\": 9, \
+             \"role\": \"{}\", \"srgb\": {}, \"alpha\": true{bump}}}",
+            role.name(),
+            is_srgb_role(*role)
         ));
     }
     write(
@@ -239,6 +516,18 @@ fn main() {
             index.join(",\n")
         )
         .as_bytes(),
+    );
+    write(
+        &game.join("shaders.xr"),
+        &shaders_xr(
+            "terrain\\test_terrain",
+            [
+                "detail\\test_grass",
+                "detail\\test_stone",
+                "detail\\test_earth",
+                "detail\\test_moss",
+            ],
+        ),
     );
 
     // The level.
