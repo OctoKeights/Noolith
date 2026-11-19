@@ -13,10 +13,14 @@
 //! the difference between the ears as it was), and the volume follows
 //! X-Ray's fade as the listener moves.
 //!
-//! Still to come: the level's static sounds, the weather's ambient sounds,
-//! and reverb.
+//! The level's static sounds (level.snd_static) play through their hours.
+//! Still to come: the weather's ambient sounds, and reverb.
 
+use std::collections::HashMap;
+use std::fs::File;
+use std::io::Read;
 use std::num::NonZero;
+use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -26,10 +30,13 @@ use bevy::audio::{
 };
 use bevy::prelude::*;
 use noolith_data::game_materials::GameMaterial;
-use noolith_data::sound::DecodedSound;
-use noolith_game::sound::{Footsteps, SoundCache, attenuation};
+use noolith_data::sound::{DecodedSound, read_ogg_params};
+use noolith_game::sound::{
+    Footsteps, SoundCache, StaticCommand, StaticSounds, attenuation, read_static_sounds, sound_file,
+};
 use noolith_game::surfaces::{Skip, Surfaces};
 
+use crate::environment::LevelEnvironment;
 use crate::level::LevelPart;
 use crate::loading::LevelChoice;
 use crate::player::Player;
@@ -119,6 +126,38 @@ impl Decodable for GameSound {
 #[derive(Resource, Default)]
 struct Sounds(SoundCache);
 
+/// The level's static sounds (level.snd_static), and which are heard now.
+#[derive(Resource)]
+struct LevelStatics {
+    sounds: StaticSounds,
+    playing: Vec<Option<Entity>>,
+    /// How far each sound's file says it is heard (m), read from the file's
+    /// start the first time it's wanted; `None` for a file that isn't there.
+    reach: HashMap<String, Option<f32>>,
+}
+
+impl LevelStatics {
+    /// How far a sound is heard, without decoding it: X-Ray's distances are
+    /// in the comment at the file's start.
+    fn reach(&mut self, game: &Path, sound: &str) -> Option<f32> {
+        *self.reach.entry(sound.to_owned()).or_insert_with(|| {
+            let mut start = Vec::new();
+            File::open(game.join(sound_file(sound)))
+                .ok()?
+                .take(64 * 1024)
+                .read_to_end(&mut start)
+                .ok()?;
+            Some(read_ogg_params(&start).max_dist)
+        })
+    }
+}
+
+/// A static sound being heard: which, and whether it loops until stopped.
+#[derive(Component)]
+struct StaticPlaying {
+    looped: bool,
+}
+
 /// A 3D sound playing: how loud it is up close, and X-Ray's distances (m).
 #[derive(Component)]
 struct Fading {
@@ -144,6 +183,7 @@ impl Plugin for SoundPlugin {
             .add_systems(OnEnter(AppState::Playing), read_surfaces)
             .add_systems(OnExit(AppState::Playing), |mut commands: Commands| {
                 commands.remove_resource::<LevelSurfaces>();
+                commands.remove_resource::<LevelStatics>();
             })
             .add_systems(
                 Update,
@@ -152,6 +192,7 @@ impl Plugin for SoundPlugin {
                     footsteps.after(crate::player::PlayerMoves),
                     listen,
                     play_sounds.after(footsteps),
+                    static_sounds,
                     fade_sounds,
                 )
                     .run_if(in_state(AppState::Playing)),
@@ -170,6 +211,15 @@ fn read_surfaces(mut commands: Commands, choice: Res<LevelChoice>) {
     commands.insert_resource(LevelSurfaces {
         surfaces,
         footsteps: Footsteps::default(),
+    });
+    let statics = std::fs::read(folder.join("level.snd_static"))
+        .map(|bytes| read_static_sounds(&bytes))
+        .unwrap_or_default();
+    debug!("Noolith: {} static level sounds", statics.len());
+    commands.insert_resource(LevelStatics {
+        playing: vec![None; statics.len()],
+        sounds: StaticSounds::new(statics),
+        reach: HashMap::new(),
     });
 }
 
@@ -300,6 +350,124 @@ fn play_sounds(
                 },
             ));
         }
+    }
+}
+
+/// The level's static sounds, started and stopped as X-Ray's level sound
+/// manager does (`UpdateStaticSounds`): through their hours of the game's
+/// day, looping or by turns.
+///
+/// Unreal's audio left out what was too far to hear. Here a sound is only
+/// started within hearing, and a loop that goes out of hearing is stopped:
+/// the core starts it again when it's back, as it did for Unreal's.
+#[allow(clippy::too_many_arguments)]
+fn static_sounds(
+    mut commands: Commands,
+    time: Res<Time>,
+    choice: Res<LevelChoice>,
+    shell: Res<Shell>,
+    environment: Option<Res<LevelEnvironment>>,
+    statics: Option<ResMut<LevelStatics>>,
+    mut sounds: ResMut<Sounds>,
+    mut assets: ResMut<Assets<GameSound>>,
+    listeners: Query<&GlobalTransform, With<SpatialListener>>,
+    heard: Query<(&StaticPlaying, &Fading, &GlobalTransform)>,
+) {
+    let (Some(mut statics), Some(ears)) = (
+        statics,
+        listeners.iter().next().map(GlobalTransform::translation),
+    ) else {
+        return;
+    };
+    let statics = &mut *statics;
+    let now = time.elapsed_secs_f64();
+    let game_ms = environment.map_or(0.0, |environment| environment.time() * 1000.0);
+    // What has ended, and the loops gone out of hearing.
+    for playing in &mut statics.playing {
+        let Some(entity) = *playing else {
+            continue;
+        };
+        match heard.get(entity) {
+            Ok((sound, fading, at)) => {
+                let away = at.translation().distance(ears);
+                if sound.looped && away > fading.max_distance * 1.05 {
+                    commands.entity(entity).despawn();
+                    *playing = None;
+                }
+            }
+            Err(_) => *playing = None,
+        }
+    }
+    let game = &choice.game_dir;
+    let is_playing = |index: usize| statics.playing[index].is_some();
+    let length = |sound: &str| {
+        let sound = sounds.0.load(game, sound).ok().flatten()?;
+        Some(sound.seconds())
+    };
+    let volume_setting =
+        shell.settings.get("noolith.SoundVolume") * shell.settings.get("noolith.AmbientVolume");
+    for command in statics.sounds.update(now, game_ms, is_playing, length) {
+        let (index, looped) = match command {
+            StaticCommand::Stop { index } => {
+                if let Some(entity) = statics.playing[index].take() {
+                    commands.entity(entity).despawn();
+                }
+                continue;
+            }
+            StaticCommand::Start { index, looped } => (index, looped),
+        };
+        let wanted = statics.sounds.sounds()[index].clone();
+        let at = space::xray_direction(wanted.position);
+        let away = at.distance(ears);
+        let Some(reach) = statics.reach(game, &wanted.sound) else {
+            statics.sounds.failed(index, now);
+            continue;
+        };
+        if away > reach {
+            continue;
+        }
+        let sound = match sounds.0.load(game, &wanted.sound) {
+            Ok(Some(sound)) if !sound.samples.is_empty() => sound,
+            other => {
+                if let Err(problem) = other {
+                    debug!("Noolith: {problem}");
+                }
+                statics.sounds.failed(index, now);
+                continue;
+            }
+        };
+        let volume = wanted.volume * sound.params.base_volume * volume_setting;
+        trace!(
+            "Noolith: static sound {} from {away:.0} m, looped {looped}",
+            wanted.sound
+        );
+        let (min_distance, max_distance) = (sound.params.min_dist, sound.params.max_dist);
+        let entity = commands
+            .spawn((
+                AudioPlayer(assets.add(GameSound(sound))),
+                PlaybackSettings {
+                    mode: if looped {
+                        PlaybackMode::Loop
+                    } else {
+                        PlaybackMode::Despawn
+                    },
+                    volume: Volume::Linear(volume * attenuation(away, min_distance, max_distance)),
+                    speed: wanted.pitch,
+                    spatial: true,
+                    spatial_scale: Some(SpatialScale::new(NO_FADE)),
+                    ..default()
+                },
+                Transform::from_translation(at),
+                Fading {
+                    volume,
+                    min_distance,
+                    max_distance,
+                },
+                StaticPlaying { looped },
+                DespawnOnExit(AppState::Playing),
+            ))
+            .id();
+        statics.playing[index] = Some(entity);
     }
 }
 

@@ -84,6 +84,11 @@ pub struct LevelEnvironment {
 }
 
 impl LevelEnvironment {
+    /// Seconds since midnight, game time.
+    pub fn time(&self) -> f32 {
+        self.environment.time()
+    }
+
     /// A sky (cube) or clouds (2D) texture by name, read the first time.
     fn texture(
         &mut self,
