@@ -1,7 +1,7 @@
 //! A loaded level on screen: its pieces given to Bevy (and to Solari), the
 //! sun, the sky and a free camera, and the corner showing which level it is
 //! with the way back to the menu. The level's part of what Unreal's
-//! NoolithLevelActor.cpp built (the cells, trees and their materials so far),
+//! NoolithLevelActor.cpp built (the cells, trees, materials and lamps so far),
 //! and the level picker of NoolithLevelMenu.cpp, on the `unreal-last` branch.
 //!
 //! Unreal's picker was a drop-down of every converted level; here the corner
@@ -21,6 +21,7 @@ use bevy::ui_widgets::{Activate, observe};
 #[cfg(feature = "dlss")]
 use bevy::anti_alias::dlss::{Dlss, DlssRayReconstructionFeature, DlssRayReconstructionSupported};
 
+use crate::lamps;
 use crate::loading::LevelChoice;
 use crate::materials::{self, Drawn, MaterialAssets, Raster};
 use crate::scene::LevelScene;
@@ -131,6 +132,13 @@ fn spawn_level(
             ));
         }
     }
+    lamps::spawn_lamps(
+        &mut commands,
+        &scene.lamps,
+        view.raster,
+        &mut mesh_assets,
+        &mut material_assets.standard,
+    );
 }
 
 /// The sun, the sky, and a free camera above the middle of the level, looking

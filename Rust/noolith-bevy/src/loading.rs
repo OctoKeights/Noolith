@@ -14,6 +14,7 @@ use bevy::prelude::*;
 use noolith_data::conversion::DataState;
 use noolith_game::games::{game_title, level_title};
 use noolith_game::installs::{self, BeforeLoading, ConvertRequest};
+use noolith_game::lamps::{self, LampSettings};
 use noolith_game::materials::ShininessSettings;
 use noolith_game::progress::LogLevel;
 
@@ -90,6 +91,14 @@ fn start_loading(mut commands: Commands, shell: Res<Shell>, choice: Res<LevelCho
             ..ShininessSettings::default()
         },
         terrain_detail_scale: shell.settings.get("noolith.TerrainDetailScale"),
+        lamps: shell
+            .settings
+            .is_on("noolith.LevelLights")
+            .then(|| LampSettings {
+                intensity: shell.settings.get("noolith.LampIntensity"),
+                shadows: shell.settings.is_on("noolith.LampShadows"),
+                fade: lamps::DEFAULT_FADE,
+            }),
     };
     let result = Arc::new(Mutex::new(None));
     let out = Arc::clone(&result);

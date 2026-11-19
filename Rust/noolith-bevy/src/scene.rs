@@ -17,6 +17,7 @@ use noolith_data::mesh::{
     read_nmesh,
 };
 use noolith_data::texture::read_ntex;
+use noolith_game::lamps::{self, Lamp, LampSettings};
 use noolith_game::materials::{
     self, Shininess, ShininessSettings, Surface, TerrainShaders, TextureIndex,
 };
@@ -116,6 +117,7 @@ pub struct LevelScene {
     pub pieces: Vec<Piece>,
     /// The way the sunlight goes, downwards.
     pub sun: Vec3,
+    pub lamps: Vec<Lamp>,
     /// The corners of the cells' bounds.
     pub min: Vec3,
     pub max: Vec3,
@@ -225,6 +227,8 @@ pub struct LoadOptions {
     /// How often the terrain's details repeat (the player's Terrain detail
     /// repeat).
     pub terrain_detail_scale: f32,
+    /// The lamps' settings; `None` leaves the lamps out (Level lamps off).
+    pub lamps: Option<LampSettings>,
 }
 
 impl Default for LoadOptions {
@@ -232,6 +236,7 @@ impl Default for LoadOptions {
         LoadOptions {
             shininess: ShininessSettings::default(),
             terrain_detail_scale: 1.0,
+            lamps: Some(LampSettings::default()),
         }
     }
 }
@@ -473,6 +478,10 @@ pub fn load(
             looks: Vec::new(),
             pieces: Vec::new(),
             sun: sun_direction(sun),
+            lamps: options
+                .lamps
+                .map(|settings| lamps::lamps(&manifest.lights, settings))
+                .unwrap_or_default(),
             min,
             max,
             problems,

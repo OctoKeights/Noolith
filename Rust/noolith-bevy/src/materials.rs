@@ -191,7 +191,7 @@ pub fn reflectance(specular: f32) -> f32 {
 /// The material assets a look can become.
 #[derive(SystemParam)]
 pub struct MaterialAssets<'w> {
-    standard: ResMut<'w, Assets<StandardMaterial>>,
+    pub standard: ResMut<'w, Assets<StandardMaterial>>,
     surface: ResMut<'w, Assets<SurfaceMaterial>>,
     terrain: ResMut<'w, Assets<TerrainMaterial>>,
     water: ResMut<'w, Assets<WaterMaterial>>,
