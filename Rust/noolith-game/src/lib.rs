@@ -14,12 +14,14 @@
 //!
 //! Stage 2, the level:
 //!
-//! - [`materials`]: what a converted material is drawn with.
+//! - [`materials`]: what a converted material is drawn with;
+//! - [`lamps`]: the level's lamps.
 
 #![forbid(unsafe_code)]
 
 pub mod games;
 pub mod installs;
+pub mod lamps;
 pub mod materials;
 pub mod progress;
 pub mod settings;
