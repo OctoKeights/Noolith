@@ -40,7 +40,7 @@ pub struct TestRunPlugin;
 impl Plugin for TestRunPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<TestClock>()
-            .add_systems(OnEnter(AppState::Menu), start_clock)
+            .add_systems(OnEnter(AppState::Menu), (start_clock, give_up))
             .add_systems(OnEnter(AppState::Playing), start_clock)
             .add_systems(Update, take_screenshot.run_if(resource_exists::<TestRun>));
     }
@@ -54,6 +54,15 @@ fn start_clock(
 ) {
     if run.is_some_and(|run| run.of == *state.get()) {
         clock.since = Some(time.elapsed_secs());
+    }
+}
+
+/// A run of a level that comes back to the menu couldn't load it: there's
+/// nobody to choose another.
+fn give_up(run: Option<Res<TestRun>>, mut exit: MessageWriter<AppExit>) {
+    if run.is_some_and(|run| run.of == AppState::Playing) {
+        error!("Noolith: the level wasn't loaded, so there's no screenshot");
+        exit.write(AppExit::error());
     }
 }
 
