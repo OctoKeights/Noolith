@@ -75,6 +75,9 @@ fn fragment(
             roughness = mix(surface.roughness_matte, surface.roughness_glossy, gloss);
         }
     }
+    @if(PREPASS_PIPELINE) {
+        pbr_input.N = normalize(pbr_input.world_normal);
+    }
     pbr_input.material.perceptual_roughness = roughness;
     pbr_input.material.reflectance = vec3(reflectance(specular));
 
