@@ -172,6 +172,21 @@ fn noise(x: u32, y: u32) -> f32 {
     (h >> 8) as f32 / (1u32 << 24) as f32
 }
 
+/// The noise in cells of a size, blended smoothly between their corners and
+/// repeating every `period` cells.
+fn smooth_noise(x: u32, y: u32, cell: u32, period: u32) -> f32 {
+    let (cx, cy) = (x / cell, y / cell);
+    let ease = |t: u32| {
+        let t = (t % cell) as f32 / cell as f32;
+        t * t * (3.0 - 2.0 * t)
+    };
+    let (tx, ty) = (ease(x), ease(y));
+    let at = |dx: u32, dy: u32| noise((cx + dx) % period, (cy + dy) % period);
+    let top = at(0, 0) + (at(1, 0) - at(0, 0)) * tx;
+    let bottom = at(0, 1) + (at(1, 1) - at(0, 1)) * tx;
+    top + (bottom - top) * ty
+}
+
 fn vertex(position: [f32; 3], normal: [f32; 3], uv: [f32; 2]) -> NmeshVertex {
     NmeshVertex {
         position,
@@ -717,7 +732,8 @@ fn main() {
         TextureRole::Diffuse,
     );
 
-    // The sky by day and at dusk, and the clouds: soft white blobs.
+    // The sky by day and at dusk, and the clouds: soft white blobs, which
+    // repeat at the texture's edges as the game's do.
     add(
         "textures/sky/test_sky",
         cube(
@@ -745,7 +761,9 @@ fn main() {
     add(
         "textures/sky/test_clouds",
         texture(128, |x, y| {
-            let blob = noise(x / 16, y / 16) * 0.6 + noise(x / 4, y / 4) * 0.3 + noise(x, y) * 0.1;
+            let blob = smooth_noise(x, y, 32, 4) * 0.6
+                + smooth_noise(x, y, 8, 16) * 0.3
+                + smooth_noise(x, y, 2, 64) * 0.1;
             let alpha = ((blob - 0.45) * 2.5).clamp(0.0, 1.0);
             [235, 235, 240, (alpha * 255.0) as u8]
         }),
