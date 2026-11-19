@@ -13,6 +13,7 @@ use std::collections::HashMap;
 use std::path::Path;
 
 use noolith_data::details::{DetailData, DetailInstance, DetailObject};
+use noolith_data::mesh::{Mesh, read_nmesh};
 
 use crate::surfaces::{Skip, Surfaces};
 
@@ -136,6 +137,13 @@ impl Grass {
         } else {
             format!("textures/{texture}")
         }
+    }
+
+    /// A detail object as a mesh with its texture (`object_nmesh`); `None`
+    /// if it has no triangles.
+    pub fn object_mesh(&self, index: usize, texture_key: &str) -> Option<Mesh> {
+        let mesh = read_nmesh(&self.details.object_nmesh(index, texture_key)).ok()?;
+        (!mesh.indices.is_empty()).then_some(mesh)
     }
 
     /// The blocks made.

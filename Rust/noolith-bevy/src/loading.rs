@@ -13,6 +13,7 @@ use std::time::Duration;
 use bevy::prelude::*;
 use noolith_data::conversion::DataState;
 use noolith_game::games::{game_title, level_title};
+use noolith_game::grass::GrassSettings;
 use noolith_game::installs::{self, BeforeLoading, ConvertRequest};
 use noolith_game::lamps::{self, LampSettings};
 use noolith_game::materials::ShininessSettings;
@@ -98,6 +99,14 @@ fn start_loading(mut commands: Commands, shell: Res<Shell>, choice: Res<LevelCho
                 intensity: shell.settings.get("noolith.LampIntensity"),
                 shadows: shell.settings.is_on("noolith.LampShadows"),
                 fade: lamps::DEFAULT_FADE,
+            }),
+        grass: shell
+            .settings
+            .is_on("noolith.Grass")
+            .then(|| GrassSettings {
+                distance: shell.settings.get("noolith.GrassDistance"),
+                density: shell.settings.get("noolith.GrassDensity"),
+                ..GrassSettings::default()
             }),
     };
     let result = Arc::new(Mutex::new(None));

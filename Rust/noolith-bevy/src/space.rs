@@ -18,6 +18,11 @@ pub fn position(unreal: [f32; 3]) -> Vec3 {
     direction(unreal) / 100.0
 }
 
+/// A position in Bevy's space (m) back in Unreal's (cm).
+pub fn unreal_position(bevy: Vec3) -> [f32; 3] {
+    [-bevy.z * 100.0, bevy.x * 100.0, bevy.y * 100.0]
+}
+
 /// A tangent with its bitangent's sign in w.
 pub fn tangent(unreal: [f32; 4]) -> [f32; 4] {
     let axis = direction([unreal[0], unreal[1], unreal[2]]);
@@ -62,6 +67,10 @@ mod tests {
         assert_eq!(direction([0.0, 1.0, 0.0]), Vec3::X);
         assert_eq!(direction([0.0, 0.0, 1.0]), Vec3::Y);
         assert_eq!(position([100.0, 200.0, 300.0]), Vec3::new(2.0, 3.0, -1.0));
+        assert_eq!(
+            unreal_position(Vec3::new(2.0, 3.0, -1.0)),
+            [100.0, 200.0, 300.0]
+        );
     }
 
     #[test]

@@ -17,11 +17,14 @@ use noolith_data::mesh::{
     read_nmesh,
 };
 use noolith_data::texture::read_ntex;
+use noolith_game::grass::{Grass, GrassSettings};
 use noolith_game::lamps::{self, Lamp, LampSettings};
 use noolith_game::materials::{
     self, Shininess, ShininessSettings, Surface, TerrainShaders, TextureIndex,
 };
+use noolith_game::surfaces::Surfaces;
 
+use crate::grass::GrassScene;
 use crate::{space, textures};
 
 /// How a look blends, from the material's blend mode and flags.
@@ -118,6 +121,8 @@ pub struct LevelScene {
     /// The way the sunlight goes, downwards.
     pub sun: Vec3,
     pub lamps: Vec<Lamp>,
+    /// The grass, if the level has any.
+    pub grass: Option<GrassScene>,
     /// The corners of the cells' bounds.
     pub min: Vec3,
     pub max: Vec3,
@@ -229,6 +234,8 @@ pub struct LoadOptions {
     pub terrain_detail_scale: f32,
     /// The lamps' settings; `None` leaves the lamps out (Level lamps off).
     pub lamps: Option<LampSettings>,
+    /// The grass's settings; `None` leaves the grass out (Grass off).
+    pub grass: Option<GrassSettings>,
 }
 
 impl Default for LoadOptions {
@@ -237,6 +244,7 @@ impl Default for LoadOptions {
             shininess: ShininessSettings::default(),
             terrain_detail_scale: 1.0,
             lamps: Some(LampSettings::default()),
+            grass: Some(GrassSettings::default()),
         }
     }
 }
@@ -371,6 +379,38 @@ impl Builder<'_> {
         index
     }
 
+    /// The level's grass, its detail objects' meshes and their textures;
+    /// `None` if it has none (or it can't be read, noted).
+    fn grass(&mut self, folder: &Path, level: &str, settings: GrassSettings) -> Option<GrassScene> {
+        let grass = match Grass::read(folder) {
+            Ok(grass) => grass?,
+            Err(problem) => {
+                self.scene.problems.push(problem);
+                return None;
+            }
+        };
+        let root = self.root;
+        let objects = (0..grass.objects().len())
+            .map(|index| {
+                let key = Grass::texture_key(&grass.objects()[index], level, |key| {
+                    root.join(format!("{key}.ntex")).is_file()
+                });
+                let mesh = grass.object_mesh(index, &key)?;
+                Some((mesh, self.image(&key, true)))
+            })
+            .collect();
+        let surfaces = Surfaces::new(root, folder);
+        self.scene
+            .problems
+            .extend(surfaces.problems.iter().cloned());
+        Some(GrassScene {
+            grass,
+            surfaces,
+            objects,
+            settings,
+        })
+    }
+
     /// A .nmesh of the level's folder, a mesh and look for each of its
     /// sections. Empty, with the problem noted, if it can't be read.
     fn nmesh(&mut self, folder: &Path, file: &str) -> Vec<(usize, usize)> {
@@ -482,6 +522,7 @@ pub fn load(
                 .lamps
                 .map(|settings| lamps::lamps(&manifest.lights, settings))
                 .unwrap_or_default(),
+            grass: None,
             min,
             max,
             problems,
@@ -528,6 +569,9 @@ pub fn load(
     }
 
     progress("trees", kinds, kinds);
+    if let Some(settings) = options.grass {
+        builder.scene.grass = builder.grass(&folder, level, settings);
+    }
     let missing = std::mem::take(&mut builder.missing_textures);
     if !missing.is_empty() {
         let shown: Vec<&str> = missing.iter().take(5).map(String::as_str).collect();

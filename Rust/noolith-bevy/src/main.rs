@@ -21,6 +21,7 @@
 
 #![forbid(unsafe_code)]
 
+mod grass;
 mod lamps;
 mod level;
 mod loading;
@@ -44,6 +45,7 @@ use noolith_game::settings;
 #[cfg(feature = "dlss")]
 use bevy::anti_alias::dlss::DlssProjectId;
 
+use grass::GrassPlugin;
 use lamps::LampsPlugin;
 use level::{LevelPlugin, Rendering};
 use loading::{LevelChoice, LoadingPlugin};
@@ -201,6 +203,7 @@ fn main() -> AppExit {
             LevelPlugin,
             MaterialsPlugin,
             LampsPlugin,
+            GrassPlugin,
             TestRunPlugin,
         ));
     if let Some(screenshot) = options.screenshot.clone() {
