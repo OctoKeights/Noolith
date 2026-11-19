@@ -11,6 +11,7 @@
 use std::path::PathBuf;
 
 use bevy::ecs::hierarchy::ChildSpawnerCommands;
+use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 use bevy::text::EditableText;
 use bevy::ui::{Checked, InteractionDisabled};
@@ -404,6 +405,16 @@ fn add_folder_on_enter(
     }
 }
 
+/// The Install page's rows, with their state texts and buttons.
+#[derive(SystemParam)]
+struct InstallRowParts<'w, 's> {
+    rows: Query<'w, 's, (&'static InstallRow, &'static Children)>,
+    added: Query<'w, 's, (), Added<InstallRow>>,
+    statuses: Query<'w, 's, &'static mut Text, With<InstallStatus>>,
+    buttons: Query<'w, 's, (Entity, &'static Children), With<ConvertButton>>,
+    labels: Query<'w, 's, &'static mut Text, Without<InstallStatus>>,
+}
+
 /// The Install page's states, read again every second: "converting...",
 /// "converted", "converted by an older version - convert again" or "not
 /// converted", and the buttons off while a conversion runs.
@@ -412,16 +423,19 @@ fn update_install_rows(
     time: Res<Time>,
     mut timer: ResMut<StatusTimer>,
     shell: Res<Shell>,
-    rows: Query<(&InstallRow, &Children)>,
-    added: Query<(), Added<InstallRow>>,
-    mut statuses: Query<&mut Text, With<InstallStatus>>,
-    buttons: Query<(Entity, &Children), With<ConvertButton>>,
-    mut labels: Query<&mut Text, Without<InstallStatus>>,
+    mut parts: InstallRowParts,
 ) {
     let due = timer.0.tick(time.delta()).just_finished();
-    if !due && added.is_empty() {
+    if !due && parts.added.is_empty() {
         return;
     }
+    let InstallRowParts {
+        rows,
+        mut statuses,
+        buttons,
+        mut labels,
+        ..
+    } = parts;
     let converting = shell.is_converting();
     for (row, children) in &rows {
         let state = installs::data_status(&row.game_dir, false).state;
