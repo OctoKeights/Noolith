@@ -128,6 +128,12 @@ fn fragment(
         normalize(top) * weights.y + normalize(x_normal) * weights.x + normalize(z_normal) * weights.z
     );
 
+    // Deferred (only under Solari): the vertex normal. With the details'
+    // bumps in its buffers, Solari's lighting went black over large parts of
+    // the test level; the bumps stay with Bevy's own lighting for now.
+    @if(PREPASS_PIPELINE) {
+        pbr_input.N = n;
+    }
     pbr_input.material.perceptual_roughness = terrain.roughness;
     pbr_input.material.reflectance = vec3(sqrt(max(terrain.specular, 0.0) * 0.5));
 
