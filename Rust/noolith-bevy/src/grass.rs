@@ -9,7 +9,8 @@
 //! along the blades turns whole fields white towards the sun). Swaying in the
 //! wind isn't ported yet.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use bevy::asset::RenderAssetUsages;
@@ -17,6 +18,8 @@ use bevy::light::NotShadowCaster;
 use bevy::mesh::{Indices, PrimitiveTopology};
 use bevy::prelude::*;
 use bevy::render::render_resource::Face;
+use bevy::tasks::futures::check_ready;
+use bevy::tasks::{AsyncComputeTaskPool, Task};
 use noolith_data::mesh::Mesh as Nmesh;
 use noolith_game::grass::{self, BlockKey, Grass, GrassInstance, GrassSettings};
 use noolith_game::surfaces::Surfaces;
@@ -33,15 +36,36 @@ pub struct GrassScene {
     pub objects: Vec<Option<(Nmesh, Option<usize>)>>,
 }
 
+/// What the blocks are made from, shared with the thread making them.
+struct GrassWork {
+    grass: Grass,
+    surfaces: Surfaces,
+    objects: Vec<Option<(Nmesh, Option<usize>)>>,
+}
+
+/// Blocks made on another thread: each block's meshes, by detail object.
+type MadeBlocks = Vec<(BlockKey, Vec<(usize, Mesh)>)>;
+
 /// The grass of the level on screen.
 #[derive(Resource)]
 pub struct LevelGrass {
-    scene: GrassScene,
+    work: Arc<Mutex<GrassWork>>,
+    /// The work has blocks it made that were dropped meanwhile, to forget
+    /// (it was busy making more).
+    forget: bool,
     images: Vec<Handle<Image>>,
+    /// Each detail object's texture, as a scene image (`None` for an object
+    /// that couldn't be made).
+    textures: Vec<Option<Option<usize>>>,
     /// Each detail object's material, for the way the level is drawn now.
     materials: Vec<Option<Handle<StandardMaterial>>>,
     /// Each block's meshes.
     blocks: HashMap<BlockKey, Vec<Entity>>,
+    /// The blocks being made, and the work making them.
+    making: Option<(Task<MadeBlocks>, u32)>,
+    pending: HashSet<BlockKey>,
+    /// Counts the clears, so that blocks made before one are thrown away.
+    generation: u32,
     /// The spacing the blocks were made at.
     density: f32,
 }
@@ -51,10 +75,23 @@ impl LevelGrass {
     /// `redraw` has given it its materials.
     pub fn new(scene: GrassScene, images: &[Handle<Image>]) -> LevelGrass {
         LevelGrass {
-            scene,
+            textures: scene
+                .objects
+                .iter()
+                .map(|object| object.as_ref().map(|(_, image)| *image))
+                .collect(),
+            work: Arc::new(Mutex::new(GrassWork {
+                grass: scene.grass,
+                surfaces: scene.surfaces,
+                objects: scene.objects,
+            })),
+            forget: false,
             images: images.to_vec(),
             materials: Vec::new(),
             blocks: HashMap::new(),
+            making: None,
+            pending: HashSet::new(),
+            generation: 0,
             density: 0.0,
         }
     }
@@ -64,7 +101,10 @@ impl LevelGrass {
         for entity in self.blocks.drain().flat_map(|(_, entities)| entities) {
             commands.entity(entity).despawn();
         }
-        self.scene.grass.clear();
+        // Forgotten when the work isn't busy.
+        self.forget = true;
+        self.pending.clear();
+        self.generation += 1;
     }
 
     /// Makes the materials again for the way the level is drawn (deferred
@@ -79,12 +119,13 @@ impl LevelGrass {
         self.clear(commands);
         let images = &self.images;
         self.materials = self
-            .scene
-            .objects
+            .textures
             .iter()
-            .map(|object| {
-                let (_, image) = object.as_ref()?;
-                let texture = image.and_then(|index| images.get(index)).cloned();
+            .map(|texture| {
+                let texture = texture
+                    .as_ref()?
+                    .and_then(|index| images.get(index))
+                    .cloned();
                 Some(assets.add(StandardMaterial {
                     base_color_texture: texture,
                     alpha_mode: AlphaMode::Mask(0.5),
@@ -129,9 +170,10 @@ fn grass_settings(shell: &Shell) -> Option<GrassSettings> {
         })
 }
 
-/// Drops the blocks the camera has left, makes the nearest ones it has come
-/// to within a few milliseconds a frame, and gives shadows to those near it.
-/// Grass turned off drops it all, and a new spacing makes it all again.
+/// Drops the blocks the camera has left, has the nearest ones it has come to
+/// made on another thread (a few milliseconds' worth at a time), spawns them
+/// when they're made, and gives shadows to those near the camera. Grass
+/// turned off drops it all, and a new spacing makes it all again.
 fn place_grass(
     mut commands: Commands,
     mut level: ResMut<LevelGrass>,
@@ -149,14 +191,57 @@ fn place_grass(
         level.clear(&mut commands);
         level.density = settings.density;
     }
-    let Some(camera) = cameras.iter().next() else {
-        return;
-    };
     if level.materials.is_empty() {
         return;
     }
+    let level = &mut *level;
+
+    // The blocks made since, unless they were made before a clear.
+    if let Some((task, generation)) = level.making.as_mut()
+        && let Some(made) = check_ready(task)
+    {
+        let generation = *generation;
+        level.making = None;
+        for (key, block) in made {
+            level.pending.remove(&key);
+            if generation != level.generation {
+                continue;
+            }
+            let entities = block
+                .into_iter()
+                .filter_map(|(object, mesh)| {
+                    let material = level.materials.get(object)?.as_ref()?;
+                    Some(
+                        commands
+                            .spawn((
+                                Mesh3d(meshes.add(mesh)),
+                                MeshMaterial3d(material.clone()),
+                                Transform::IDENTITY,
+                                NotShadowCaster,
+                                DespawnOnExit(AppState::Playing),
+                            ))
+                            .id(),
+                    )
+                })
+                .collect();
+            level.blocks.insert(key, entities);
+        }
+    }
+
+    let Some(camera) = cameras.iter().next() else {
+        return;
+    };
     let eye = space::unreal_position(camera.translation());
-    let changes = level.scene.grass.update(eye, settings);
+    // Busy making blocks: the camera's moves are seen to next frame.
+    let Ok(mut work) = level.work.try_lock() else {
+        return;
+    };
+    if level.forget {
+        work.grass.clear();
+        level.forget = false;
+    }
+    let changes = work.grass.update(eye, settings);
+    drop(work);
     for key in &changes.dropped {
         for entity in level.blocks.remove(key).unwrap_or_default() {
             commands.entity(entity).despawn();
@@ -172,44 +257,50 @@ fn place_grass(
         }
     }
 
-    let start = Instant::now();
-    for key in changes.wanted {
-        let LevelGrass {
-            scene,
-            materials,
-            blocks,
-            ..
-        } = &mut *level;
-        let per_object = scene
-            .grass
-            .build_block(key, settings.density, &mut scene.surfaces);
-        let mut entities = Vec::new();
-        for (index, instances) in per_object.iter().enumerate() {
-            let (Some(Some((object, _))), Some(Some(material))) =
-                (scene.objects.get(index), materials.get(index))
-            else {
-                continue;
-            };
-            let Some(mesh) = block_mesh(object, instances) else {
-                continue;
-            };
-            entities.push(
-                commands
-                    .spawn((
-                        Mesh3d(meshes.add(mesh)),
-                        MeshMaterial3d(material.clone()),
-                        Transform::IDENTITY,
-                        NotShadowCaster,
-                        DespawnOnExit(AppState::Playing),
-                    ))
-                    .id(),
-            );
-        }
-        blocks.insert(key, entities);
-        if start.elapsed().as_secs_f64() > grass::BUILD_BUDGET {
-            break;
-        }
+    // The next blocks wanted, nearest first, on another thread.
+    if level.making.is_some() {
+        return;
     }
+    let wanted: Vec<BlockKey> = changes
+        .wanted
+        .into_iter()
+        .filter(|key| !level.pending.contains(key))
+        .collect();
+    if wanted.is_empty() {
+        return;
+    }
+    level.pending.extend(wanted.iter().copied());
+    let work = Arc::clone(&level.work);
+    let density = settings.density;
+    let task = AsyncComputeTaskPool::get().spawn(async move {
+        let start = Instant::now();
+        let mut made = Vec::new();
+        let Ok(mut work) = work.lock() else {
+            return made;
+        };
+        let GrassWork {
+            grass,
+            surfaces,
+            objects,
+        } = &mut *work;
+        for key in wanted {
+            let per_object = grass.build_block(key, density, surfaces);
+            let block = per_object
+                .iter()
+                .enumerate()
+                .filter_map(|(index, instances)| {
+                    let (object, _) = objects.get(index)?.as_ref()?;
+                    Some((index, block_mesh(object, instances)?))
+                })
+                .collect();
+            made.push((key, block));
+            if start.elapsed().as_secs_f64() > grass::BUILD_BUDGET {
+                break;
+            }
+        }
+        made
+    });
+    level.making = Some((task, level.generation));
 }
 
 /// A detail object's instances in a block as one mesh, in Bevy's space;
