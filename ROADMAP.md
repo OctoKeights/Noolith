@@ -2,16 +2,40 @@
 
 ## Decisions
 
-- **Animation:** real Unreal skeletal meshes, built at runtime from the converted models and animation sets (`.nmesh`, `.nanim`), so they also work in packaged builds. X-Ray's motions are played by `UNoolithAnimInstance` (`Source/Noolith/NoolithSkeletal.h`).
-- **Game logic:** port OpenXRay's xrGame and its Lua scripting (A-Life, scripts, dialogs, trading, inventory rules, weapon stats). Unreal draws and simulates the world. Plan: `docs/ALIFE_SCRIPT_PORT.md`.
-- **Engine split:** X-Ray behaviour (data and config reading, weather, particles, scripts, A-Life, AI, items) in plain C++ libraries without Unreal types (`Converter/NoolithData`, the script engine's `Core`), tested outside Unreal; Unreal is the front end (drawing, physics, sound, input, UI), and its code only turns the libraries' results into Unreal objects.
-- **Nanite:** optional. Levels are built at runtime by default, packaged builds included; `noolith.LevelNanite 1` uses Nanite imports in the editor.
-- **Order:** animation first, then three tracks side by side:
-  - weapons, inventory, HUD and PDA;
-  - NPCs, A-Life and traders;
-  - the world: physics for loose objects, opening doors, rain, heat haze.
+- **Front end:** Bevy, with Solari's path-traced lighting. Unreal was removed on 19 November
+  2026, and everything it did is being ported (`docs/BEVY_FRONT_END.md`). Its code is on the
+  branch `unreal-last`.
+- **Core:** Rust (`Rust/`), ported from the C++ core and checked against it on the games'
+  files (`docs/RUST_REWRITE.md`).
+  - It holds X-Ray's behaviour: the formats, configs, weather, particles, scripts, A-Life, AI,
+    items, combat and UI windows.
+  - The front end only turns its results into what is drawn and played, and passes input
+    back.
+- **Game logic:** port OpenXRay's xrGame and its Lua scripting (A-Life, scripts, dialogs,
+  trading, inventory rules, weapon stats). Plan: `docs/ALIFE_SCRIPT_PORT.md`.
+- **The C++ core:** it stays as the reference until the game no longer needs the comparisons.
+- **Animation:** skinned meshes built at runtime from the converted models and animation sets
+  (`.nmesh`, `.nanim`), with X-Ray's own blending.
+- **Order:** the Bevy port's stages (`docs/BEVY_FRONT_END.md`):
+  1. the game shell;
+  2. the level;
+  3. models and animation;
+  4. the player;
+  5. sound;
+  6. the game (scripts, A-Life, anomalies);
+  7. the game's UI;
+  8. particles;
+  9. tools.
 
-## Status
+  After that, the games' own gaps below.
+
+## What the Unreal version had (to 19 November 2026)
+
+The list below is history: what was written for Unreal before it was removed. "Written, not yet
+built" means it was never built in Unreal. Each item's X-Ray part, in `NoolithData`, the
+script engine's `Core` or the converter, is now in the Rust core, ported and checked against the
+C++. Its Unreal part is on the branch `unreal-last`, and is to be ported to Bevy, as
+`docs/BEVY_FRONT_END.md` lays out.
 
 1. **Animation (working):** runtime skeletal mesh builder, `.nanim` loader and sampler, `ANoolithAnimatedModel`, `noolith.SpawnCharacter <model> [motion]` and `noolith.PlayMotion <motion>`.
 2. **X-Ray blending (written, not yet built):** motions play on their partition (a stalker's legs, torso and head separately), fading in and out at the game's accrue and falloff rates, mixed as MixInterlerp does; idles are picked per partition. `.nanim` version 2 keeps the partitions; older converted data has its animations converted again by itself when a level loads.
@@ -53,7 +77,10 @@
 - **Where NPCs come from:** Call of Pripyat's `level.spawn` and `all.spawn` have no NPCs: its scripts start them (the simulation's start positions, then smart terrains respawning). The A-Life simulation runs those scripts now; without it (`noolith.ALife 0`, or a game converted without its scripts) Noolith places the start positions itself.
 - **Doors and lamps:** X-Ray's doors and hanging lamps move by physics (bone joints from the model's IK data), not by motions; their spawn data names the bones held still (a door's frame, a lamp's hook).
 
-## Next
+## After the port: what the games still need
+
+These were the next steps when Unreal was removed. They come back once the Bevy port has caught
+up with what Unreal had; the core's parts of them can go ahead before.
 
 The order follows `docs/PLAYTHROUGH_GAPS.md` (what a playthrough of each game needs, in the order a player meets it): the trade window and the deal, saving the simulation with the scripts' state, info portions and tasks, level changes that keep them; then people acting (movement on scheme paths, animations, sight, combat).
 

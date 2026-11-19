@@ -1,5 +1,9 @@
 # Code review
 
+> Written for the Unreal version (6 November 2026). Unreal was removed on 19 November for Bevy;
+> the findings about the game module, the GPU module and the shaders are about code now on the
+> branch `unreal-last`, to keep in mind when porting it (`docs/BEVY_FRONT_END.md`).
+
 A review of the whole codebase on 6 November 2026: the converter library, the game module, the GPU
 module and shaders, and the script engine. Each finding was checked against the code, and against
 OpenXRay's source where it concerns how the games behave. The fixes listed below are written but

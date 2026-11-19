@@ -1,5 +1,9 @@
 # A-Life and script port
 
+> Written for the Unreal version. Unreal was removed on 19 November 2026 for Bevy: the logic
+> this plan ports is now in the Rust core (`Rust/noolith-script`, `Rust/noolith-data`), and what
+> it says of the Unreal side is to be ported to Bevy (`docs/BEVY_FRONT_END.md`).
+
 Noolith keeps X-Ray's game logic: OpenXRay's xrGame (A-Life, AI, items, weapons, the UI's
 behaviour) ported to Unreal, running the games' own Lua scripts unchanged. Unreal draws, animates
 and simulates the world; the ported logic decides what happens in it.

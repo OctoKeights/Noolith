@@ -1,17 +1,14 @@
 # Noolith Converter
 
-A C++17/20 library that reads the player's own S.T.A.L.K.E.R. install and, over time, converts it into the formats Noolith loads. It's separate from the Unreal project so it can run during install, from a launcher, or on its own.
-
-## Inside Unreal (normal use)
-
-The library is compiled into the game as the `NoolithData` module (`Source/NoolithData` includes these sources), so the editor and the game convert installs themselves: `noolith.DetectGames`, then `noolith.Convert <name>` in the console. See the project README. The command-line tool below is optional, for batch use and debugging.
+A C++17/20 library that reads the player's own S.T.A.L.K.E.R. install and converts it into the formats Noolith loads. It is the C++ core the Rust core (`Rust/`) was ported from, and stays as the reference the Rust is compared with (`Rust/parity.sh`), getting fixes only, until the game no longer needs the comparisons. The game converts with the Rust converter (`Rust/noolith-converter`, the same commands as the C++ one below).
 
 | Part | What it is |
 |---|---|
 | `NoolithData/` | Static library: install detection, archive reading, codecs, and the game's virtual file system. |
 | `NoolithConverter/` | Command-line front end. |
 | `Tests/` | Self-tests (`ctest`). |
-| `ScriptHarness/` | The games' scripts run outside Unreal on a converted game (off by default: `NOOLITH_BUILD_SCRIPT_HARNESS`; see its README). |
+| `ScriptCore/` | The C++ script engine: X-Ray's, with luabind and LuaJIT (`ThirdParty/`), its script functions, the server entities and the A-Life simulator; the reference `Rust/noolith-script` was ported from. |
+| `ScriptHarness/` | The games' scripts run on the C++ script engine (`ScriptCore/`) on a converted game (off by default: `NOOLITH_BUILD_SCRIPT_HARNESS`; see its README). |
 
 ## Supported installs
 
@@ -68,7 +65,7 @@ The normal way to run it, for each install:
 | `sounds/**`, `spawns/**`, `ai/**`, per-level game files | | copied unchanged for later steps |
 | `manifest.json` | | game, edition, source folder, and per step the converter version, whether it covered every file, the install's source fingerprint (`VirtualFileSystem::SourceFingerprint`: sizes and dates of `fsgame.ltx`, the archives and `gamedata\`'s loose files), counts; data is current once every step has run completely from the install as it is |
 
-All geometry is converted to Unreal space: centimetres, X forward, Y right, Z up. File layouts are documented in the headers (`Texture.h`, `Mesh.h`, `Animation.h`, `Level.h`); the Unreal loaders in `Source/Noolith` read the same layouts.
+All geometry is converted to Unreal space (Noolith was an Unreal project when the formats were made): centimetres, X forward, Y right, Z up. File layouts are documented in the headers (`Texture.h`, `Mesh.h`, `Animation.h`, `Level.h`); the Rust core reads and writes the same layouts, and the Bevy front end converts to its own space as it loads them.
 
 Patterns use `*` and `?` and ignore case, e.g. `"levels\zaton\*"` or `"*.ogf"`.
 
@@ -86,7 +83,7 @@ Example: index every detected install:
 
 Writes one `.ntex` per texture (same folders as in the game, e.g. `textures/wood/wood_board1.ntex`, `levels/zaton/lmap#1_1.ntex`) and a `textures.json` index with each texture's format, role (diffuse, bump, lightmap, ...), sRGB flag and its bump/detail/material parameters. `.ntex` keeps the original GPU-compressed data, so there's no quality loss. The format is documented in `NoolithData/include/NoolithData/Texture.h`, and the Unreal loader in `Source/Noolith/NoolithTextureLoader.cpp` reads it.
 
-Folder names under `ConvertedData` follow `<soc|cs|cop>_<original|ee>`, which is what the game's `noolith.Game` setting expects.
+Folder names under `ConvertedData` follow `<soc|cs|cop>_<original|ee>`, which is what the Unreal version's `noolith.Game` setting expected.
 
 ## How game data is resolved
 
@@ -103,6 +100,6 @@ Shadow of Chernobyl's original archives have encrypted file tables. The reader t
 - [x] Animations (OMF → `.nanim`)
 - [x] Levels (geometry, trees, collision, lights)
 - [x] Configs, scripts and text re-encoded to UTF-8
-- [ ] Cube and volume textures in Unreal; sky and weather
-- [ ] Skeletal meshes and animation playback in Unreal
+- [ ] Cube and volume textures in the game (Bevy); sky and weather
+- [ ] Skeletal meshes and animation playback in the game (Bevy)
 - [ ] Sounds, particles, details (grass), level spawn data

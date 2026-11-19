@@ -1,46 +1,133 @@
 # The Bevy front end
 
-Decided on 19 November 2026: Noolith gets a second front end, on [Bevy](https://bevy.org),
-to take Unreal's place in time. The whole game would then be Rust, lit by Solari, Bevy's
-real-time path tracer. Unreal stays the front end until Bevy does everything Unreal does for
-the game.
+Decided on 19 November 2026: Unreal is removed and Bevy (https://bevy.org) is Noolith's front
+end. Everything the Unreal implementation did is ported to it, so the whole game is Rust, lit
+by Solari, Bevy's real-time path tracer.
 
-The Rust rewrite (`docs/RUST_REWRITE.md`) doesn't change for it. The core has no engine types,
-so it doesn't care which front end draws it. Unreal reaches it through the C interface
-(`noolith-ffi`); Bevy, being Rust, uses the crates directly.
+- **Where Unreal's code is:** the last commit with Unreal in it is on the branch `unreal-last`
+  (`48f6052`). `git show unreal-last:Source/Noolith/NoolithLevelActor.cpp` shows a file, and
+  `git ls-tree -r --name-only unreal-last Source` lists them.
+- **`stage7-unreal`:** this branch moved the Unreal files onto the C interface. It was never
+  built and is retired; it can be deleted.
+- **The C++ core:** it stays, as the reference the Rust is compared with, until the game no
+  longer needs the comparisons (Sam's call, 19 November). See `docs/RUST_REWRITE.md`.
 
-## Where it starts: a level viewer
+## Rules of the port
 
-`Rust/noolith-bevy` draws a converted level with a free camera to fly round it:
+- **A port of what Unreal did.** Each Bevy module names the Unreal files it comes from (on
+  `unreal-last`) and keeps their behaviour: what is drawn, played and read, when, with which
+  numbers. Where something was there only because of Unreal (Nanite imports, base material
+  assets, Slate, console variables), the module says what takes its place.
+- **The core decides, Bevy draws.** This is the rule the Unreal modules had:
+  - X-Ray's rules and maths, and anything Unreal did in plain C++, go into the core crates
+    (`noolith-data`, `noolith-script`), where `cargo test` checks them without a GPU.
+  - `noolith-bevy` turns their results into Bevy entities, meshes, materials, sounds and UI,
+    and passes input back.
+- **`noolith-ffi` goes.** It is the C interface Unreal was to use. Its game logic moves into
+  the core as each piece of the port needs it: the script host, the player's game, zones from
+  spawn objects, the GPU particles' bookkeeping and the converter's host. Once nothing is left
+  in it, the crate is deleted.
+- **Spaces:**
+  - The converted data keeps the converter's space (Unreal's: cm, X forward, Y right, Z up),
+    so the Rust and C++ converters still write the same bytes.
+  - The core's game state is in X-Ray space.
+  - Only `noolith-bevy` knows Bevy's space, and it converts in `space.rs` alone.
+- **Crates:** `noolith-bevy` may use Bevy's ecosystem (crates.io). Each crate added is named
+  in this plan with the reason. `noolith-data` keeps its rule: no third-party crates.
+- **Checks:**
+  - `.github/workflows/bevy.yml` builds `noolith-bevy`, lints it and runs its tests on every
+    push.
+  - What needs a GPU or a player is checked by Sam on Windows: each stage says what to try.
+- **The log:** what happens every frame or for every object goes to `debug!` or `trace!`;
+  `info!` and `warn!` are for what the player needs to see.
 
-- **Reading:** it reads the level's `level.json`, its cells and trees (`.nmesh`) and their
-  textures (`.ntex`) with `noolith-data`'s readers: `read_level_manifest`, `read_nmesh` and
-  `read_ntex`. These are the Rust versions of what the Unreal loaders read, with the same
-  checks and messages.
-- **Building:** each mesh section becomes a Bevy mesh with its own material, converted to
-  Bevy's space (`space.rs`).
-- **Lighting:** the sun is the level's directional light. The sky is Bevy's atmosphere, which
-  also lights the shadows. Solari path-traces the sunlight, the sky's light and the light
-  bounced between surfaces.
+## Where Unreal's pieces go
 
-The viewer is a Cargo workspace of its own, not a member of `Rust/`'s. Bevy comes from
-crates.io and is large, and the Unreal build runs Cargo on the main workspace. That workspace
-and its checks stay as they were. `noolith-data`'s rule of no third-party crates is unchanged:
-Bevy belongs to the front end, not to the core.
+Lines are those of the Unreal files on `unreal-last`, headers included.
 
-`.github/workflows/bevy.yml` checks the viewer on every change to it or to `noolith-data`. It
-runs `cargo fmt`, Clippy and the tests. It can't build the `dlss` feature, which needs
-NVIDIA's SDK, and only a machine with a ray-tracing GPU can run the viewer itself.
+| Unreal | Lines | What it did | In Bevy | Stage |
+|---|---|---|---|---|
+| `NoolithAssetSubsystem` | 1,384 | Where converted data is; the game picked; textures, materials and meshes loaded and cached | `data`: the data root, the game, asset caches | 1, 2 |
+| `NoolithConversion`, `NoolithProgress` | 1,194 | Installs found (GOG, Steam, Epic, folders added); converting in the background; progress and time estimates | `convert`: the core's converter on a thread, progress in the UI | 1 |
+| `NoolithSettings` | 166 | Noolith's settings, saved | `settings`: a config file in the user's folder | 1 |
+| `NoolithMenuGameMode`, `NoolithLevelMenu`, `NoolithDebugHUD` | 918 | Noolith's own menu (Play, Install, Settings, Quit); the level picker; textures on screen | `menu` (Bevy UI) | 1 |
+| `NoolithLoadingScreen`, `NoolithTestBootstrap`, `NoolithGameMode` | 642 | The loading screen; the level chosen at start (command line, menu) | app states: menu, converting, loading, playing | 1 |
+| `NoolithLevelActor`, `NoolithMeshLoader`, `NoolithTextureLoader`, `NoolithMeshInfo` | 2,471 | A level from `level.json`: cells, trees, collision, lights, `level.spawn` props and player start, static particles, zones | `level` (begun: cells, trees and textures) | 2 |
+| `NoolithMaterialBuilder` | 1,088 | The base materials: opaque, masked, foliage, terrain (four detail textures by mask), water, glass, grass, sky, particles | `materials`: `StandardMaterial`, and custom materials where Solari allows | 2 |
+| `NoolithLamp`, `NoolithTorch` | 376 | The level's lamps; the player's torch from `[torch_definition]` | `lights` | 2, 4 |
+| `NoolithGrass`, `NoolithGpuGrass`, `NoolithGrass.usf` | 931 | `level.details` placed round the camera in 16 m blocks, on the GPU | `grass`: the core's placement, instanced | 2 |
+| `NoolithEnvironment` | 986 | The day cycle and weather: sun, sky light, fog, the games' sky cube maps and clouds, ambient sounds | `environment` | 2 |
+| `NoolithSurfaces` | 574 | The collision's game materials (what's underfoot); walk-through surfaces removed | `surfaces`, with `collision` | 2, 4 |
+| `NoolithSkeletal` | 1,557 | Skinned meshes from `.nmesh`; `.nanim` motions; X-Ray's blending, partitions, FX motions, root motion | `animation` | 3 |
+| `NoolithPhysics` | 894 | Bone physics from `physics.json`; physic objects, doors, hanging lamps | `physics` (needs a physics crate) | 3 |
+| `NoolithCharacter` | 897 | First-person walking, jumping, crouching, sprinting, flying, noclip; held until the level is built | `player` | 4 |
+| `NoolithPlayerHud` | 473 | The hands and the item in them, playing the core's motions | `hud_models` | 4 |
+| `NoolithItems` | 388 | Items lying in the level, picked up and dropped | `items` | 4 |
+| `NoolithCombat` | 512 | The health of people and monsters; bullets flown as traces; deaths | `combat` | 4 |
+| `NoolithSound` | 936 | Decoded `.ogg` as 3D sounds; footsteps; reverb from `level.snd_env` or the space around | `sound` (Bevy audio from decoded samples) | 5 |
+| `NoolithScripting`, `NoolithScriptEngine` (NoolithScript) | 2,790 | The script engine per game; a new game at level load; the actor's binder every frame; the weapon, hands and UI through the engine | `scripts`, on `noolith-script` (LuaJIT in the build) | 6 |
+| `NoolithScriptEffects` | 389 | The scripts' `sound_object` and `particles_object` | `scripts` | 6 |
+| `NoolithPopulation`, `NoolithServerEntities` | 1,200 | The game's config and characters; A-Life objects online as models walking the level graph | `population` | 6 |
+| `NoolithAnomalies` | 881 | Zones with their particles, sounds, lights and blowouts | `anomalies` | 6 |
+| `NoolithGameUi` | 1,544 | X-Ray's UI drawn from the core's draw list; mouse and keys; videos; saved games; the games' main menu, HUD, PDA, inventory | `game_ui` | 7 |
+| `NoolithParticles`, `NoolithGpuParticles`, `NoolithParticles.usf` | 3,629 | `particles.xr` effects simulated on the GPU (or the CPU) and drawn as sprites | `particles`: the core's CPU simulation first, then a compute shader | 8 |
+| `NoolithGpuTextures`, `NoolithTextures.usf` | 520 | The converter's texture enhance pass on the GPU | the CPU path in the core; a compute shader later | 9 |
+| `NoolithTestRunner`, `NoolithTestLevelBuilder` | 867 | `noolith.Test`: convert, load, screenshot, commands, quit, for unattended checks | `--test` options; a console | 9 |
+| `NoolithNaniteImport`, `NoolithImportedAssets`, `NoolithTextureImport`, `NoolithBaseMaterials` | 637 | Editor imports (Nanite meshes, streaming textures), base material assets | Not ported: Unreal's editor only | |
+
+## Stages
+
+Each stage ends with something Sam can try on Windows.
+
+1. **The game shell.** Settings, the data root and the converted games, converting an install
+   from inside the game with its progress, Noolith's menu (Play, Install, Settings, Quit), the
+   loading screen, and the command line (`noolith-bevy [game] [level]`).
+   - **Try:** convert a game from the menu, then pick a level.
+2. **The level, whole.** Materials (bump maps, terrain detail, water, glass, foliage), lamps,
+   grass, the weather and sky, collision cells and surfaces, and the level's props, player
+   start and static particles placed.
+   - **Decide:** Solari has no point or spot lights yet, and X-Ray's interiors are lit by
+     lamps. It may mean the raster renderer until Solari gets them.
+3. **Models and animation.** Skinned models and X-Ray's motion blending, then bone physics and
+   physic objects.
+   - **Decide:** the physics crate (Avian or Rapier), when this stage starts.
+4. **The player.** Walking with collision, the torch, the hands and weapons, items in the
+   world, bullets and health.
+5. **Sound.** 3D sounds, footsteps, ambient sounds and reverb.
+6. **The game.** The script engine in the game, with LuaJIT built for Windows. A new game, the
+   actor's binder, A-Life objects online, anomalies and the scripts' effects.
+7. **The game's UI.** The draw list drawn with the games' textures and fonts, input to the
+   core, videos, saved games, the main menu, HUD, PDA, inventory, talk and trade.
+8. **Particles.** The core's CPU simulation as sprites, then the GPU simulation as a compute
+   shader.
+9. **Tools.** Unattended test runs, a console for Noolith's commands, and GPU texture
+   enhancing.
+
+When the game no longer needs the comparisons with the C++, the C++ core goes (Sam's call).
+
+## Done
+
+- **Stage 0, the viewer (19 November):** a converted level's cells, trees and textures, the sun
+  and an atmosphere sky, Solari lighting (or `--raster`), DLSS Ray Reconstruction (`dlss`), and
+  a free camera.
+- **Unreal removed (19 November):** the C++ reference moved out of `Source/`
+  (`Converter/ScriptCore`, `ThirdParty/`), then Unreal deleted.
 
 ## Running it
 
-You need the converted game (`ConvertedData/<game>_<edition>`, as the Unreal side converts
-it) and a GPU with hardware ray tracing (an NVIDIA RTX card, for one). From a command prompt:
+You need a converted game and a GPU with hardware ray tracing (an NVIDIA RTX card, for one).
+Until stage 1 brings converting into the game, the converter program does it. From a command
+prompt:
 
 ```
-cd Rust\noolith-bevy
-cargo run --release -- <path to ConvertedData\cop_original> zaton
+cd Rust
+cargo run --release -p noolith-converter -- convert "C:\Games\S.T.A.L.K.E.R. Call of Pripyat" ..\ConvertedData\cop_original
+cd noolith-bevy
+cargo run --release -- ..\..\ConvertedData\cop_original zaton
 ```
+
+`NoolithConverter detect` lists the installs it finds. A game already converted by the Unreal
+version (`ConvertedData\cop_original`) works as it is.
 
 The first build takes a while: Cargo builds Bevy. The level's name is its folder under
 `levels`. Problems with the level, such as missing textures (drawn grey), are listed when it
@@ -118,15 +205,3 @@ Solari is still experimental, so some of what's missing is Bevy's and some is th
   maps and volume textures aren't drawn.
 - **Memory:** meshes are kept in both Bevy's main world and its render world, which doubles
   what they take.
-
-## Next
-
-1. Bump maps. X-Ray's `bump` and `bump#` textures become Bevy normal maps.
-2. The terrain's detail textures, baked into one texture per cell, since Solari takes only
-   `StandardMaterial`.
-3. The weather: the sun's direction and colour, and the sky, from `noolith-data`'s weather
-   rules rather than the level's baked sun.
-4. X-Ray's lamps, once Solari has point and spot lights, or as emissive surfaces before then.
-5. The game itself: the actor's start, the collision cells, objects and their models,
-   particles, sound, the UI, and the core's game loop driving it all, as it drives Unreal now.
-6. When Bevy does everything Unreal does for the game, Unreal and the C++ go.

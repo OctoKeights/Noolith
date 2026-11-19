@@ -1,5 +1,8 @@
 # What a playthrough needs that Noolith doesn't have yet
 
+> "What Noolith has" here is the Unreal version, before Unreal was removed on 19 November 2026
+> for Bevy (`docs/BEVY_FRONT_END.md`). The gaps in the games' logic still stand.
+
 Written 13 November 2026.
 
 **Where this comes from.** Not from watching playthrough videos (they couldn't be viewed). It comes from the three games' own converted scripts and configs, a scan of every engine function those scripts call against what Noolith's script engine exports, and how the games play from start to end. Story details are from memory of the games and should be checked against the data as each part is built.

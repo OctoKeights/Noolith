@@ -1,5 +1,8 @@
 # Notes from the playthrough videos
 
+> "What Noolith has" here is the Unreal version, before Unreal was removed on 19 November 2026
+> for Bevy (`docs/BEVY_FRONT_END.md`).
+
 What the games do on screen, taken from no-commentary playthrough recordings (still frames; the
 sound wasn't heard), against what Noolith has. The recordings are cut in places, so times are the
 recording's, not the game's. `docs/PLAYTHROUGH_GAPS.md` is the list by system; this one is what was
