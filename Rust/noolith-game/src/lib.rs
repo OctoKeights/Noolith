@@ -18,10 +18,12 @@
 //! - [`lamps`]: the level's lamps;
 //! - [`surfaces`]: the game materials of the level's collision, and the
 //!   surface under a point;
-//! - [`grass`]: the level's grass placed round the camera.
+//! - [`grass`]: the level's grass placed round the camera;
+//! - [`environment`]: the game's clock and weather.
 
 #![forbid(unsafe_code)]
 
+pub mod environment;
 pub mod games;
 pub mod grass;
 pub mod installs;
