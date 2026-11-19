@@ -61,7 +61,7 @@ Lines are those of the Unreal files on `unreal-last`, headers included.
 | `NoolithMaterialBuilder` | 1,088 | The base materials: opaque, masked, foliage, terrain (four detail textures by mask), water, glass, grass, sky, particles | `noolith-game::materials`, `materials.rs` and `shaders/` (done for the level's surfaces and the sky; particles in stage 8, the torch's light in stage 4) | 2 |
 | `NoolithLamp`, `NoolithTorch` | 376 | The level's lamps; the player's torch from `[torch_definition]` | `noolith-game::lamps`, `lamps.rs` (the lamps done; the torch with the player) | 2, 4 |
 | `NoolithGrass`, `NoolithGpuGrass`, `NoolithGrass.usf` | 931 | `level.details` placed round the camera in 16 m blocks, on the GPU | `noolith-game::grass`, `grass.rs` (done, placed on the CPU; swaying in the wind to come) | 2 |
-| `NoolithEnvironment` | 986 | The day cycle and weather: sun, sky light, fog, the games' sky cube maps and clouds, ambient sounds | `noolith-game::environment`, `environment.rs`, `sky.rs`, `fog.rs` (done but for the eye adaptation; the ambient sounds with the sound) | 2, 5 |
+| `NoolithEnvironment` | 986 | The day cycle and weather: sun, sky light, fog, the games' sky cube maps and clouds, ambient sounds | `noolith-game::environment`, `environment.rs`, `sky.rs`, `fog.rs`, `exposure.rs` (done but for the ambient sounds, which come with the sound) | 2, 5 |
 | `NoolithSurfaces` | 574 | The collision's game materials (what's underfoot); walk-through surfaces removed | `noolith-game::surfaces`, `::collision` (done) | 2, 4 |
 | `NoolithSkeletal` | 1,557 | Skinned meshes from `.nmesh`; `.nanim` motions; X-Ray's blending, partitions, FX motions, root motion | `animation` | 3 |
 | `NoolithPhysics` | 894 | Bone physics from `physics.json`; physic objects, doors, hanging lamps | `physics`, on Avian | 3 |
@@ -147,6 +147,10 @@ When the game no longer needs the comparisons with the C++, the C++ core goes (S
       sun turned and coloured by them, X-Ray's sky (its cube maps and clouds) drawn into cube
       maps each frame for the view and for the light (`sky.rs`, `shaders/sky.wesl`), and the
       fog, Bevy's under its own lighting and a pass of our own under Solari (`fog.rs`);
+    - Unreal's eye adaptation (`exposure.rs`): Bevy's auto exposure set as Unreal's was,
+      the average light brought to 18% grey and then the Exposure setting's bias (-0.5
+      stops, Unreal's `noolith.Exposure`), and ACES tonemapping, which Unreal's filmic
+      tonemapper follows. With Eye adaptation off the exposure is fixed;
     - Noolith's settings over the level (Escape), with Path tracing among them: the level is
       drawn again as they change, from where the camera is;
     - the props of `level.spawn` where they stand, and the camera at its player start, at
@@ -159,7 +163,7 @@ When the game no longer needs the comparisons with the C++, the C++ core goes (S
   - Checked by CI: `--screenshot` takes a screenshot and quits, and CI draws a test level
     made of nothing from the games (`make_test_level` in `noolith-game`'s examples) with
     Solari and without, on Mesa's CPU Vulkan, and prints the pictures in its log.
-  - Still to come: the eye adaptation and the static particles.
+  - Still to come: the static particles.
   - **Try:** a level with and without path tracing: the terrain's details, bumps on walls,
     water, glass, leaves, the lamps indoors, and grass round the camera. It starts at the
     player start, with the level's props (boxes, barrels, furniture, items) about. The sky and the sun
@@ -305,12 +309,12 @@ Solari is still experimental, so some of what's missing is Bevy's and some is th
 
 - **Baked light:** the level's lightmaps and vertex light aren't used. Solari lights
   everything itself.
-- **Weather and sky:** the exposure is fixed (Unreal's eye adaptation isn't ported yet), so
-  nights and interiors are as dark as the weather makes them. Rain, thunder, the sun's disc
-  and its shafts aren't drawn, and the ambient sounds come with the sound (stage 5). The sky
-  lights the level as Unreal's sky light took it from its dome: 2 x the hemisphere colour
-  times the sky. A sky or fog of 1 is as bright as a white surface in a sun of 1, as on
-  X-Ray's screen; Unreal's sky dome was pi / 10 as bright, under its eye adaptation.
+- **Weather and sky:** rain, thunder, the sun's disc and its shafts aren't drawn, and the
+  ambient sounds come with the sound (stage 5). The sky lights the level as Unreal's sky
+  light took it from its dome: 2 x the hemisphere colour times the sky. A sky or fog of 1
+  is as bright as a white surface in a sun of 1, as on X-Ray's screen; Unreal's sky dome
+  was pi / 10 as bright. The eye adaptation's settings are Unreal's, not yet checked
+  against Unreal's picture of the same place.
 - **Leaves:** under Solari they don't let light through (its lighting is deferred, and
   Bevy's deferred buffers don't keep it).
 - **Water:** what's under it is coloured as through 1.5 m of water, not by its real depth
