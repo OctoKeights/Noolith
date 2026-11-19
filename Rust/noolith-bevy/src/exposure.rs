@@ -1,0 +1,128 @@
+//! Unreal's eye adaptation: the port of the exposure Noolith had Unreal
+//! give the level. That was Unreal's own auto exposure, its luminance range
+//! extended (Config/DefaultEngine.ini on the `unreal-last` branch), with the
+//! bias of `noolith.Exposure` (NoolithEnvironment.cpp), -0.5 stops.
+//!
+//! Bevy's auto exposure works as Unreal's does, and is set as Unreal's
+//! defaults were: a histogram of the view's light leaving out its darkest and
+//! brightest 10%, adapting at 3 stops a second to brighter scenes and 1 to
+//! darker ones, slowing over the last 1.5. Unreal brings the average to 18%
+//! grey and then applies the bias; Bevy brings it to 1, so its compensation
+//! is log2(0.18) plus the bias. The histogram reaches 8 stops either side of
+//! the light the camera's fixed exposure makes 1: down to the dimmest light
+//! Unreal's histogram took (2^-8 cd/m²), which nights near.
+//!
+//! With Eye adaptation off, the camera keeps its fixed exposure, the bias
+//! added. The tonemapping that follows is ACES, as Unreal's filmic
+//! tonemapper's is (`level.rs`).
+
+use bevy::camera::Exposure;
+use bevy::curve::LinearSpline;
+use bevy::post_process::auto_exposure::{
+    AutoExposure, AutoExposureCompensationCurve, AutoExposurePlugin,
+};
+use bevy::prelude::*;
+
+use crate::AppState;
+use crate::level::{EV100, LevelPart};
+use crate::shell::Shell;
+
+/// Where Unreal's eye adaptation brings the average light: 18% grey.
+const MIDDLE_GREY: f32 = 0.18;
+
+pub struct ExposurePlugin;
+
+impl Plugin for ExposurePlugin {
+    fn build(&self, app: &mut App) {
+        app.add_plugins(AutoExposurePlugin)
+            .init_resource::<Compensation>()
+            .add_systems(Update, adapt_exposure.run_if(in_state(AppState::Playing)));
+    }
+}
+
+/// The compensation curve, and the bias it was made for.
+#[derive(Resource, Default)]
+struct Compensation(Option<(f32, Handle<AutoExposureCompensationCurve>)>);
+
+/// Eye adaptation as Unreal's, its average brought to a compensation.
+fn eye_adaptation(compensation: Handle<AutoExposureCompensationCurve>) -> AutoExposure {
+    AutoExposure {
+        range: -8.0..=8.0,
+        filter: 0.10..=0.90,
+        speed_brighten: 3.0,
+        speed_darken: 1.0,
+        exponential_transition_distance: 1.5,
+        compensation_curve: compensation,
+        ..default()
+    }
+}
+
+/// The same compensation (stops) however bright the scene.
+fn constant(stops: f32) -> AutoExposureCompensationCurve {
+    let curve = LinearSpline::new([vec2(-8.0, stops), vec2(8.0, stops)]);
+    AutoExposureCompensationCurve::from_curve(curve).unwrap_or_default()
+}
+
+/// The compensation for a bias, in stops.
+fn compensation_for(bias: f32) -> f32 {
+    MIDDLE_GREY.log2() + bias
+}
+
+/// The level's camera, with its exposure and eye adaptation.
+type LevelCameras<'w, 's> = Query<
+    'w,
+    's,
+    (Entity, &'static mut Exposure, Option<&'static AutoExposure>),
+    (With<Camera3d>, With<LevelPart>),
+>;
+
+/// Gives the level's camera eye adaptation, or its fixed exposure, by the
+/// settings.
+fn adapt_exposure(
+    mut commands: Commands,
+    shell: Res<Shell>,
+    mut compensation: ResMut<Compensation>,
+    mut curves: ResMut<Assets<AutoExposureCompensationCurve>>,
+    mut cameras: LevelCameras,
+) {
+    let adapting = shell.settings.is_on("noolith.EyeAdaptation");
+    let bias = shell.settings.get("noolith.Exposure");
+    let curve = match &compensation.0 {
+        Some((made_for, curve)) if *made_for == bias => curve.clone(),
+        _ => {
+            let curve = curves.add(constant(compensation_for(bias)));
+            compensation.0 = Some((bias, curve.clone()));
+            curve
+        }
+    };
+    let fixed = if adapting { EV100 } else { EV100 - bias };
+    for (camera, mut exposure, adaptation) in &mut cameras {
+        if exposure.ev100 != fixed {
+            exposure.ev100 = fixed;
+        }
+        match adaptation {
+            Some(adaptation) if adapting && adaptation.compensation_curve == curve => {}
+            _ if adapting => {
+                commands
+                    .entity(camera)
+                    .insert(eye_adaptation(curve.clone()));
+            }
+            Some(_) => {
+                commands.entity(camera).remove::<AutoExposure>();
+            }
+            None => {}
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_average_goes_to_unreals_grey_with_the_bias() {
+        // Bevy brings the average light to 2^compensation.
+        assert!((compensation_for(0.0).exp2() - 0.18).abs() < 1e-6);
+        assert!((compensation_for(-0.5).exp2() - 0.18 / 2f32.sqrt()).abs() < 1e-6);
+    }
+}

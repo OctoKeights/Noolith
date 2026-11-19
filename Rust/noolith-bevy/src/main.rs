@@ -26,6 +26,7 @@
 #![forbid(unsafe_code)]
 
 mod environment;
+mod exposure;
 mod fog;
 mod game_menu;
 mod grass;
@@ -55,6 +56,7 @@ use noolith_game::settings;
 use bevy::anti_alias::dlss::DlssProjectId;
 
 use environment::EnvironmentPlugin;
+use exposure::ExposurePlugin;
 use fog::FogPlugin;
 use game_menu::GameMenuPlugin;
 use grass::GrassPlugin;
@@ -249,6 +251,7 @@ fn main() -> AppExit {
             EnvironmentPlugin,
             SkyPlugin,
             FogPlugin,
+            ExposurePlugin,
             TestRunPlugin,
         ));
     if let Some(screenshot) = options.screenshot.clone() {

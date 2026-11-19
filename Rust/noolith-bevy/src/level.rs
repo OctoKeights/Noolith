@@ -16,6 +16,7 @@
 use avian3d::prelude::RigidBody;
 use bevy::camera::{CameraMainTextureUsages, Exposure, Hdr};
 use bevy::camera_controller::free_camera::FreeCamera;
+use bevy::core_pipeline::tonemapping::Tonemapping;
 use bevy::light::atmosphere::ScatteringMedium;
 use bevy::light::{
     Atmosphere, AtmosphereEnvironmentMapLight, GeneratedEnvironmentMapLight, NotShadowCaster,
@@ -433,10 +434,13 @@ fn spawn_view(
             run_speed: 60.0,
             ..default()
         },
+        // Eye adaptation sets the exposure from here (exposure.rs).
         Exposure { ev100: EV100 },
         // The sky is brighter than 1, so it's tonemapped with the rest, as
         // Solari's view is.
         Hdr,
+        // ACES, which Unreal's filmic tonemapper follows.
+        Tonemapping::AcesFitted,
         // Bevy's multisampling left only the sky in the screenshots once
         // the water's transmission was drawn; Solari draws without it too.
         Msaa::Off,
