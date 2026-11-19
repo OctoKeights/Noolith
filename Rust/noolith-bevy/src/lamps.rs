@@ -78,7 +78,8 @@ pub fn spawn_lamps(
                         intensity: lumens(lamp),
                         range: lamp.range / 100.0,
                         radius: 0.0,
-                        shadow_maps_enabled: lamp.shadows,
+                        // fade_lamps gives the nearest few their shadows.
+                        shadow_maps_enabled: false,
                         ..default()
                     },
                     at,
@@ -107,22 +108,31 @@ pub fn spawn_lamps(
     }
 }
 
+/// How many lamps cast shadows at once, the nearest the camera. Bevy draws
+/// each shadowed lamp's shadows in six directions every frame, so with a
+/// level's hundreds the game crawled; Unreal kept its lamps' shadows from
+/// frame to frame. A lamp further away lights without them.
+pub const SHADOWED_LAMPS: usize = 8;
+
 /// Fades the point lights out towards the distance X-Ray stops drawing them
-/// at, from the camera.
+/// at, from the camera, and gives the nearest few their shadows.
 fn fade_lamps(
     cameras: Query<&GlobalTransform, With<Camera3d>>,
     mut lamps: Query<(
+        Entity,
         &LevelLamp,
         &GlobalTransform,
         &mut PointLight,
         &mut Visibility,
     )>,
+    mut nearest: Local<Vec<(f32, Entity)>>,
 ) {
     let Some(camera) = cameras.iter().next() else {
         return;
     };
     let eye = camera.translation();
-    for (lamp, at, mut light, mut visibility) in &mut lamps {
+    nearest.clear();
+    for (entity, lamp, at, mut light, mut visibility) in &mut lamps {
         let distance = (at.translation() - eye).length() * 100.0;
         let fade = lamp.0.fade_at(distance);
         let shown = if fade > 0.0 {
@@ -134,6 +144,23 @@ fn fade_lamps(
         let intensity = lumens(&lamp.0) * fade;
         if light.intensity != intensity {
             light.intensity = intensity;
+        }
+        if lamp.0.shadows && fade > 0.0 {
+            // How far the camera is outside the lamp's light, so that the
+            // lamps it stands in come first.
+            nearest.push(((distance - lamp.0.range).max(0.0) + distance * 1e-3, entity));
+        }
+    }
+    nearest.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let shadowed: Vec<Entity> = nearest
+        .iter()
+        .take(SHADOWED_LAMPS)
+        .map(|&(_, entity)| entity)
+        .collect();
+    for (entity, _, _, mut light, _) in &mut lamps {
+        let shadows = shadowed.contains(&entity);
+        if light.shadow_maps_enabled != shadows {
+            light.shadow_maps_enabled = shadows;
         }
     }
 }
