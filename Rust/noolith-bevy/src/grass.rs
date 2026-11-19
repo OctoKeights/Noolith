@@ -63,6 +63,8 @@ pub struct LevelGrass {
     blocks: HashMap<BlockKey, Vec<Entity>>,
     /// The blocks being made, and the work making them.
     making: Option<(Task<MadeBlocks>, u32)>,
+    /// The blocks being made that are still wanted: one dropped meanwhile
+    /// is left out when it comes.
     pending: HashSet<BlockKey>,
     /// Counts the clears, so that blocks made before one are thrown away.
     generation: u32,
@@ -200,11 +202,13 @@ fn place_grass(
     if let Some((task, generation)) = level.making.as_mut()
         && let Some(made) = check_ready(task)
     {
-        let generation = *generation;
+        let stale = *generation != level.generation;
         level.making = None;
+        // Made before a clear, perhaps after the work forgot its blocks: it
+        // forgets them again.
+        level.forget |= stale;
         for (key, block) in made {
-            level.pending.remove(&key);
-            if generation != level.generation {
+            if stale || !level.pending.contains(&key) {
                 continue;
             }
             let entities = block
@@ -226,6 +230,8 @@ fn place_grass(
                 .collect();
             level.blocks.insert(key, entities);
         }
+        // Those it had no time for are still missing, and wanted again.
+        level.pending.clear();
     }
 
     let Some(camera) = cameras.iter().next() else {
@@ -243,6 +249,7 @@ fn place_grass(
     let changes = work.grass.update(eye, settings);
     drop(work);
     for key in &changes.dropped {
+        level.pending.remove(key);
         for entity in level.blocks.remove(key).unwrap_or_default() {
             commands.entity(entity).despawn();
         }
@@ -258,15 +265,8 @@ fn place_grass(
     }
 
     // The next blocks wanted, nearest first, on another thread.
-    if level.making.is_some() {
-        return;
-    }
-    let wanted: Vec<BlockKey> = changes
-        .wanted
-        .into_iter()
-        .filter(|key| !level.pending.contains(key))
-        .collect();
-    if wanted.is_empty() {
+    let wanted = changes.wanted;
+    if level.making.is_some() || wanted.is_empty() {
         return;
     }
     level.pending.extend(wanted.iter().copied());
