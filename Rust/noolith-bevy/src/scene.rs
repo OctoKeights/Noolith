@@ -11,17 +11,15 @@ use std::path::{Path, PathBuf};
 use bevy::asset::RenderAssetUsages;
 use bevy::mesh::{Indices, PrimitiveTopology};
 use bevy::prelude::*;
+use noolith_data::level::LevelLight;
 use noolith_data::level::{ManifestError, read_level_manifest};
 use noolith_data::mesh::{
     BlendMode, MATERIAL_ADDITIVE, MATERIAL_MODULATE, Mesh as Nmesh, MeshMaterial, NmeshSection,
     read_nmesh,
 };
 use noolith_data::texture::read_ntex;
-use noolith_game::grass::{Grass, GrassSettings};
-use noolith_game::lamps::{self, Lamp, LampSettings};
-use noolith_game::materials::{
-    self, Shininess, ShininessSettings, Surface, TerrainShaders, TextureIndex,
-};
+use noolith_game::grass::Grass;
+use noolith_game::materials::{self, Surface, TerrainShaders, TextureIndex};
 use noolith_game::surfaces::Surfaces;
 
 use crate::grass::GrassScene;
@@ -63,7 +61,8 @@ pub struct Look {
     /// The texture drawn (the terrain's colour map).
     pub base: Option<usize>,
     pub kind: LookKind,
-    pub shininess: Shininess,
+    /// The ground (terrain, grnd_* textures), which has its own shininess.
+    pub ground: bool,
 }
 
 /// Which base material a look is.
@@ -88,6 +87,8 @@ pub struct TerrainLook {
     pub details: [Option<usize>; 4],
     /// Their bump maps, if all four could be read.
     pub detail_bumps: Option<[usize; 4]>,
+    /// How often the details repeat across the colour map, before the
+    /// player's Terrain detail repeat.
     pub detail_scale: f32,
     /// How much of the colour map there is to a metre (0 if it can't be
     /// told), for the details on steep ground.
@@ -120,7 +121,8 @@ pub struct LevelScene {
     pub pieces: Vec<Piece>,
     /// The way the sunlight goes, downwards.
     pub sun: Vec3,
-    pub lamps: Vec<Lamp>,
+    /// Its lights (the sun and the lamps), as level.json has them.
+    pub lights: Vec<LevelLight>,
     /// The grass, if the level has any.
     pub grass: Option<GrassScene>,
     /// The corners of the cells' bounds.
@@ -225,34 +227,9 @@ impl Geometry {
     }
 }
 
-/// What the level is read with: the player's settings for its materials.
-#[derive(Clone, Copy, Debug)]
-pub struct LoadOptions {
-    pub shininess: ShininessSettings,
-    /// How often the terrain's details repeat (the player's Terrain detail
-    /// repeat).
-    pub terrain_detail_scale: f32,
-    /// The lamps' settings; `None` leaves the lamps out (Level lamps off).
-    pub lamps: Option<LampSettings>,
-    /// The grass's settings; `None` leaves the grass out (Grass off).
-    pub grass: Option<GrassSettings>,
-}
-
-impl Default for LoadOptions {
-    fn default() -> Self {
-        LoadOptions {
-            shininess: ShininessSettings::default(),
-            terrain_detail_scale: 1.0,
-            lamps: Some(LampSettings::default()),
-            grass: Some(GrassSettings::default()),
-        }
-    }
-}
-
 /// The scene as it is built up: meshes, and the images and looks they share.
 struct Builder<'a> {
     root: &'a Path,
-    options: LoadOptions,
     texture_index: TextureIndex,
     terrain_shaders: TerrainShaders,
     scene: LevelScene,
@@ -310,14 +287,9 @@ impl Builder<'_> {
         if let Some(&index) = self.looks.get(&key) {
             return index;
         }
-        let plan = materials::plan(
-            material,
-            &self.texture_index,
-            &self.terrain_shaders,
-            self.options.terrain_detail_scale,
-        );
+        let plan = materials::plan(material, &self.texture_index, &self.terrain_shaders, 1.0);
         let blend = Blend::of(material);
-        let shininess = plan.shininess(self.options.shininess, material.blend);
+        let ground = plan.ground;
         let look = match plan.surface {
             Surface::Terrain(terrain) => {
                 let base = plan.base.as_deref().and_then(|key| self.image(key, false));
@@ -343,7 +315,7 @@ impl Builder<'_> {
                         detail_scale: terrain.detail_scale,
                         uv_per_metre: 0.0,
                     }),
-                    shininess,
+                    ground,
                 }
             }
             surface => {
@@ -369,7 +341,7 @@ impl Builder<'_> {
                     blend,
                     base,
                     kind,
-                    shininess,
+                    ground,
                 }
             }
         };
@@ -381,7 +353,7 @@ impl Builder<'_> {
 
     /// The level's grass, its detail objects' meshes and their textures;
     /// `None` if it has none (or it can't be read, noted).
-    fn grass(&mut self, folder: &Path, level: &str, settings: GrassSettings) -> Option<GrassScene> {
+    fn grass(&mut self, folder: &Path, level: &str) -> Option<GrassScene> {
         let grass = match Grass::read(folder) {
             Ok(grass) => grass?,
             Err(problem) => {
@@ -407,7 +379,6 @@ impl Builder<'_> {
             grass,
             surfaces,
             objects,
-            settings,
         })
     }
 
@@ -477,7 +448,6 @@ fn sun_direction(unreal: Option<[f32; 3]>) -> Vec3 {
 pub fn load(
     root: &Path,
     level: &str,
-    options: LoadOptions,
     progress: &dyn Fn(&str, usize, usize),
 ) -> Result<LevelScene, LoadError> {
     let folder = root.join("levels").join(level);
@@ -508,7 +478,6 @@ pub fn load(
     });
     let mut builder = Builder {
         root,
-        options,
         texture_index,
         terrain_shaders: TerrainShaders::read(root),
         scene: LevelScene {
@@ -518,10 +487,7 @@ pub fn load(
             looks: Vec::new(),
             pieces: Vec::new(),
             sun: sun_direction(sun),
-            lamps: options
-                .lamps
-                .map(|settings| lamps::lamps(&manifest.lights, settings))
-                .unwrap_or_default(),
+            lights: manifest.lights.clone(),
             grass: None,
             min,
             max,
@@ -569,9 +535,7 @@ pub fn load(
     }
 
     progress("trees", kinds, kinds);
-    if let Some(settings) = options.grass {
-        builder.scene.grass = builder.grass(&folder, level, settings);
-    }
+    builder.scene.grass = builder.grass(&folder, level);
     let missing = std::mem::take(&mut builder.missing_textures);
     if !missing.is_empty() {
         let shown: Vec<&str> = missing.iter().take(5).map(String::as_str).collect();

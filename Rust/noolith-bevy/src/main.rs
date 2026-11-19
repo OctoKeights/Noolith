@@ -16,11 +16,13 @@
 //! such as `noolith-bevy cop_original zaton`. `--data` names the folder of
 //! the converted games (by default the nearest `ConvertedData` folder above
 //! the program or the current folder). `--raster` draws with Bevy's ordinary
-//! lighting, for a GPU without ray tracing. `--screenshot` saves one of the
+//! lighting for this run, whatever the Path tracing setting says (a GPU
+//! without ray tracing always does). `--screenshot` saves one of the
 //! level (or of the menu, without a level) and quits: see `test_run.rs`.
 
 #![forbid(unsafe_code)]
 
+mod game_menu;
 mod grass;
 mod lamps;
 mod level;
@@ -45,9 +47,10 @@ use noolith_game::settings;
 #[cfg(feature = "dlss")]
 use bevy::anti_alias::dlss::DlssProjectId;
 
+use game_menu::GameMenuPlugin;
 use grass::GrassPlugin;
 use lamps::LampsPlugin;
-use level::{LevelPlugin, Rendering};
+use level::{LevelPlugin, PathTracing, Rendering};
 use loading::{LevelChoice, LoadingPlugin};
 use materials::MaterialsPlugin;
 use menu::MenuPlugin;
@@ -59,7 +62,7 @@ const USAGE: &str = "usage: noolith-bevy [--raster] [--data <folder>] [<game> <l
        noolith-bevy [--raster] <converted game folder> <level>
   such as: noolith-bevy cop_original zaton
   --data <folder>               the folder of the converted games (ConvertedData)
-  --raster                      draw with Bevy's ordinary lighting, for a GPU without ray tracing
+  --raster                      draw with Bevy's ordinary lighting this time, not path tracing
   --screenshot <file.png>       save a screenshot of the level (or the menu), then quit
   --screenshot-after <seconds>  how long after it shows (8)";
 
@@ -187,15 +190,21 @@ fn main() -> AppExit {
         }),
         FreeCameraPlugin,
     ));
-    if !options.raster {
-        app.add_plugins(SolariPlugins);
-    }
+    // Solari is there whatever the settings say, so that path tracing can be
+    // turned on and off in a level. It leaves itself out on a GPU that can't
+    // trace rays.
+    app.add_plugins(SolariPlugins);
     info!("Noolith: converted games in {}", data_root.display());
     app.insert_resource(Shell::new(settings::default_path(), data_root))
         .insert_resource(Rendering {
             raster: options.raster,
         })
+        .insert_resource(PathTracing {
+            supported: true,
+            forced_off: options.raster,
+        })
         .add_plugins((
+            GameMenuPlugin,
             UiStylePlugin,
             ShellPlugin,
             MenuPlugin,

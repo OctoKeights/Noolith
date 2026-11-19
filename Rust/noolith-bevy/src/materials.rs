@@ -25,7 +25,7 @@ use bevy::pbr::{ExtendedMaterial, MaterialExtension};
 use bevy::prelude::*;
 use bevy::render::render_resource::{AsBindGroup, Face, ShaderType};
 use bevy::shader::ShaderRef;
-use noolith_game::materials::Shininess;
+use noolith_game::materials::{Shininess, ShininessSettings};
 
 use crate::scene::{Blend, Look, LookKind, TerrainLook};
 
@@ -197,6 +197,27 @@ pub struct MaterialAssets<'w> {
     water: ResMut<'w, Assets<WaterMaterial>>,
 }
 
+/// What the looks are drawn with: how the level is lit, and the player's
+/// settings for its materials.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DrawSettings {
+    /// Bevy's own lighting (else Solari's).
+    pub raster: bool,
+    pub shininess: ShininessSettings,
+    /// The player's Terrain detail repeat.
+    pub terrain_detail_scale: f32,
+}
+
+/// How opaque surfaces are drawn: forward under Bevy's own lighting, into
+/// the deferred buffers under Solari (which lights them from there).
+pub fn render_method(raster: bool) -> OpaqueRendererMethod {
+    if raster {
+        OpaqueRendererMethod::Forward
+    } else {
+        OpaqueRendererMethod::Deferred
+    }
+}
+
 /// What a piece is drawn with.
 #[derive(Clone, Debug)]
 pub enum Raster {
@@ -225,20 +246,21 @@ impl Drawn {
     }
 }
 
-/// The look as Bevy's materials, with the scene's images as handles.
-/// `raster` is Bevy's ordinary lighting, which can let light through leaves;
-/// Solari's can't (its lighting is deferred, and the deferred buffers don't
-/// keep it).
+/// The look as Bevy's materials, with the scene's images as handles. Bevy's
+/// ordinary lighting can let light through leaves; Solari's can't (its
+/// lighting is deferred, and the deferred buffers don't keep it).
 pub fn draw(
     look: &Look,
     images: &[Handle<Image>],
-    raster: bool,
+    settings: &DrawSettings,
     assets: &mut MaterialAssets,
 ) -> Drawn {
     let image = |index: Option<usize>| index.and_then(|index| images.get(index)).cloned();
-    let base = standard(look, image(look.base));
+    let shininess = Shininess::of(settings.shininess, look.ground, look.blend == Blend::Mask);
+    let base = standard(look, image(look.base), shininess, settings.raster);
     let traced = look.traced().then(|| assets.standard.add(base.clone()));
-    let (raster, casts_shadows) = match &look.kind {
+    let raster = settings.raster;
+    let (drawn, casts_shadows) = match &look.kind {
         LookKind::Surface {
             bump: None,
             foliage,
@@ -262,7 +284,7 @@ pub fn draw(
                 foliage_light(&mut material, raster);
             }
             let surface = Surface {
-                uniform: surface_uniform(look.shininess, USE_BUMP),
+                uniform: surface_uniform(shininess, USE_BUMP),
                 bump: image(Some(*bump)),
                 bump_error: image(Some(*error)),
             };
@@ -282,7 +304,7 @@ pub fn draw(
                 cull_mode: None,
                 ..base
             };
-            let mut uniform = surface_uniform(look.shininess, GLASS);
+            let mut uniform = surface_uniform(shininess, GLASS);
             uniform.glass_opacity = 1.0;
             let handle = assets.surface.add(SurfaceMaterial {
                 base: material,
@@ -301,7 +323,7 @@ pub fn draw(
             (Raster::Water(handle), false)
         }
         LookKind::Terrain(terrain) => {
-            let layers = terrain_layers(terrain, look.shininess, &image);
+            let layers = terrain_layers(terrain, shininess, settings.terrain_detail_scale, &image);
             let handle = assets.terrain.add(TerrainMaterial {
                 base,
                 extension: layers,
@@ -310,7 +332,7 @@ pub fn draw(
         }
     };
     Drawn {
-        raster,
+        raster: drawn,
         traced,
         casts_shadows,
     }
@@ -318,7 +340,12 @@ pub fn draw(
 
 /// The base colour, blend and shininess of a look, as the base materials
 /// have them without a bump map.
-fn standard(look: &Look, texture: Option<Handle<Image>>) -> StandardMaterial {
+fn standard(
+    look: &Look,
+    texture: Option<Handle<Image>>,
+    shininess: Shininess,
+    raster: bool,
+) -> StandardMaterial {
     let see_through = matches!(look.blend, Blend::Alpha | Blend::Add | Blend::Multiply);
     StandardMaterial {
         // Unreal's default colour, where the texture is missing.
@@ -328,8 +355,9 @@ fn standard(look: &Look, texture: Option<Handle<Image>>) -> StandardMaterial {
             Color::srgb_u8(128, 128, 128)
         },
         base_color_texture: texture,
-        perceptual_roughness: look.shininess.roughness_matte,
-        reflectance: reflectance(look.shininess.specular_no_bump),
+        perceptual_roughness: shininess.roughness_matte,
+        reflectance: reflectance(shininess.specular_no_bump),
+        opaque_render_method: render_method(raster),
         alpha_mode: match look.blend {
             Blend::Opaque => AlphaMode::Opaque,
             Blend::Mask => AlphaMode::Mask(0.5),
@@ -355,8 +383,6 @@ fn standard(look: &Look, texture: Option<Handle<Image>>) -> StandardMaterial {
 fn foliage_light(material: &mut StandardMaterial, raster: bool) {
     if raster {
         material.diffuse_transmission = 0.375;
-    } else {
-        material.opaque_render_method = OpaqueRendererMethod::Deferred;
     }
 }
 
@@ -400,6 +426,7 @@ fn water() -> StandardMaterial {
 fn terrain_layers(
     terrain: &TerrainLook,
     shininess: Shininess,
+    detail_repeat: f32,
     image: &impl Fn(Option<usize>) -> Option<Handle<Image>>,
 ) -> TerrainLayers {
     let [detail_r, detail_g, detail_b, detail_a] = terrain.details.map(image);
@@ -410,7 +437,7 @@ fn terrain_layers(
         bumps.clone().unwrap_or_default();
     TerrainLayers {
         uniform: TerrainUniform {
-            detail_scale: terrain.detail_scale,
+            detail_scale: terrain.detail_scale * detail_repeat,
             uv_per_metre: terrain.uv_per_metre,
             roughness: shininess.roughness_matte,
             specular: shininess.specular_no_bump,

@@ -17,6 +17,7 @@ use bevy::prelude::*;
 use bevy::solari::prelude::RaytracingMesh3d;
 use noolith_game::lamps::Lamp;
 
+use crate::level::LevelPart;
 use crate::{AppState, space};
 
 /// The glowing ball a lamp is under Solari: an octahedron whose corners are
@@ -82,6 +83,7 @@ pub fn spawn_lamps(
                     },
                     at,
                     LevelLamp(lamp.clone()),
+                    LevelPart,
                     DespawnOnExit(AppState::Playing),
                 ));
             }
@@ -97,6 +99,7 @@ pub fn spawn_lamps(
                     MeshMaterial3d(glow),
                     at.with_scale(Vec3::splat(size)),
                     LevelLamp(lamp.clone()),
+                    LevelPart,
                     DespawnOnExit(AppState::Playing),
                 ));
             }

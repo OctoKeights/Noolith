@@ -21,7 +21,8 @@ use noolith_data::mesh::Mesh as Nmesh;
 use noolith_game::grass::{self, BlockKey, Grass, GrassInstance, GrassSettings};
 use noolith_game::surfaces::Surfaces;
 
-use crate::{AppState, space};
+use crate::shell::Shell;
+use crate::{AppState, materials, space};
 
 /// A level's grass as read: the placement, the surfaces it stands on, and
 /// each detail object's mesh with the scene image of its texture.
@@ -30,32 +31,61 @@ pub struct GrassScene {
     pub surfaces: Surfaces,
     /// `None` for an object that couldn't be made.
     pub objects: Vec<Option<(Nmesh, Option<usize>)>>,
-    pub settings: GrassSettings,
 }
 
 /// The grass of the level on screen.
 #[derive(Resource)]
 pub struct LevelGrass {
     scene: GrassScene,
+    images: Vec<Handle<Image>>,
+    /// Each detail object's material, for the way the level is drawn now.
     materials: Vec<Option<Handle<StandardMaterial>>>,
     /// Each block's meshes.
     blocks: HashMap<BlockKey, Vec<Entity>>,
+    /// The spacing the blocks were made at.
+    density: f32,
 }
 
 impl LevelGrass {
-    /// The grass, with the scene's images as handles, ready to be placed.
-    pub fn new(
-        scene: GrassScene,
-        images: &[Handle<Image>],
-        materials: &mut Assets<StandardMaterial>,
-    ) -> LevelGrass {
-        let materials = scene
+    /// The grass, with the scene's images as handles, to be placed once
+    /// `redraw` has given it its materials.
+    pub fn new(scene: GrassScene, images: &[Handle<Image>]) -> LevelGrass {
+        LevelGrass {
+            scene,
+            images: images.to_vec(),
+            materials: Vec::new(),
+            blocks: HashMap::new(),
+            density: 0.0,
+        }
+    }
+
+    /// Drops every block, to be made again.
+    fn clear(&mut self, commands: &mut Commands) {
+        for entity in self.blocks.drain().flat_map(|(_, entities)| entities) {
+            commands.entity(entity).despawn();
+        }
+        self.scene.grass.clear();
+    }
+
+    /// Makes the materials again for the way the level is drawn (deferred
+    /// under Solari, forward under Bevy's own lighting), and the blocks with
+    /// them.
+    pub fn redraw(
+        &mut self,
+        commands: &mut Commands,
+        assets: &mut Assets<StandardMaterial>,
+        raster: bool,
+    ) {
+        self.clear(commands);
+        let images = &self.images;
+        self.materials = self
+            .scene
             .objects
             .iter()
             .map(|object| {
                 let (_, image) = object.as_ref()?;
                 let texture = image.and_then(|index| images.get(index)).cloned();
-                Some(materials.add(StandardMaterial {
+                Some(assets.add(StandardMaterial {
                     base_color_texture: texture,
                     alpha_mode: AlphaMode::Mask(0.5),
                     perceptual_roughness: 1.0,
@@ -63,15 +93,11 @@ impl LevelGrass {
                     // Seen from both sides, and lit alike on both.
                     double_sided: false,
                     cull_mode: None::<Face>,
+                    opaque_render_method: materials::render_method(raster),
                     ..default()
                 }))
             })
             .collect();
-        LevelGrass {
-            scene,
-            materials,
-            blocks: HashMap::new(),
-        }
     }
 }
 
@@ -91,19 +117,45 @@ impl Plugin for GrassPlugin {
     }
 }
 
+/// The player's grass settings, and Unreal's console variables' defaults.
+fn grass_settings(shell: &Shell) -> Option<GrassSettings> {
+    shell
+        .settings
+        .is_on("noolith.Grass")
+        .then(|| GrassSettings {
+            distance: shell.settings.get("noolith.GrassDistance"),
+            density: shell.settings.get("noolith.GrassDensity"),
+            ..GrassSettings::default()
+        })
+}
+
 /// Drops the blocks the camera has left, makes the nearest ones it has come
 /// to within a few milliseconds a frame, and gives shadows to those near it.
+/// Grass turned off drops it all, and a new spacing makes it all again.
 fn place_grass(
     mut commands: Commands,
     mut level: ResMut<LevelGrass>,
+    shell: Res<Shell>,
     cameras: Query<&GlobalTransform, With<Camera3d>>,
     mut meshes: ResMut<Assets<Mesh>>,
 ) {
+    let Some(settings) = grass_settings(&shell) else {
+        if !level.blocks.is_empty() {
+            level.clear(&mut commands);
+        }
+        return;
+    };
+    if settings.density != level.density {
+        level.clear(&mut commands);
+        level.density = settings.density;
+    }
     let Some(camera) = cameras.iter().next() else {
         return;
     };
+    if level.materials.is_empty() {
+        return;
+    }
     let eye = space::unreal_position(camera.translation());
-    let settings = level.scene.settings;
     let changes = level.scene.grass.update(eye, settings);
     for key in &changes.dropped {
         for entity in level.blocks.remove(key).unwrap_or_default() {
@@ -126,6 +178,7 @@ fn place_grass(
             scene,
             materials,
             blocks,
+            ..
         } = &mut *level;
         let per_object = scene
             .grass

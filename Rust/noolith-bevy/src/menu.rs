@@ -82,14 +82,11 @@ impl Plugin for MenuPlugin {
             .add_systems(OnEnter(AppState::Menu), spawn_menu)
             .add_systems(
                 Update,
-                (
-                    build_page,
-                    update_install_rows,
-                    update_setting_values,
-                    add_folder_on_enter,
-                )
+                (build_page, update_install_rows, add_folder_on_enter)
                     .run_if(in_state(AppState::Menu)),
-            );
+            )
+            // In the main menu and in a level's.
+            .add_systems(Update, update_setting_values);
     }
 }
 
@@ -477,8 +474,9 @@ fn update_install_rows(
     }
 }
 
-/// Every setting with its slider or check box, saved as it changes.
-fn build_settings_page(commands: &mut Commands, area: Entity, shell: &Shell) {
+/// Every setting with its slider or check box, saved as it changes. In the
+/// main menu, and over a level (`game_menu.rs`).
+pub fn build_settings_page(commands: &mut Commands, area: Entity, shell: &Shell) {
     commands.entity(area).with_children(|page| {
         heading(page, "Settings");
         for setting in SETTINGS {
@@ -548,7 +546,8 @@ fn build_settings_page(commands: &mut Commands, area: Entity, shell: &Shell) {
         }
         page.spawn((
             ui::label(
-                "Settings are saved automatically. Some apply to levels loaded afterwards.",
+                "Settings are saved as they change. In a level, Escape opens them; \
+                 the level's own apply when you go back to it.",
                 11.0,
                 ui::DIM,
             ),

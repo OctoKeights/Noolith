@@ -13,14 +13,11 @@ use std::time::Duration;
 use bevy::prelude::*;
 use noolith_data::conversion::DataState;
 use noolith_game::games::{game_title, level_title};
-use noolith_game::grass::GrassSettings;
 use noolith_game::installs::{self, BeforeLoading, ConvertRequest};
-use noolith_game::lamps::{self, LampSettings};
-use noolith_game::materials::ShininessSettings;
 use noolith_game::progress::LogLevel;
 
-use crate::level::{Level, LevelView, Rendering};
-use crate::scene::{self, LevelScene, LoadOptions};
+use crate::level::Level;
+use crate::scene::{self, LevelScene};
 use crate::shell::{Shell, run_conversion};
 use crate::{AppState, ui};
 
@@ -86,29 +83,6 @@ fn start_loading(mut commands: Commands, shell: Res<Shell>, choice: Res<LevelCho
     let choice = choice.clone();
     let tried = shell.converted_before_loading.contains(&choice.game);
     let (folders, data_root, progress, converting) = shell.conversion_parts();
-    let options = LoadOptions {
-        shininess: ShininessSettings {
-            shininess: shell.settings.get("noolith.Shininess"),
-            ..ShininessSettings::default()
-        },
-        terrain_detail_scale: shell.settings.get("noolith.TerrainDetailScale"),
-        lamps: shell
-            .settings
-            .is_on("noolith.LevelLights")
-            .then(|| LampSettings {
-                intensity: shell.settings.get("noolith.LampIntensity"),
-                shadows: shell.settings.is_on("noolith.LampShadows"),
-                fade: lamps::DEFAULT_FADE,
-            }),
-        grass: shell
-            .settings
-            .is_on("noolith.Grass")
-            .then(|| GrassSettings {
-                distance: shell.settings.get("noolith.GrassDistance"),
-                density: shell.settings.get("noolith.GrassDensity"),
-                ..GrassSettings::default()
-            }),
-    };
     let result = Arc::new(Mutex::new(None));
     let out = Arc::clone(&result);
     std::thread::spawn(move || {
@@ -164,7 +138,7 @@ fn start_loading(mut commands: Commands, shell: Res<Shell>, choice: Res<LevelCho
         let update = |stage: &str, done: usize, total: usize| {
             progress.update(task, stage, done as i64, total as i64);
         };
-        let level = scene::load(&choice.game_dir, &choice.level, options, &update);
+        let level = scene::load(&choice.game_dir, &choice.level, &update);
         match &level {
             Ok(scene) => progress.end(
                 task,
@@ -307,7 +281,6 @@ fn finish_loading(
     mut commands: Commands,
     job: Res<LoadJob>,
     choice: Res<LevelChoice>,
-    rendering: Res<Rendering>,
     mut shell: ResMut<Shell>,
     mut next: ResMut<NextState<AppState>>,
 ) {
@@ -323,7 +296,6 @@ fn finish_loading(
             for problem in &scene.problems {
                 warn!("Noolith: {problem}");
             }
-            commands.insert_resource(LevelView::of(&scene, rendering.raster));
             commands.insert_resource(Level(Some(scene)));
             next.set(AppState::Playing);
         }

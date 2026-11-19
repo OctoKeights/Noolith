@@ -1,6 +1,8 @@
 //! A loaded level on screen: its pieces given to Bevy (and to Solari), the
 //! sun, the sky and a free camera, and the corner showing which level it is
-//! with the way back to the menu. The level's part of what Unreal's
+//! with the way back to the menu. It is drawn with path tracing (Solari) or
+//! Bevy's own lighting as the settings say, and drawn again when the
+//! settings it's drawn with change. The level's part of what Unreal's
 //! NoolithLevelActor.cpp built (the cells, trees, materials, lamps and grass
 //! so far), and the level picker of NoolithLevelMenu.cpp, on the
 //! `unreal-last` branch.
@@ -15,18 +17,26 @@ use bevy::light::atmosphere::ScatteringMedium;
 use bevy::light::{Atmosphere, AtmosphereEnvironmentMapLight, NotShadowCaster};
 use bevy::pbr::AtmosphereSettings;
 use bevy::prelude::*;
+use bevy::render::RenderApp;
 use bevy::render::render_resource::TextureUsages;
-use bevy::solari::prelude::{RaytracingMesh3d, SolariLighting};
+use bevy::render::renderer::RenderDevice;
+use bevy::solari::prelude::{RaytracingMesh3d, SolariLighting, SolariPlugins};
 use bevy::ui_widgets::{Activate, observe};
 
 #[cfg(feature = "dlss")]
 use bevy::anti_alias::dlss::{Dlss, DlssRayReconstructionFeature, DlssRayReconstructionSupported};
 
+use noolith_data::level::LevelLight;
+use noolith_game::lamps::LampSettings;
+use noolith_game::materials::ShininessSettings;
+
+use crate::game_menu::GameMenu;
 use crate::grass::LevelGrass;
 use crate::lamps;
 use crate::loading::LevelChoice;
-use crate::materials::{self, Drawn, MaterialAssets, Raster};
-use crate::scene::LevelScene;
+use crate::materials::{self, DrawSettings, Drawn, MaterialAssets, Raster};
+use crate::scene::{LevelScene, Look, Piece};
+use crate::shell::Shell;
 use crate::{AppState, ui};
 
 /// The sun's illuminance: Unreal's noolith.SunIntensity, 10 lux for the
@@ -39,84 +49,222 @@ pub const SUN_LUX: f32 = 10.0;
 /// light as the eye does, with a bias of -0.5 stops.)
 pub const EV100: f32 = -0.67;
 
-/// How the game draws: Solari's path tracing, or Bevy's ordinary lighting
-/// (`--raster`).
-#[derive(Resource, Clone, Copy)]
+/// How the game draws now: Solari's path tracing, or Bevy's ordinary
+/// lighting.
+#[derive(Resource, Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Rendering {
     pub raster: bool,
+}
+
+/// Whether path tracing can be had: the GPU traces rays, and the command line
+/// didn't ask for `--raster`.
+#[derive(Resource, Clone, Copy, Debug)]
+pub struct PathTracing {
+    pub supported: bool,
+    pub forced_off: bool,
 }
 
 /// The level, until it is spawned.
 #[derive(Resource)]
 pub struct Level(pub Option<LevelScene>);
 
-/// Where the view starts and the sun shines from, with how it's drawn.
-#[derive(Resource, Clone, Copy)]
-pub struct LevelView {
+/// The level being played: its assets and what's made of them, kept to be
+/// spawned again when its settings change.
+#[derive(Resource)]
+struct LevelData {
+    images: Vec<Handle<Image>>,
+    meshes: Vec<Handle<Mesh>>,
+    looks: Vec<Look>,
+    pieces: Vec<Piece>,
+    lights: Vec<LevelLight>,
     sun: Vec3,
     min: Vec3,
     max: Vec3,
-    raster: bool,
 }
 
-impl LevelView {
-    pub fn of(scene: &LevelScene, raster: bool) -> LevelView {
-        LevelView {
-            sun: scene.sun,
-            min: scene.min,
-            max: scene.max,
-            raster,
+/// The settings a level is spawned with. When they change, it is spawned
+/// again (once Noolith's menu in the level is closed).
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct SpawnSettings {
+    draw: DrawSettings,
+    lamps: Option<LampSettings>,
+}
+
+impl SpawnSettings {
+    fn of(shell: &Shell, rendering: Rendering) -> SpawnSettings {
+        let settings = &shell.settings;
+        SpawnSettings {
+            draw: DrawSettings {
+                raster: rendering.raster,
+                shininess: ShininessSettings {
+                    shininess: settings.get("noolith.Shininess"),
+                    ..ShininessSettings::default()
+                },
+                terrain_detail_scale: settings.get("noolith.TerrainDetailScale"),
+            },
+            lamps: settings.is_on("noolith.LevelLights").then(|| LampSettings {
+                intensity: settings.get("noolith.LampIntensity"),
+                shadows: settings.is_on("noolith.LampShadows"),
+                fade: noolith_game::lamps::DEFAULT_FADE,
+            }),
         }
     }
 }
+
+/// What the level was last spawned with.
+#[derive(Resource, Default)]
+struct Spawned(Option<SpawnSettings>);
+
+/// Spawned for the level: what goes when it is spawned again.
+#[derive(Component)]
+pub struct LevelPart;
 
 pub struct LevelPlugin;
 
 impl Plugin for LevelPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(
-            OnEnter(AppState::Playing),
-            (spawn_level, spawn_view, spawn_corner),
-        )
-        .add_systems(Update, leave_on_escape.run_if(in_state(AppState::Playing)));
+        app.init_resource::<Spawned>()
+            .add_systems(OnEnter(AppState::Playing), (take_level, spawn_corner))
+            .add_systems(OnExit(AppState::Playing), forget_level)
+            .add_systems(Update, choose_rendering)
+            .add_systems(
+                Update,
+                spawn_level
+                    .after(choose_rendering)
+                    .run_if(in_state(AppState::Playing))
+                    .run_if(resource_exists::<LevelData>)
+                    .run_if(|menu: Res<GameMenu>| !menu.open),
+            );
+    }
+
+    /// Whether the GPU can trace rays, now that the renderer has it.
+    fn finish(&self, app: &mut App) {
+        let supported = app.get_sub_app(RenderApp).is_some_and(|render| {
+            render
+                .world()
+                .get_resource::<RenderDevice>()
+                .is_some_and(|device| {
+                    device
+                        .features()
+                        .contains(SolariPlugins::required_wgpu_features())
+                })
+        });
+        if let Some(mut path_tracing) = app.world_mut().get_resource_mut::<PathTracing>() {
+            path_tracing.supported = supported;
+        }
+        if !supported {
+            info!("Noolith: this GPU can't trace rays, so the game draws with Bevy's own lighting");
+        }
     }
 }
 
-/// Gives the level's meshes, images and materials to Bevy, and spawns every
-/// piece. Under Solari, the pieces it can trace rays against are added to its
-/// scene too.
-fn spawn_level(
+/// Path tracing, unless it's turned off in the settings or can't be had.
+fn choose_rendering(
+    shell: Res<Shell>,
+    path_tracing: Res<PathTracing>,
+    mut rendering: ResMut<Rendering>,
+) {
+    let raster = path_tracing.forced_off
+        || !path_tracing.supported
+        || !shell.settings.is_on("noolith.PathTracing");
+    rendering.set_if_neq(Rendering { raster });
+}
+
+/// Gives the loaded level's meshes and images to Bevy, to be kept while it's
+/// played.
+fn take_level(
     mut commands: Commands,
     mut level: ResMut<Level>,
-    view: Res<LevelView>,
+    mut spawned: ResMut<Spawned>,
     mut mesh_assets: ResMut<Assets<Mesh>>,
     mut image_assets: ResMut<Assets<Image>>,
-    mut material_assets: MaterialAssets,
 ) {
     let Some(scene) = level.0.take() else {
         return;
     };
+    spawned.0 = None;
     let images: Vec<Handle<Image>> = scene
         .images
         .into_iter()
         .map(|image| image_assets.add(image))
-        .collect();
-    let looks: Vec<Drawn> = scene
-        .looks
-        .iter()
-        .map(|look| materials::draw(look, &images, view.raster, &mut material_assets))
         .collect();
     let meshes: Vec<Handle<Mesh>> = scene
         .meshes
         .into_iter()
         .map(|mesh| mesh_assets.add(mesh))
         .collect();
-    for piece in scene.pieces {
+    if let Some(grass) = scene.grass {
+        commands.insert_resource(LevelGrass::new(grass, &images));
+    }
+    commands.insert_resource(LevelData {
+        images,
+        meshes,
+        looks: scene.looks,
+        pieces: scene.pieces,
+        lights: scene.lights,
+        sun: scene.sun,
+        min: scene.min,
+        max: scene.max,
+    });
+}
+
+fn forget_level(mut commands: Commands, mut spawned: ResMut<Spawned>) {
+    commands.remove_resource::<LevelData>();
+    spawned.0 = None;
+}
+
+/// The level's materials, pieces, lamps, sun, sky and camera, spawned when
+/// it is entered and again when its settings have changed: the camera stays
+/// where it was. Under Solari, the pieces it can trace rays against are added
+/// to its scene too.
+#[allow(clippy::too_many_arguments)]
+fn spawn_level(
+    mut commands: Commands,
+    data: Res<LevelData>,
+    shell: Res<Shell>,
+    rendering: Res<Rendering>,
+    mut spawned: ResMut<Spawned>,
+    parts: Query<Entity, With<LevelPart>>,
+    cameras: Query<&Transform, (With<Camera3d>, With<LevelPart>)>,
+    mut grass: Option<ResMut<LevelGrass>>,
+    mut mesh_assets: ResMut<Assets<Mesh>>,
+    mut material_assets: MaterialAssets,
+    mut media: ResMut<Assets<ScatteringMedium>>,
+    #[cfg(feature = "dlss")] dlss: Option<Res<DlssRayReconstructionSupported>>,
+) {
+    let settings = SpawnSettings::of(&shell, *rendering);
+    if spawned.0 == Some(settings) {
+        return;
+    }
+    if spawned.0.is_some() {
+        info!(
+            "Noolith: drawing the level again with {}",
+            if settings.draw.raster {
+                "Bevy's own lighting"
+            } else {
+                "path tracing"
+            }
+        );
+    }
+    spawned.0 = Some(settings);
+    let camera = cameras.iter().next().copied();
+    for entity in &parts {
+        commands.entity(entity).despawn();
+    }
+
+    let looks: Vec<Drawn> = data
+        .looks
+        .iter()
+        .map(|look| materials::draw(look, &data.images, &settings.draw, &mut material_assets))
+        .collect();
+    let raster = settings.draw.raster;
+    for piece in &data.pieces {
         let drawn = &looks[piece.look];
-        let mesh = &meshes[piece.mesh];
+        let mesh = &data.meshes[piece.mesh];
         let mut entity = commands.spawn((
             Mesh3d(mesh.clone()),
             piece.transform,
+            LevelPart,
             DespawnOnExit(AppState::Playing),
         ));
         match &drawn.raster {
@@ -128,7 +276,7 @@ fn spawn_level(
         if !drawn.casts_shadows {
             entity.insert(NotShadowCaster);
         }
-        let Some(traced) = drawn.traced.as_ref().filter(|_| !view.raster) else {
+        let Some(traced) = drawn.traced.as_ref().filter(|_| !raster) else {
             continue;
         };
         // Solari traces the piece itself, or a stand-in of its colour that
@@ -140,33 +288,40 @@ fn spawn_level(
                 RaytracingMesh3d(mesh.clone()),
                 MeshMaterial3d(traced.clone()),
                 piece.transform,
+                LevelPart,
                 DespawnOnExit(AppState::Playing),
             ));
         }
     }
-    if let Some(grass) = scene.grass {
-        commands.insert_resource(LevelGrass::new(
-            grass,
-            &images,
-            &mut material_assets.standard,
-        ));
+    if let Some(grass) = grass.as_mut() {
+        grass.redraw(&mut commands, &mut material_assets.standard, raster);
     }
-    lamps::spawn_lamps(
-        &mut commands,
-        &scene.lamps,
-        view.raster,
-        &mut mesh_assets,
-        &mut material_assets.standard,
-    );
+    if let Some(lamp_settings) = settings.lamps {
+        lamps::spawn_lamps(
+            &mut commands,
+            &noolith_game::lamps::lamps(&data.lights, lamp_settings),
+            raster,
+            &mut mesh_assets,
+            &mut material_assets.standard,
+        );
+    }
+    // Ray Reconstruction denoises Solari's lighting, where the GPU has it.
+    #[cfg(feature = "dlss")]
+    let denoise = dlss.is_some();
+    #[cfg(not(feature = "dlss"))]
+    let denoise = false;
+    spawn_view(&mut commands, &data, raster, camera, &mut media, denoise);
 }
 
-/// The sun, the sky, and a free camera above the middle of the level, looking
-/// down into it.
+/// The sun, the sky, and a free camera: where it was, or above the middle of
+/// the level looking down into it.
 fn spawn_view(
-    mut commands: Commands,
-    view: Res<LevelView>,
-    mut media: ResMut<Assets<ScatteringMedium>>,
-    #[cfg(feature = "dlss")] dlss: Option<Res<DlssRayReconstructionSupported>>,
+    commands: &mut Commands,
+    data: &LevelData,
+    raster: bool,
+    camera: Option<Transform>,
+    media: &mut Assets<ScatteringMedium>,
+    denoise: bool,
 ) {
     // Bevy's own ambient light, 80 nits, is made for its default exposure:
     // at the sun's it would flood the level. The sky lights the shadows.
@@ -176,27 +331,32 @@ fn spawn_view(
             // The sun above the air: the atmosphere takes off what it scatters.
             illuminance: SUN_LUX,
             // Solari traces the sun's shadows itself.
-            shadow_maps_enabled: view.raster,
+            shadow_maps_enabled: raster,
             ..default()
         },
-        Transform::default().looking_to(view.sun, Vec3::Y),
+        Transform::default().looking_to(data.sun, Vec3::Y),
+        LevelPart,
         DespawnOnExit(AppState::Playing),
     ));
     commands.spawn((
         Atmosphere::earth(media.add(ScatteringMedium::earth(256, 256))),
+        LevelPart,
         DespawnOnExit(AppState::Playing),
     ));
 
-    let centre = (view.min + view.max) / 2.0;
-    let size = (view.max - view.min).max(Vec3::splat(1.0));
-    let eye = Vec3::new(
-        centre.x,
-        view.max.y + size.y.max(20.0),
-        centre.z + size.z * 0.25,
-    );
+    let transform = camera.unwrap_or_else(|| {
+        let centre = (data.min + data.max) / 2.0;
+        let size = (data.max - data.min).max(Vec3::splat(1.0));
+        let eye = Vec3::new(
+            centre.x,
+            data.max.y + size.y.max(20.0),
+            centre.z + size.z * 0.25,
+        );
+        Transform::from_translation(eye).looking_at(centre, Vec3::Y)
+    });
     let mut camera = commands.spawn((
         Camera3d::default(),
-        Transform::from_translation(eye).looking_at(centre, Vec3::Y),
+        transform,
         // Far enough to see across a level (X-Ray's are a few km).
         Projection::from(PerspectiveProjection {
             far: 5000.0,
@@ -214,20 +374,22 @@ fn spawn_view(
         // Bevy's multisampling left only the sky in the screenshots once
         // the water's transmission was drawn; Solari draws without it too.
         Msaa::Off,
+        LevelPart,
         DespawnOnExit(AppState::Playing),
     ));
-    if !view.raster {
+    if !raster {
         camera.insert((
             SolariLighting::default(),
             // Solari writes the view as storage.
             CameraMainTextureUsages::default().with(TextureUsages::STORAGE_BINDING),
         ));
-        // Ray Reconstruction denoises Solari's lighting, where the GPU has it.
         #[cfg(feature = "dlss")]
-        if dlss.is_some() {
+        if denoise {
             camera.insert(Dlss::<DlssRayReconstructionFeature>::default());
         }
     }
+    #[cfg(not(feature = "dlss"))]
+    let _ = denoise;
 }
 
 /// The corner: "cop_original / zaton", and the button back to the menu
@@ -257,12 +419,6 @@ fn spawn_corner(mut commands: Commands, choice: Res<LevelChoice>) {
                     next.set(AppState::Menu);
                 }),
             ));
-            corner.spawn(ui::label("Escape: the main menu", 8.0, ui::DIM));
+            corner.spawn(ui::label("Escape: settings", 8.0, ui::DIM));
         });
-}
-
-fn leave_on_escape(keys: Res<ButtonInput<KeyCode>>, mut next: ResMut<NextState<AppState>>) {
-    if keys.just_pressed(KeyCode::Escape) {
-        next.set(AppState::Menu);
-    }
 }
