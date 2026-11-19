@@ -300,6 +300,9 @@ pub fn draw(
             });
             (Raster::Water(handle), false)
         }
+        LookKind::Terrain(_) if !raster && traced.is_some() => {
+            (Raster::Standard(traced.clone().unwrap()), true)
+        }
         LookKind::Terrain(terrain) => {
             let layers = terrain_layers(terrain, look.shininess, &image);
             let handle = assets.terrain.add(TerrainMaterial {
