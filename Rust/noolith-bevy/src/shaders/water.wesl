@@ -33,7 +33,7 @@ const TAU: f32 = 6.2832;
 fn wave_slope(p: vec2<f32>, time: f32, away: f32) -> vec2<f32> {
     let t = time * water.wave_speed;
     // Calmer and rougher patches drifting with the wind.
-    let patch = 0.6 + 0.4 * sin(dot(p, vec2(0.031, 0.017)) * TAU + t * 0.05)
+    let calm = 0.6 + 0.4 * sin(dot(p, vec2(0.031, 0.017)) * TAU + t * 0.05)
         * sin(dot(p, vec2(-0.013, 0.023)) * TAU - t * 0.04);
     var slope = vec2(0.0);
     var wavelength = 12.0;
@@ -52,7 +52,7 @@ fn wave_slope(p: vec2<f32>, time: f32, away: f32) -> vec2<f32> {
     }
     // Far away the waves blur together into a calmer surface.
     let fade = mix(0.35, 1.0, saturate(1.0 - away / 100.0));
-    return slope * (0.35 * water.ripples * patch * fade);
+    return slope * (0.35 * water.ripples * calm * fade);
 }
 
 @fragment
