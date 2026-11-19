@@ -36,9 +36,7 @@ by Solari, Bevy's real-time path tracer.
   in this plan with the reason. `noolith-data` keeps its rule: no third-party crates.
 - **Checks:**
   - `.github/workflows/bevy.yml` builds `noolith-bevy`, lints it and runs its tests on every
-    push, then draws the test level and the menu on Mesa's CPU Vulkan and puts the
-    screenshots in its log (as base64 between `BEGIN <name>.jpg` and `END <name>.jpg`). A
-    shader that doesn't compile, or any other error in the game's log, fails it.
+    push.
   - What needs a GPU or a player is checked by Sam on Windows: each stage says what to try.
 - **The log:** what happens every frame or for every object goes to `debug!` or `trace!`;
   `info!` and `warn!` are for what the player needs to see.
@@ -54,12 +52,12 @@ Lines are those of the Unreal files on `unreal-last`, headers included.
 | `NoolithSettings` | 166 | Noolith's settings, saved | `noolith-game::settings`: `Settings.ini` in the user's settings folder (done) | 1 |
 | `NoolithMenuGameMode`, `NoolithLevelMenu`, `NoolithDebugHUD` | 918 | Noolith's own menu (Play, Install, Settings, Quit); the level picker; textures on screen | `menu.rs`, `ui.rs`, `level.rs`'s corner, `noolith-game::games` (done but for the picker's drop-down and the games' own main menus, stage 7); textures on screen with the console | 1, 9 |
 | `NoolithLoadingScreen`, `NoolithTestBootstrap`, `NoolithGameMode` | 642 | The loading screen; the level chosen at start (command line, menu) | `loading.rs`, the app's states in `main.rs` (done; the test models and commands with the tools) | 1, 9 |
-| `NoolithLevelActor`, `NoolithMeshLoader`, `NoolithTextureLoader`, `NoolithMeshInfo` | 2,471 | A level from `level.json`: cells, trees, collision, lights, `level.spawn` props and player start, static particles, zones | `scene.rs`, `level.rs` (cells, trees, their materials, lamps and grass done; collision, props, player start and static particles to come) | 2 |
-| `NoolithMaterialBuilder` | 1,088 | The base materials: opaque, masked, foliage, terrain (four detail textures by mask), water, glass, grass, sky, particles | `noolith-game::materials`, `materials.rs` and `shaders/` (done for the level's surfaces; the sky with the weather, particles in stage 8, the torch's light in stage 4) | 2 |
-| `NoolithLamp`, `NoolithTorch` | 376 | The level's lamps; the player's torch from `[torch_definition]` | `noolith-game::lamps`, `lamps.rs` (the lamps done; the torch with the player) | 2, 4 |
-| `NoolithGrass`, `NoolithGpuGrass`, `NoolithGrass.usf` | 931 | `level.details` placed round the camera in 16 m blocks, on the GPU | `noolith-game::grass`, `grass.rs` (done, placed on the CPU; swaying in the wind to come) | 2 |
+| `NoolithLevelActor`, `NoolithMeshLoader`, `NoolithTextureLoader`, `NoolithMeshInfo` | 2,471 | A level from `level.json`: cells, trees, collision, lights, `level.spawn` props and player start, static particles, zones | `level` (begun: cells, trees and textures) | 2 |
+| `NoolithMaterialBuilder` | 1,088 | The base materials: opaque, masked, foliage, terrain (four detail textures by mask), water, glass, grass, sky, particles | `materials`: `StandardMaterial`, and custom materials where Solari allows | 2 |
+| `NoolithLamp`, `NoolithTorch` | 376 | The level's lamps; the player's torch from `[torch_definition]` | `lights` | 2, 4 |
+| `NoolithGrass`, `NoolithGpuGrass`, `NoolithGrass.usf` | 931 | `level.details` placed round the camera in 16 m blocks, on the GPU | `grass`: the core's placement, instanced | 2 |
 | `NoolithEnvironment` | 986 | The day cycle and weather: sun, sky light, fog, the games' sky cube maps and clouds, ambient sounds | `environment` | 2 |
-| `NoolithSurfaces` | 574 | The collision's game materials (what's underfoot); walk-through surfaces removed | `noolith-game::surfaces` (done; the collision itself with the physics) | 2, 4 |
+| `NoolithSurfaces` | 574 | The collision's game materials (what's underfoot); walk-through surfaces removed | `surfaces`, with `collision` | 2, 4 |
 | `NoolithSkeletal` | 1,557 | Skinned meshes from `.nmesh`; `.nanim` motions; X-Ray's blending, partitions, FX motions, root motion | `animation` | 3 |
 | `NoolithPhysics` | 894 | Bone physics from `physics.json`; physic objects, doors, hanging lamps | `physics` (needs a physics crate) | 3 |
 | `NoolithCharacter` | 897 | First-person walking, jumping, crouching, sprinting, flying, noclip; held until the level is built | `player` | 4 |
@@ -89,8 +87,7 @@ Each stage ends with something Sam can try on Windows.
    grass, the weather and sky, collision cells and surfaces, and the level's props, player
    start and static particles placed.
    - **Decide:** Solari has no point or spot lights yet, and X-Ray's interiors are lit by
-     lamps. For now each lamp is a small glowing ball under Solari, which it traces but
-     doesn't draw, giving off the lamp's light (the raster renderer has real point lights).
+     lamps. It may mean the raster renderer until Solari gets them.
 3. **Models and animation.** Skinned models and X-Ray's motion blending, then bone physics and
    physic objects.
    - **Decide:** the physics crate (Avian or Rapier), when this stage starts.
@@ -126,23 +123,6 @@ When the game no longer needs the comparisons with the C++, the C++ core goes (S
     - the command line.
   - Left for later: the level picker's drop-down (the Play page does its job), the games'
     own main menus (stage 7), and the load times and the test runner (stage 9).
-- **Stage 2, the level (begun 19 November):**
-  - In the core (`noolith-game`): which material a surface gets and how shiny it is
-    (`materials`), the lamps (`lamps`), the surfaces under the level (`surfaces`) and the
-    grass's placement (`grass`).
-  - In Bevy:
-    - X-Ray's bump maps (`shaders/surface.wesl`), the terrain's four detail textures by its
-      mask with their bumps, projected from the sides on steep ground (`shaders/terrain.wesl`),
-      water with Unreal's waves (`shaders/water.wesl`), glass, and leaves that let light
-      through;
-    - the lamps, as point lights or as glowing balls for Solari (`lamps.rs`);
-    - the grass round the camera (`grass.rs`);
-    - the level lit in Unreal's units: a sun of 10 lux, lamps of 5.
-  - Checked by CI: `--screenshot` takes a screenshot and quits, and CI draws a test level
-    made of nothing from the games (`make_test_level` in `noolith-game`'s examples) with
-    Solari and without, on Mesa's CPU Vulkan, and prints the pictures in its log.
-  - Still to come: the weather and sky, the collision, the level's props and player start,
-    and its static particles.
 
 ## Running it
 
@@ -239,28 +219,19 @@ Solari is still experimental, so some of what's missing is Bevy's and some is th
 
 - **Lights:** Solari lights the scene from directional lights, emissive surfaces and the
   environment (here the atmosphere's sky) only. It doesn't take point or spot lights yet,
-  so each lamp is a small glowing ball that Solari traces and nothing draws.
+  so X-Ray's lamps (in `level.json`) are left out.
 - **Alpha:** Solari's materials have no alpha. Alpha-tested pieces (leaves, fences) and
   see-through ones (glass, water) are drawn and lit, but rays aren't traced against them, so
   they cast no shadows and bounce no light. Rays against them would see solid cards.
-- **Materials:** Solari takes Bevy's `StandardMaterial` only. A surface drawn with one of
-  Noolith's shaders (bump maps, the terrain) is traced as a `StandardMaterial` of its
-  colour, a stand-in nothing draws. What the camera sees comes from the shaders, so only
-  the light bouncing off those surfaces misses their bumps and details.
+- **Materials:** Solari takes Bevy's `StandardMaterial` only. That rules out a custom
+  material, such as one blending the terrain's detail textures, for anything it traces.
 
 **The viewer's gaps:**
 
 - **Baked light:** the level's lightmaps and vertex light aren't used. Solari lights
   everything itself.
-- **Weather and sky:** the sun is fixed, at 10 lux, and the sky is Bevy's atmosphere. The
-  games' weather, day cycle, sky cube maps, clouds and fog come next.
-- **Leaves:** under Solari they don't let light through (its lighting is deferred, and
-  Bevy's deferred buffers don't keep it).
-- **Water:** what's under it is coloured as through 1.5 m of water, not by its real depth
-  as Unreal's single layer water did.
-- **Grass:** it doesn't sway in the wind yet.
-- **Shininess:** Unreal's `noolith.Matte` was on by default, so surfaces are fully matte, as
-  they were there, and the Shininess setting changes nothing until it is turned off.
-- **Other textures:** cube maps and volume textures aren't drawn.
+- **Terrain:** it is drawn with its first texture only, with no detail textures.
+- **Other textures:** there are no bump maps yet. Water and glass are plainly blended. Cube
+  maps and volume textures aren't drawn.
 - **Memory:** meshes are kept in both Bevy's main world and its render world, which doubles
   what they take.
