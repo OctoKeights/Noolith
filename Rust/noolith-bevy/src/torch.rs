@@ -14,7 +14,7 @@
 //!
 //! Unreal shaped the beam with the game's spot texture as a light function;
 //! Bevy's lights take none, so the beam is an even cone for now. The switch's
-//! click comes with the sound (stage 5).
+//! click is the game's, through sound.rs.
 
 use std::f32::consts::PI;
 
@@ -29,6 +29,7 @@ use crate::level::{LevelPart, Rendering};
 use crate::loading::LevelChoice;
 use crate::player::Player;
 use crate::shell::Shell;
+use crate::sound::PlaySound;
 use crate::{AppState, space};
 
 /// The glowing disc the beam is under Solari: its radius (m). Big enough
@@ -88,10 +89,11 @@ fn switch_torch(
     menu: Res<GameMenu>,
     choice: Res<LevelChoice>,
     start: Res<StartTorch>,
-    players: Query<&Player>,
+    players: Query<(&Player, &Transform)>,
     mut torch: ResMut<PlayerTorch>,
+    mut sounds: MessageWriter<PlaySound>,
 ) {
-    let Ok(player) = players.single() else {
+    let Ok((player, place)) = players.single() else {
         return;
     };
     let starting = start.0 && torch.0.is_none() && !player.rules.waiting;
@@ -99,13 +101,19 @@ fn switch_torch(
     if !starting && !pressed {
         return;
     }
-    let (_, torch) = torch.0.get_or_insert_with(|| {
+    let (def, torch) = torch.0.get_or_insert_with(|| {
         let def = TorchDef::read(&choice.game_dir);
         let torch = Torch::new(&def);
         (def, torch)
     });
     let on = !torch.on;
     torch.switch(on, player.rules.yaw, player.rules.pitch);
+    // Its click, at the player's eyes.
+    let click = if on { &def.sound_on } else { &def.sound_off };
+    if !click.is_empty() {
+        let eyes = place.translation + Vec3::Y * player.rules.eye_above_middle();
+        sounds.write(PlaySound::at(click, eyes));
+    }
 }
 
 /// How bright a light of the game's colour is, and the colour with its

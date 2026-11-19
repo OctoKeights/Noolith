@@ -32,7 +32,7 @@ use bevy::prelude::*;
 use bevy::window::{CursorGrabMode, CursorOptions, PrimaryWindow};
 
 use noolith_game::player::{
-    self as rules, Controls, HALF_HEIGHT, MAX_STEP_HEIGHT, Player as Rules, RADIUS,
+    self as rules, Controls, Footstep, HALF_HEIGHT, MAX_STEP_HEIGHT, Player as Rules, RADIUS,
 };
 
 use crate::game_menu::GameMenu;
@@ -73,6 +73,8 @@ pub struct Player {
     /// Seconds waited for the level's collision.
     waited: f32,
     controls: Controls,
+    /// The footstep that fell this frame, for the sound to play (sound.rs).
+    pub stepped: Option<Footstep>,
 }
 
 /// The capsules the player is, standing and crouched.
@@ -103,6 +105,10 @@ fn capsule(half_height: f32) -> Collider {
     Collider::capsule(RADIUS, 2.0 * (half_height - RADIUS))
 }
 
+/// The player's move of the frame: what must come before it or after it.
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub struct PlayerMoves;
+
 pub struct PlayerPlugin;
 
 impl Plugin for PlayerPlugin {
@@ -110,7 +116,12 @@ impl Plugin for PlayerPlugin {
         app.insert_resource(Capsules::new())
             .add_systems(
                 Update,
-                (spawn_player, place_player, control_player, move_player)
+                (
+                    spawn_player,
+                    place_player,
+                    control_player,
+                    move_player.in_set(PlayerMoves),
+                )
                     .chain()
                     .run_if(in_state(AppState::Playing))
                     .run_if(resource_exists::<LevelStart>),
@@ -161,6 +172,7 @@ fn spawn_player(mut commands: Commands, start: Res<LevelStart>, players: Query<(
             floor: Vec3::Y,
             waited: 0.0,
             controls: Controls::default(),
+            stepped: None,
         },
         Transform::from_translation(place),
         DespawnOnExit(AppState::Playing),
@@ -337,7 +349,7 @@ fn move_player(
     let feet = |at: Vec3| at.y - half_height;
     if !player.rules.collides() {
         at += space::xray_direction(wanted) * dt;
-        player.rules.moved([0.0; 3], false, feet(at), dt);
+        player.stepped = player.rules.moved([0.0; 3], false, feet(at), dt);
         transform.translation = at;
         return;
     }
@@ -370,7 +382,7 @@ fn move_player(
                 .map(|floor| player.floor = floor)
                 .is_some();
         let blocked = out.projected_velocity - velocity;
-        player.rules.moved(xray(blocked), landed, feet(at), dt);
+        player.stepped = player.rules.moved(xray(blocked), landed, feet(at), dt);
         transform.translation = at;
         return;
     }
@@ -424,7 +436,7 @@ fn move_player(
     };
     // What the walls took: the walk's velocity is how far it really got.
     let blocked = flat(to - at) / dt - flat(level);
-    player.rules.moved(xray(blocked), on_ground, feet(to), dt);
+    player.stepped = player.rules.moved(xray(blocked), on_ground, feet(to), dt);
     transform.translation = to;
 }
 

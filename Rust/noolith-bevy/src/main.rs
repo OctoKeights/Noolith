@@ -40,6 +40,7 @@ mod player;
 mod scene;
 mod shell;
 mod sky;
+mod sound;
 mod space;
 mod test_run;
 mod textures;
@@ -70,6 +71,7 @@ use menu::MenuPlugin;
 use player::PlayerPlugin;
 use shell::{Shell, ShellPlugin};
 use sky::SkyPlugin;
+use sound::SoundPlugin;
 use test_run::{TestRun, TestRunPlugin};
 use torch::{StartTorch, TorchPlugin};
 use ui::UiStylePlugin;
@@ -260,7 +262,7 @@ fn main() -> AppExit {
             ExposurePlugin,
             TestRunPlugin,
         ))
-        .add_plugins(TorchPlugin)
+        .add_plugins((TorchPlugin, SoundPlugin))
         .insert_resource(StartTorch(options.torch));
     if let Some(screenshot) = options.screenshot.clone() {
         app.insert_resource(TestRun {

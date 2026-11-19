@@ -65,11 +65,11 @@ Lines are those of the Unreal files on `unreal-last`, headers included.
 | `NoolithSurfaces` | 574 | The collision's game materials (what's underfoot); walk-through surfaces removed | `noolith-game::surfaces`, `::collision` (done) | 2, 4 |
 | `NoolithSkeletal` | 1,557 | Skinned meshes from `.nmesh`; `.nanim` motions; X-Ray's blending, partitions, FX motions, root motion | `animation` | 3 |
 | `NoolithPhysics` | 894 | Bone physics from `physics.json`; physic objects, doors, hanging lamps | `physics`, on Avian | 3 |
-| `NoolithCharacter` | 897 | First-person walking, jumping, crouching, sprinting, flying, noclip; held until the level is built | `noolith-game::player`, `player.rs` (done; its hands with theirs, footsteps' sounds and wading with the sound) | 4 |
+| `NoolithCharacter` | 897 | First-person walking, jumping, crouching, sprinting, flying, noclip; held until the level is built | `noolith-game::player`, `player.rs` (done; its hands with theirs) | 4 |
 | `NoolithPlayerHud` | 473 | The hands and the item in them, playing the core's motions | `hud_models` | 4 |
 | `NoolithItems` | 388 | Items lying in the level, picked up and dropped | `items` | 4 |
 | `NoolithCombat` | 512 | The health of people and monsters; bullets flown as traces; deaths | `combat` | 4 |
-| `NoolithSound` | 936 | Decoded `.ogg` as 3D sounds; footsteps; reverb from `level.snd_env` or the space around | `sound` (Bevy audio from decoded samples) | 5 |
+| `NoolithSound` | 936 | Decoded `.ogg` as 3D sounds; footsteps; reverb from `level.snd_env` or the space around | `noolith-game::sound`, `sound.rs` (playing sounds in 3D and the player's footsteps done; the level's static sounds, the weather's ambient sounds and reverb to come) | 5 |
 | `NoolithScripting`, `NoolithScriptEngine` (NoolithScript) | 2,790 | The script engine per game; a new game at level load; the actor's binder every frame; the weapon, hands and UI through the engine | `scripts`, on `noolith-script` (LuaJIT in the build) | 6 |
 | `NoolithScriptEffects` | 389 | The scripts' `sound_object` and `particles_object` | `scripts` | 6 |
 | `NoolithPopulation`, `NoolithServerEntities` | 1,200 | The game's config and characters; A-Life objects online as models walking the level graph | `population` | 6 |
@@ -185,12 +185,22 @@ When the game no longer needs the comparisons with the C++, the C++ core goes (S
     its omni. A spot light with shadows under Bevy's own lighting; under Solari, which has no
     spot lights, a glowing disc in a hood that keeps its light to the beam's cone, traced
     and not drawn. The beam's spot texture isn't used yet (Bevy's lights take none), and
-    the switch's click comes with the sound.
-  - Still to come: the hands and weapons, items, bullets and health; footsteps'
-    sounds and wading wait for the sound (stage 5).
+    its click is the game's `snd_turn_on` and `snd_turn_off`, where it has them.
+  - Still to come: the hands and weapons, items, bullets and health.
   - **Try:** walk round a level: stairs, slopes, doorways, jumping onto and off things,
     crouching under them. F2 flies, F3 flies through walls. L switches the torch: try it
     indoors and at night, with and without path tracing.
+- **Stage 5, the sound (begun 19 November):**
+  - In the core (`noolith-game::sound`): where a game sound's file is, the decoded sounds
+    kept within 256 MB, a 3D sound's fade between X-Ray's minimum and maximum distances, and
+    the footstep of the surface underfoot (the actor's material pair in gamemtl.xr).
+  - In Bevy (`sound.rs`): the decoded samples as a sound source of Bevy's audio, heard left
+    and right by Bevy and faded by X-Ray's distances; the player's footsteps, landings, and
+    wading through water.
+  - Still to come: the level's static sounds, the weather's ambient sounds, reverb, and the
+    Ambient volume and Reverb settings, which do nothing yet.
+  - **Try:** walk, run and crouch over earth, grass, metal, wood and water, and jump down
+    from something: the steps should be the surface's, from under you.
 
 ## Running it
 
