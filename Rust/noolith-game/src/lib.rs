@@ -11,10 +11,15 @@
 //! - [`settings`]: the player's settings and the game folders they added;
 //! - [`installs`]: finding the installed games and converting one;
 //! - [`games`]: the converted games and their levels, and their titles.
+//!
+//! Stage 2, the level:
+//!
+//! - [`materials`]: what a converted material is drawn with.
 
 #![forbid(unsafe_code)]
 
 pub mod games;
 pub mod installs;
+pub mod materials;
 pub mod progress;
 pub mod settings;
