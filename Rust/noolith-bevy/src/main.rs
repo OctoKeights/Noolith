@@ -12,6 +12,7 @@
 //! noolith-bevy [--raster] <converted game folder> <level>
 //! noolith-bevy ... --screenshot <file.png> [--screenshot-after <seconds>]
 //! noolith-bevy ... --camera <x,y,z,yaw,pitch>
+//! noolith-bevy ... --torch
 //! ```
 //!
 //! such as `noolith-bevy cop_original zaton`. `--data` names the folder of
@@ -42,6 +43,7 @@ mod sky;
 mod space;
 mod test_run;
 mod textures;
+mod torch;
 mod ui;
 
 use std::path::{Path, PathBuf};
@@ -69,6 +71,7 @@ use player::PlayerPlugin;
 use shell::{Shell, ShellPlugin};
 use sky::SkyPlugin;
 use test_run::{TestRun, TestRunPlugin};
+use torch::{StartTorch, TorchPlugin};
 use ui::UiStylePlugin;
 
 const USAGE: &str = "usage: noolith-bevy [--raster] [--data <folder>] [<game> <level>]
@@ -78,6 +81,7 @@ const USAGE: &str = "usage: noolith-bevy [--raster] [--data <folder>] [<game> <l
   --raster                      draw with Bevy's ordinary lighting this time, not path tracing
   --camera <x,y,z,yaw,pitch>    start the camera there (the game's metres) and turned so
                                 (degrees right of looking along z, and up)
+  --torch                       start with the torch switched on
   --screenshot <file.png>       save a screenshot of the level (or the menu), then quit
   --screenshot-after <seconds>  how long after it shows (8)";
 
@@ -101,6 +105,8 @@ struct Options {
     camera: Option<[f32; 5]>,
     screenshot: Option<PathBuf>,
     screenshot_after: Option<f32>,
+    /// The torch starts switched on.
+    torch: bool,
 }
 
 /// The command line's options, or what is wrong with them. `Ok(None)` when it
@@ -112,6 +118,7 @@ fn options(args: impl IntoIterator<Item = String>) -> Result<Option<Options>, St
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--raster" => options.raster = true,
+            "--torch" => options.torch = true,
             "--data" => {
                 let folder = args.next().ok_or("--data needs a folder")?;
                 options.data_root = Some(PathBuf::from(folder));
@@ -252,7 +259,9 @@ fn main() -> AppExit {
             FogPlugin,
             ExposurePlugin,
             TestRunPlugin,
-        ));
+        ))
+        .add_plugins(TorchPlugin)
+        .insert_resource(StartTorch(options.torch));
     if let Some(screenshot) = options.screenshot.clone() {
         app.insert_resource(TestRun {
             screenshot,

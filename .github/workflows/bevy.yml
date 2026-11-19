@@ -123,6 +123,9 @@ jobs:
           # From the level's edge towards the box, with the sky above it.
           shot raster-sky --raster --camera 0,2,-15,0,8 test_game test
           shot solari-sky --camera 0,2,-15,0,8 test_game test
+          # The torch on the box, from 5 m.
+          shot raster-torch --raster --torch --camera 0,1.6,2,0,0 test_game test
+          shot solari-torch --torch --camera 0,1.6,2,0,0 test_game test
           exit $status
       # Until the viewer's Cargo.lock is committed, the one Cargo chose goes into the log, to be
       # committed once it builds.

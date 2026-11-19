@@ -44,8 +44,14 @@ impl Plugin for LampsPlugin {
 /// lumens / (4 pi d^2), times its own smooth cut-off at the range, (1 -
 /// (1/2)^4)^2.
 pub fn lumens(lamp: &Lamp) -> f32 {
-    let half = lamp.range / 100.0 / 2.0;
-    let illuminance = lamp.intensity * 0.75;
+    lumens_of(lamp.intensity, lamp.range / 100.0)
+}
+
+/// The same for any light of X-Ray's: its intensity in Unreal's units, and
+/// its range in metres.
+pub fn lumens_of(intensity: f32, range: f32) -> f32 {
+    let half = range / 2.0;
+    let illuminance = intensity * 0.75;
     illuminance * 4.0 * PI * half * half / (1.0f32 - 0.0625).powi(2)
 }
 
@@ -165,9 +171,8 @@ fn fade_lamps(
     }
 }
 
-/// An octahedron of a radius, with what Solari takes of a mesh: positions,
-/// normals, UVs, tangents and 32-bit indices.
-fn octahedron(radius: f32) -> Mesh {
+/// An octahedron of a radius.
+pub fn octahedron(radius: f32) -> Mesh {
     let corners = [
         Vec3::X,
         Vec3::NEG_X,
@@ -176,12 +181,8 @@ fn octahedron(radius: f32) -> Mesh {
         Vec3::Z,
         Vec3::NEG_Z,
     ];
-    let mut positions = Vec::new();
-    let mut normals = Vec::new();
-    let mut uvs = Vec::new();
-    let mut indices = Vec::new();
-    // Each face its own three corners, so it is flat; counter-clockwise from
-    // outside.
+    // Counter-clockwise from outside.
+    let mut faces = Vec::new();
     for x in [0, 1] {
         for y in [2, 3] {
             for z in [4, 5] {
@@ -190,18 +191,32 @@ fn octahedron(radius: f32) -> Mesh {
                 if (face[1] - face[0]).cross(face[2] - face[0]).dot(normal) < 0.0 {
                     face.swap(1, 2);
                 }
-                // UVs that cover a triangle too: Solari works out texture
-                // detail from them, and a face of no UV area divides by 0.
-                for (corner, uv) in face
-                    .into_iter()
-                    .zip([[0.0f32, 0.0], [1.0, 0.0], [0.0, 1.0]])
-                {
-                    indices.push(positions.len() as u32);
-                    positions.push((corner * radius).to_array());
-                    normals.push(normal.to_array());
-                    uvs.push(uv);
-                }
+                faces.push(face.map(|corner| corner * radius));
             }
+        }
+    }
+    flat_mesh(&faces)
+}
+
+/// A mesh of flat triangles, each counter-clockwise from its front and with
+/// its own three corners, with what Solari takes of a mesh: positions,
+/// normals, UVs, tangents and 32-bit indices.
+pub fn flat_mesh(faces: &[[Vec3; 3]]) -> Mesh {
+    let mut positions = Vec::new();
+    let mut normals = Vec::new();
+    let mut uvs = Vec::new();
+    let mut indices = Vec::new();
+    for face in faces {
+        let normal = (face[1] - face[0])
+            .cross(face[2] - face[0])
+            .normalize_or_zero();
+        // UVs that cover a triangle too: Solari works out texture detail
+        // from them, and a face of no UV area divides by 0.
+        for (corner, uv) in face.iter().zip([[0.0f32, 0.0], [1.0, 0.0], [0.0, 1.0]]) {
+            indices.push(positions.len() as u32);
+            positions.push(corner.to_array());
+            normals.push(normal.to_array());
+            uvs.push(uv);
         }
     }
     let count = positions.len();

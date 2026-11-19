@@ -59,13 +59,13 @@ Lines are those of the Unreal files on `unreal-last`, headers included.
 | `NoolithLoadingScreen`, `NoolithTestBootstrap`, `NoolithGameMode` | 642 | The loading screen; the level chosen at start (command line, menu) | `loading.rs`, the app's states in `main.rs` (done; the test models and commands with the tools) | 1, 9 |
 | `NoolithLevelActor`, `NoolithMeshLoader`, `NoolithTextureLoader`, `NoolithMeshInfo` | 2,471 | A level from `level.json`: cells, trees, collision, lights, `level.spawn` props and player start, static particles, zones | `noolith-game::spawn`, `::collision`, `scene.rs`, `level.rs` (cells, trees, their materials, lamps, grass, props, player start and collision done; static particles to come) | 2 |
 | `NoolithMaterialBuilder` | 1,088 | The base materials: opaque, masked, foliage, terrain (four detail textures by mask), water, glass, grass, sky, particles | `noolith-game::materials`, `materials.rs` and `shaders/` (done for the level's surfaces and the sky; particles in stage 8, the torch's light in stage 4) | 2 |
-| `NoolithLamp`, `NoolithTorch` | 376 | The level's lamps; the player's torch from `[torch_definition]` | `noolith-game::lamps`, `lamps.rs` (the lamps done; the torch with the player) | 2, 4 |
+| `NoolithLamp`, `NoolithTorch` | 376 | The level's lamps; the player's torch from `[torch_definition]` | `noolith-game::lamps`, `::torch`, `lamps.rs`, `torch.rs` (done but for the beam's spot texture) | 2, 4 |
 | `NoolithGrass`, `NoolithGpuGrass`, `NoolithGrass.usf` | 931 | `level.details` placed round the camera in 16 m blocks, on the GPU | `noolith-game::grass`, `grass.rs` (done, placed on the CPU; swaying in the wind to come) | 2 |
 | `NoolithEnvironment` | 986 | The day cycle and weather: sun, sky light, fog, the games' sky cube maps and clouds, ambient sounds | `noolith-game::environment`, `environment.rs`, `sky.rs`, `fog.rs`, `exposure.rs` (done but for the ambient sounds, which come with the sound) | 2, 5 |
 | `NoolithSurfaces` | 574 | The collision's game materials (what's underfoot); walk-through surfaces removed | `noolith-game::surfaces`, `::collision` (done) | 2, 4 |
 | `NoolithSkeletal` | 1,557 | Skinned meshes from `.nmesh`; `.nanim` motions; X-Ray's blending, partitions, FX motions, root motion | `animation` | 3 |
 | `NoolithPhysics` | 894 | Bone physics from `physics.json`; physic objects, doors, hanging lamps | `physics`, on Avian | 3 |
-| `NoolithCharacter` | 897 | First-person walking, jumping, crouching, sprinting, flying, noclip; held until the level is built | `noolith-game::player`, `player.rs` (done; its torch and hands with theirs, footsteps' sounds and wading with the sound) | 4 |
+| `NoolithCharacter` | 897 | First-person walking, jumping, crouching, sprinting, flying, noclip; held until the level is built | `noolith-game::player`, `player.rs` (done; its hands with theirs, footsteps' sounds and wading with the sound) | 4 |
 | `NoolithPlayerHud` | 473 | The hands and the item in them, playing the core's motions | `hud_models` | 4 |
 | `NoolithItems` | 388 | Items lying in the level, picked up and dropped | `items` | 4 |
 | `NoolithCombat` | 512 | The health of people and monsters; bullets flown as traces; deaths | `combat` | 4 |
@@ -179,10 +179,17 @@ When the game no longer needs the comparisons with the C++, the C++ core goes (S
     Bevy's free camera is gone: flying is the player's own.
   - Checked by CI: the player is walked through a small level of colliders without a window
     (`player/walking.rs`).
-  - Still to come: the torch, the hands and weapons, items, bullets and health; footsteps'
+  - The torch (`noolith-game::torch`, `torch.rs`), switched with L: the game's own beam,
+    range and colour from its `[torch_definition]`, lagging the view as X-Ray's does, with
+    its omni. A spot light with shadows under Bevy's own lighting; under Solari, which has no
+    spot lights, a glowing disc in a hood that keeps its light to the beam's cone, traced
+    and not drawn. The beam's spot texture isn't used yet (Bevy's lights take none), and
+    the switch's click comes with the sound.
+  - Still to come: the hands and weapons, items, bullets and health; footsteps'
     sounds and wading wait for the sound (stage 5).
   - **Try:** walk round a level: stairs, slopes, doorways, jumping onto and off things,
-    crouching under them. F2 flies, F3 flies through walls.
+    crouching under them. F2 flies, F3 flies through walls. L switches the torch: try it
+    indoors and at night, with and without path tracing.
 
 ## Running it
 
@@ -232,6 +239,7 @@ Controls:
 - `F2` flies and lands again: `Space` or `E` up, `Ctrl` or `Q` down, `Shift` faster. `F3`
   flies through walls. (They stand in for Unreal's `noolith.Fly` and `noolith.Noclip` until
   the console is ported.)
+- `L` switches the torch.
 
 `--raster` draws with Bevy's ordinary lighting and shadow maps in place of Solari. Use it on
 a GPU without ray tracing, or to compare the two.
@@ -242,6 +250,8 @@ the level's player start, or on the ground nearest the middle of a level that ha
 
 `--screenshot <file.png>` saves a screenshot of the level (or of the menu, with no level
 given) some seconds after it shows, once no shader is still compiling, and quits;
+`--torch` starts with the torch switched on, for the screenshots.
+
 `--screenshot-after <seconds>` changes the wait (8). CI uses it on the test level, which
 `cargo run -p noolith-game --example make_test_level -- <folder>` in `Rust` writes.
 

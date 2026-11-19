@@ -439,7 +439,7 @@ type ViewQuery<'w, 's> = Query<
 /// The view: the level's camera at the player's eyes, looking where the
 /// player looks, with the settings' field of view (across the screen, as
 /// Unreal's) or the weapon's zoom.
-fn follow_player(
+pub fn follow_player(
     time: Res<Time>,
     shell: Res<Shell>,
     mut players: Query<(&mut Player, &Transform), Without<Camera3d>>,
