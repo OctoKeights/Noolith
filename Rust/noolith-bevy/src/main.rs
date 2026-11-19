@@ -1,56 +1,87 @@
-//! Noolith's Rust front end, as it starts: a converted level drawn by Bevy and
-//! lit by Solari's path tracing, to fly round with a free camera. In time it
-//! takes Unreal's place, the game core driving it as it drives Unreal now (see
-//! docs/BEVY_FRONT_END.md).
+//! Noolith: the game, drawn by Bevy and lit by Solari's path tracing. Unreal
+//! drew it until 19 November 2026; what it did is being ported here stage by
+//! stage (docs/BEVY_FRONT_END.md).
 //!
-//! `noolith-bevy <converted game folder> <level> [--raster]`, such as
-//! `noolith-bevy ConvertedData/cop_original zaton`. `--raster` draws with
-//! Bevy's ordinary lighting, for a GPU without ray tracing.
+//! It opens on Noolith's own menu: Play, Install games, Settings and Quit. A
+//! level picked there, or given on the command line, loads behind the loading
+//! screen (its game converted again first if its data needs it), then shows
+//! with a free camera to fly round it.
+//!
+//! ```text
+//! noolith-bevy [--raster] [--data <folder>] [<game> <level>]
+//! noolith-bevy [--raster] <converted game folder> <level>
+//! ```
+//!
+//! such as `noolith-bevy cop_original zaton`. `--data` names the folder of
+//! the converted games (by default the nearest `ConvertedData` folder above
+//! the program or the current folder). `--raster` draws with Bevy's ordinary
+//! lighting, for a GPU without ray tracing.
 
 #![forbid(unsafe_code)]
 
+mod level;
+mod loading;
+mod menu;
 mod scene;
+mod shell;
 mod space;
 mod textures;
+mod ui;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
-use bevy::camera::{CameraMainTextureUsages, Exposure};
-use bevy::camera_controller::free_camera::{FreeCamera, FreeCameraPlugin};
-use bevy::light::atmosphere::ScatteringMedium;
-use bevy::light::{Atmosphere, AtmosphereEnvironmentMapLight};
-use bevy::pbr::AtmosphereSettings;
+use bevy::camera_controller::free_camera::FreeCameraPlugin;
 use bevy::prelude::*;
-use bevy::render::render_resource::TextureUsages;
-use bevy::solari::prelude::{RaytracingMesh3d, SolariLighting, SolariPlugins};
+use bevy::solari::prelude::SolariPlugins;
+use noolith_game::installs;
+use noolith_game::settings;
 
 #[cfg(feature = "dlss")]
-use bevy::anti_alias::dlss::{
-    Dlss, DlssProjectId, DlssRayReconstructionFeature, DlssRayReconstructionSupported,
-};
+use bevy::anti_alias::dlss::DlssProjectId;
 
-use scene::LevelScene;
+use level::{LevelPlugin, Rendering};
+use loading::{LevelChoice, LoadingPlugin};
+use menu::MenuPlugin;
+use shell::{Shell, ShellPlugin};
+use ui::UiStylePlugin;
 
-const USAGE: &str = "usage: noolith-bevy <converted game folder> <level> [--raster]
-  such as: noolith-bevy ConvertedData/cop_original zaton
+const USAGE: &str = "usage: noolith-bevy [--raster] [--data <folder>] [<game> <level>]
+       noolith-bevy [--raster] <converted game folder> <level>
+  such as: noolith-bevy cop_original zaton
+  --data    the folder of the converted games (ConvertedData)
   --raster  draw with Bevy's ordinary lighting, for a GPU without ray tracing";
 
+/// Where the game is: Noolith's menu, a level loading, or a level.
+#[derive(States, Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum AppState {
+    #[default]
+    Menu,
+    Loading,
+    Playing,
+}
+
 /// What the command line asks for.
-#[derive(Debug, PartialEq)]
+#[derive(Debug, Default, PartialEq)]
 struct Options {
-    root: PathBuf,
-    level: String,
+    data_root: Option<PathBuf>,
+    /// A game's name or a converted game's folder, and a level of it.
+    level: Option<(String, String)>,
     raster: bool,
 }
 
 /// The command line's options, or what is wrong with them. `Ok(None)` when it
 /// asks for help.
 fn options(args: impl IntoIterator<Item = String>) -> Result<Option<Options>, String> {
+    let mut options = Options::default();
     let mut places = Vec::new();
-    let mut raster = false;
-    for arg in args {
+    let mut args = args.into_iter();
+    while let Some(arg) = args.next() {
         match arg.as_str() {
-            "--raster" => raster = true,
+            "--raster" => options.raster = true,
+            "--data" => {
+                let folder = args.next().ok_or("--data needs a folder")?;
+                options.data_root = Some(PathBuf::from(folder));
+            }
             "--help" | "-h" => return Ok(None),
             flag if flag.starts_with("--") => return Err(format!("unknown option {flag}")),
             _ => places.push(arg),
@@ -58,27 +89,35 @@ fn options(args: impl IntoIterator<Item = String>) -> Result<Option<Options>, St
     }
     let mut places = places.into_iter();
     match (places.next(), places.next(), places.next()) {
-        (Some(root), Some(level), None) => Ok(Some(Options {
-            root: PathBuf::from(root),
-            level,
-            raster,
-        })),
-        (_, _, Some(extra)) => Err(format!("unexpected {extra}")),
-        _ => Err("a converted game folder and a level, please".to_owned()),
+        (None, _, _) => {}
+        (Some(place), Some(level), None) => options.level = Some((place, level)),
+        (_, _, Some(extra)) => return Err(format!("unexpected {extra}")),
+        (Some(_), None, _) => return Err("a game and a level, please".to_owned()),
     }
+    Ok(Some(options))
 }
 
-/// The level, until it is spawned.
-#[derive(Resource)]
-struct Level(Option<LevelScene>);
-
-/// Where the view starts and the sun shines from, with how it's drawn.
-#[derive(Resource, Clone, Copy)]
-struct View {
-    sun: Vec3,
-    min: Vec3,
-    max: Vec3,
-    raster: bool,
+/// The level to load for a game's name (a folder of the data root) or a
+/// converted game's folder.
+fn choice(place: &str, level: &str, data_root: &Path) -> LevelChoice {
+    let folder = Path::new(place);
+    if place.contains(['/', '\\']) || folder.is_dir() {
+        let game = folder.file_name().map_or_else(
+            || place.to_owned(),
+            |name| name.to_string_lossy().into_owned(),
+        );
+        LevelChoice {
+            game,
+            game_dir: folder.to_path_buf(),
+            level: level.to_owned(),
+        }
+    } else {
+        LevelChoice {
+            game: place.to_owned(),
+            game_dir: data_root.join(place),
+            level: level.to_owned(),
+        }
+    }
 }
 
 // Identifies Noolith to NVIDIA's driver, as DLSS asks of every program.
@@ -98,29 +137,14 @@ fn main() -> AppExit {
             return AppExit::error();
         }
     };
-    let scene = match scene::load(&options.root, &options.level) {
-        Ok(scene) => scene,
-        Err(error) => {
-            eprintln!("{error}");
-            return AppExit::error();
-        }
-    };
-    for problem in &scene.problems {
-        eprintln!("warning: {problem}");
-    }
-    println!(
-        "{}: {} pieces of {} meshes, {} textures",
-        scene.name,
-        scene.pieces.len(),
-        scene.meshes.len(),
-        scene.images.len()
-    );
-    let view = View {
-        sun: scene.sun,
-        min: scene.min,
-        max: scene.max,
-        raster: options.raster,
-    };
+    let data_root = options
+        .data_root
+        .clone()
+        .unwrap_or_else(installs::default_data_root);
+    let start = options
+        .level
+        .as_ref()
+        .map(|(place, level)| choice(place, level, &data_root));
 
     let mut app = App::new();
     // DLSS has to know the program before the renderer starts.
@@ -129,7 +153,7 @@ fn main() -> AppExit {
     app.add_plugins((
         DefaultPlugins.set(WindowPlugin {
             primary_window: Some(Window {
-                title: format!("Noolith: {}", scene.name),
+                title: "Noolith".to_owned(),
                 ..default()
             }),
             ..default()
@@ -139,116 +163,27 @@ fn main() -> AppExit {
     if !options.raster {
         app.add_plugins(SolariPlugins);
     }
-    app.insert_resource(Level(Some(scene)))
-        .insert_resource(view)
-        .add_systems(Startup, (spawn_level, spawn_view))
-        .run()
-}
-
-/// Gives the level's meshes, images and materials to Bevy, and spawns every
-/// piece. Under Solari, the pieces it can trace rays against are added to its
-/// scene too.
-fn spawn_level(
-    mut commands: Commands,
-    mut level: ResMut<Level>,
-    view: Res<View>,
-    mut mesh_assets: ResMut<Assets<Mesh>>,
-    mut image_assets: ResMut<Assets<Image>>,
-    mut material_assets: ResMut<Assets<StandardMaterial>>,
-) {
-    let Some(scene) = level.0.take() else {
-        return;
-    };
-    let images: Vec<Handle<Image>> = scene
-        .images
-        .into_iter()
-        .map(|image| image_assets.add(image))
-        .collect();
-    let looks: Vec<(Handle<StandardMaterial>, bool)> = scene
-        .looks
-        .iter()
-        .map(|look| (material_assets.add(look.material(&images)), look.traced()))
-        .collect();
-    let meshes: Vec<Handle<Mesh>> = scene
-        .meshes
-        .into_iter()
-        .map(|mesh| mesh_assets.add(mesh))
-        .collect();
-    for piece in scene.pieces {
-        let (material, traced) = &looks[piece.look];
-        let mesh = &meshes[piece.mesh];
-        let mut entity = commands.spawn((
-            Mesh3d(mesh.clone()),
-            MeshMaterial3d(material.clone()),
-            piece.transform,
+    info!("Noolith: converted games in {}", data_root.display());
+    app.insert_resource(Shell::new(settings::default_path(), data_root))
+        .insert_resource(Rendering {
+            raster: options.raster,
+        })
+        .add_plugins((
+            UiStylePlugin,
+            ShellPlugin,
+            MenuPlugin,
+            LoadingPlugin,
+            LevelPlugin,
         ));
-        if *traced && !view.raster {
-            entity.insert(RaytracingMesh3d(mesh.clone()));
+    match start {
+        Some(choice) => {
+            app.insert_resource(choice).insert_state(AppState::Loading);
+        }
+        None => {
+            app.init_state::<AppState>();
         }
     }
-}
-
-/// The sun, the sky, and a free camera above the middle of the level, looking
-/// down into it.
-fn spawn_view(
-    mut commands: Commands,
-    view: Res<View>,
-    mut media: ResMut<Assets<ScatteringMedium>>,
-    #[cfg(feature = "dlss")] dlss: Option<Res<DlssRayReconstructionSupported>>,
-) {
-    commands.spawn((
-        DirectionalLight {
-            // The sun above the air: the atmosphere takes off what it scatters.
-            illuminance: light_consts::lux::RAW_SUNLIGHT,
-            // Solari traces the sun's shadows itself.
-            shadow_maps_enabled: view.raster,
-            ..default()
-        },
-        Transform::default().looking_to(view.sun, Vec3::Y),
-    ));
-    commands.spawn(Atmosphere::earth(
-        media.add(ScatteringMedium::earth(256, 256)),
-    ));
-
-    let centre = (view.min + view.max) / 2.0;
-    let size = (view.max - view.min).max(Vec3::splat(1.0));
-    let eye = Vec3::new(
-        centre.x,
-        view.max.y + size.y.max(20.0),
-        centre.z + size.z * 0.25,
-    );
-    let mut camera = commands.spawn((
-        Camera3d::default(),
-        Transform::from_translation(eye).looking_at(centre, Vec3::Y),
-        // Far enough to see across a level (X-Ray's are a few km).
-        Projection::from(PerspectiveProjection {
-            far: 5000.0,
-            ..default()
-        }),
-        FreeCamera {
-            walk_speed: 10.0,
-            run_speed: 60.0,
-            ..default()
-        },
-        AtmosphereSettings::default(),
-        // The sky lights the shadows, under Solari too.
-        AtmosphereEnvironmentMapLight::default(),
-        // Bright enough for sunlight.
-        Exposure { ev100: 13.0 },
-    ));
-    if !view.raster {
-        camera.insert((
-            SolariLighting::default(),
-            // Solari writes the view as storage, and draws without MSAA.
-            CameraMainTextureUsages::default().with(TextureUsages::STORAGE_BINDING),
-            Msaa::Off,
-        ));
-        // Ray Reconstruction denoises Solari's lighting, where the GPU has it.
-        #[cfg(feature = "dlss")]
-        if dlss.is_some() {
-            camera.insert(Dlss::<DlssRayReconstructionFeature>::default());
-        }
-    }
+    app.run()
 }
 
 #[cfg(test)]
@@ -261,17 +196,34 @@ mod tests {
 
     #[test]
     fn the_command_line() {
+        assert_eq!(options(args("")), Ok(Some(Options::default())));
         assert_eq!(
-            options(args("ConvertedData/cop_original zaton --raster")),
+            options(args(
+                "--raster --data D:/Noolith/ConvertedData cop_original zaton"
+            )),
             Ok(Some(Options {
-                root: PathBuf::from("ConvertedData/cop_original"),
-                level: "zaton".to_owned(),
+                data_root: Some(PathBuf::from("D:/Noolith/ConvertedData")),
+                level: Some(("cop_original".to_owned(), "zaton".to_owned())),
                 raster: true,
             }))
         );
         assert_eq!(options(args("--help")), Ok(None));
-        assert!(options(args("ConvertedData/cop_original")).is_err());
+        assert!(options(args("cop_original")).is_err());
         assert!(options(args("a b c")).is_err());
         assert!(options(args("a b --fast")).is_err());
+        assert!(options(args("--data")).is_err());
+    }
+
+    #[test]
+    fn a_game_by_name_or_by_folder() {
+        let root = Path::new("/data");
+        let named = choice("cop_original", "zaton", root);
+        assert_eq!(named.game_dir, PathBuf::from("/data/cop_original"));
+        let folder = choice("D:/Noolith/ConvertedData/soc_original", "l01_escape", root);
+        assert_eq!(folder.game, "soc_original");
+        assert_eq!(
+            folder.game_dir,
+            PathBuf::from("D:/Noolith/ConvertedData/soc_original")
+        );
     }
 }

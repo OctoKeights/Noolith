@@ -343,7 +343,14 @@ fn sun_direction(unreal: Option<[f32; 3]>) -> Vec3 {
 /// Reads a level of a converted game folder ("ConvertedData/cop_original")
 /// whole: every cell, and every tree where it stands. The collision cells are
 /// left out: nothing walks yet.
-pub fn load(root: &Path, level: &str) -> Result<LevelScene, LoadError> {
+///
+/// `progress` hears of each stage ("cells", "trees") with the items done and
+/// how many there are.
+pub fn load(
+    root: &Path,
+    level: &str,
+    progress: &dyn Fn(&str, usize, usize),
+) -> Result<LevelScene, LoadError> {
     let folder = root.join("levels").join(level);
     let manifest_path = folder.join("level.json");
     let bytes =
@@ -384,7 +391,9 @@ pub fn load(root: &Path, level: &str) -> Result<LevelScene, LoadError> {
     };
 
     // The cells' vertices are where they stand in the level.
-    for cell in &manifest.cells {
+    let cells = manifest.cells.len();
+    for (done, cell) in manifest.cells.iter().enumerate() {
+        progress("cells", done, cells);
         for (mesh, look) in builder.nmesh(&folder, &cell.mesh) {
             builder.scene.pieces.push(Piece {
                 mesh,
@@ -396,8 +405,11 @@ pub fn load(root: &Path, level: &str) -> Result<LevelScene, LoadError> {
     if builder.scene.pieces.is_empty() {
         return Err(LoadError::Empty(manifest_path));
     }
+    progress("cells", cells, cells);
     // A tree type's mesh is read once, for every tree of it.
-    for trees in &manifest.trees {
+    let kinds = manifest.trees.len();
+    for (done, trees) in manifest.trees.iter().enumerate() {
+        progress("trees", done, kinds);
         if trees.instances.is_empty() {
             continue;
         }
@@ -414,6 +426,7 @@ pub fn load(root: &Path, level: &str) -> Result<LevelScene, LoadError> {
         }
     }
 
+    progress("trees", kinds, kinds);
     let missing = std::mem::take(&mut builder.missing_textures);
     if !missing.is_empty() {
         let shown: Vec<&str> = missing.iter().take(5).map(String::as_str).collect();

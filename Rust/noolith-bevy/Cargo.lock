@@ -3933,6 +3933,7 @@ version = "0.1.0"
 dependencies = [
  "bevy",
  "noolith-data",
+ "noolith-game",
 ]
 
 [[package]]
@@ -3943,6 +3944,13 @@ dependencies = [
  "rustb-vorbis",
  "rustbcx",
  "theora-rs",
+]
+
+[[package]]
+name = "noolith-game"
+version = "0.1.0"
+dependencies = [
+ "noolith-data",
 ]
 
 [[package]]

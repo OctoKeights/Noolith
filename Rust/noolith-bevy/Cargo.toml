@@ -16,6 +16,7 @@ publish = false
 # Bevy's default features, with Solari's raytraced lighting and the free camera.
 bevy = { version = "0.20", features = ["bevy_solari", "free_camera"] }
 noolith-data = { path = "../noolith-data" }
+noolith-game = { path = "../noolith-game" }
 
 [features]
 # NVIDIA's DLSS Ray Reconstruction, to denoise Solari's lighting on an RTX GPU (Vulkan only).
