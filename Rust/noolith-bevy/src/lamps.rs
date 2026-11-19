@@ -7,6 +7,7 @@
 //! lamp is a small glowing ball that isn't drawn, only traced, giving off as
 //! much light. Bevy's lights fall off with the square of the distance, X-Ray's
 //! as 1 - d^2 / range^2; they are made as bright halfway to the lamp's range.
+//! The lamps' intensity is in the sun's units, lux (see `level::SUN_LUX`).
 
 use std::f32::consts::PI;
 
@@ -18,15 +19,12 @@ use noolith_game::lamps::Lamp;
 
 use crate::{AppState, space};
 
-/// Bevy's illuminance (lux) of one of Unreal's units: Unreal's sun gave 10
-/// lux for a weather sun colour of 1 (`noolith.SunIntensity`), and the sun
-/// here is Bevy's raw sunlight, so the lamps keep their brightness next to
-/// it.
-pub const UNREAL_LUX: f32 = light_consts::lux::RAW_SUNLIGHT / 10.0;
-
-/// The glowing ball a lamp is under Solari: an octahedron this far from its
-/// middle to its corners (m).
-const BALL: f32 = 0.08;
+/// The glowing ball a lamp is under Solari: an octahedron whose corners are
+/// this share of the lamp's range from its middle, within these sizes (m).
+/// A bigger lamp has a bigger ball, so that its glow stays within what
+/// Solari's half floats hold.
+const BALL: f32 = 0.02;
+const BALL_SIZES: (f32, f32) = (0.05, 0.5);
 
 /// A lamp of the level, as worked out from the game's.
 #[derive(Component, Clone, Debug)]
@@ -46,8 +44,16 @@ impl Plugin for LampsPlugin {
 /// (1/2)^4)^2.
 pub fn lumens(lamp: &Lamp) -> f32 {
     let half = lamp.range / 100.0 / 2.0;
-    let illuminance = lamp.intensity * UNREAL_LUX * 0.75;
+    let illuminance = lamp.intensity * 0.75;
     illuminance * 4.0 * PI * half * half / (1.0f32 - 0.0625).powi(2)
+}
+
+/// A lamp's glowing ball under Solari: its size (m) and the radiance of its
+/// surface (nits). A Lambertian glow gives off pi x radiance x its area.
+pub fn glow(lamp: &Lamp) -> (f32, f32) {
+    let size = (lamp.range / 100.0 * BALL).clamp(BALL_SIZES.0, BALL_SIZES.1);
+    let area = 4.0 * 3f32.sqrt() * size * size;
+    (size, lumens(lamp) / (PI * area))
 }
 
 /// The lamps, where they are. Switched off or black ones give no light, so
@@ -59,7 +65,7 @@ pub fn spawn_lamps(
     meshes: &mut Assets<Mesh>,
     materials: &mut Assets<StandardMaterial>,
 ) {
-    let ball = (!raster).then(|| meshes.add(octahedron(BALL)));
+    let ball = (!raster).then(|| meshes.add(octahedron(1.0)));
     for lamp in lamps.iter().filter(|lamp| lamp.visible) {
         let at = Transform::from_translation(space::position(lamp.position));
         let colour = Color::linear_rgb(lamp.colour[0], lamp.colour[1], lamp.colour[2]);
@@ -80,9 +86,7 @@ pub fn spawn_lamps(
                 ));
             }
             Some(ball) => {
-                // A Lambertian glow gives off pi x radiance x its area.
-                let area = 4.0 * 3f32.sqrt() * BALL * BALL;
-                let radiance = lumens(lamp) / (PI * area);
+                let (size, radiance) = glow(lamp);
                 let glow = materials.add(StandardMaterial {
                     base_color: Color::BLACK,
                     emissive: (colour.to_linear() * radiance).with_alpha(1.0),
@@ -91,7 +95,7 @@ pub fn spawn_lamps(
                 commands.spawn((
                     RaytracingMesh3d(ball.clone()),
                     MeshMaterial3d(glow),
-                    at,
+                    at.with_scale(Vec3::splat(size)),
                     LevelLamp(lamp.clone()),
                     DespawnOnExit(AppState::Playing),
                 ));
@@ -193,8 +197,24 @@ mod tests {
         let lamp = Lamp::new(0, &light, LampSettings::default(), 1.0, true);
         // Bevy's, at 5 m: lumens / (4 pi 25) x (1 - (1/2)^4)^2.
         let bevy = lumens(&lamp) / (4.0 * PI * 25.0) * (1.0f32 - 0.0625).powi(2);
-        let unreal = 5.0 * UNREAL_LUX * 0.75;
+        let unreal = 5.0 * 0.75;
         assert!((bevy / unreal - 1.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn glows_fit_in_half_floats() {
+        // The brightest lamps (the game's colour 4, Lamp brightness 5), from
+        // 1 to 50 m of range.
+        for range in [100.0, 400.0, 1000.0, 3000.0, 5000.0] {
+            let light = LevelLight {
+                color: [4.0; 3],
+                range,
+                ..LevelLight::default()
+            };
+            let lamp = Lamp::new(0, &light, LampSettings::default(), 1.0, true);
+            let (_, radiance) = glow(&lamp);
+            assert!(radiance < 65504.0 / 2.0, "{range}: {radiance}");
+        }
     }
 
     #[test]

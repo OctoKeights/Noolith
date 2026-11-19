@@ -1,8 +1,9 @@
 //! A loaded level on screen: its pieces given to Bevy (and to Solari), the
 //! sun, the sky and a free camera, and the corner showing which level it is
 //! with the way back to the menu. The level's part of what Unreal's
-//! NoolithLevelActor.cpp built (the cells, trees, materials and lamps so far),
-//! and the level picker of NoolithLevelMenu.cpp, on the `unreal-last` branch.
+//! NoolithLevelActor.cpp built (the cells, trees, materials, lamps and grass
+//! so far), and the level picker of NoolithLevelMenu.cpp, on the
+//! `unreal-last` branch.
 //!
 //! Unreal's picker was a drop-down of every converted level; here the corner
 //! has the menu button, and the menu's Play page lists the levels. Everything
@@ -21,11 +22,22 @@ use bevy::ui_widgets::{Activate, observe};
 #[cfg(feature = "dlss")]
 use bevy::anti_alias::dlss::{Dlss, DlssRayReconstructionFeature, DlssRayReconstructionSupported};
 
+use crate::grass::LevelGrass;
 use crate::lamps;
 use crate::loading::LevelChoice;
 use crate::materials::{self, Drawn, MaterialAssets, Raster};
 use crate::scene::LevelScene;
 use crate::{AppState, ui};
+
+/// The sun's illuminance: Unreal's noolith.SunIntensity, 10 lux for the
+/// weather's sun colour of 1 (NoolithEnvironment.cpp). The game's lights are
+/// all in these units: a lamp of colour 1 lights as much as 5 lux.
+pub const SUN_LUX: f32 = 10.0;
+
+/// The exposure for that sun: as bright as Bevy's raw sunlight at an EV100
+/// of 13, which this sun is 2^13.7 times dimmer than. (Unreal adapted to the
+/// light as the eye does, with a bias of -0.5 stops.)
+pub const EV100: f32 = -0.67;
 
 /// How the game draws: Solari's path tracing, or Bevy's ordinary lighting
 /// (`--raster`).
@@ -132,6 +144,13 @@ fn spawn_level(
             ));
         }
     }
+    if let Some(grass) = scene.grass {
+        commands.insert_resource(LevelGrass::new(
+            grass,
+            &images,
+            &mut material_assets.standard,
+        ));
+    }
     lamps::spawn_lamps(
         &mut commands,
         &scene.lamps,
@@ -152,7 +171,7 @@ fn spawn_view(
     commands.spawn((
         DirectionalLight {
             // The sun above the air: the atmosphere takes off what it scatters.
-            illuminance: light_consts::lux::RAW_SUNLIGHT,
+            illuminance: SUN_LUX,
             // Solari traces the sun's shadows itself.
             shadow_maps_enabled: view.raster,
             ..default()
@@ -188,8 +207,7 @@ fn spawn_view(
         AtmosphereSettings::default(),
         // The sky lights the shadows, under Solari too.
         AtmosphereEnvironmentMapLight::default(),
-        // Bright enough for sunlight.
-        Exposure { ev100: 13.0 },
+        Exposure { ev100: EV100 },
         DespawnOnExit(AppState::Playing),
     ));
     if !view.raster {
