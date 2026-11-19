@@ -5,8 +5,8 @@ script export of the engine are written with: https://github.com/OpenXRay/luabin
 commit 8da131b830f2615115c65438d48ac52cb9b7fa00 (the one xray-16 uses), MIT licence (LICENSE).
 
 - `luabind/` - its headers, unchanged.
-- `src/` - its sources (without `headertest.cpp`); NoolithScript compiles them through
-  `Source/NoolithScript/Private/Luabind/*.cpp`, one file each, with Unreal's warnings off.
+- `src/` - its sources (without `headertest.cpp`), compiled by the C++ script harness
+  (`Converter/ScriptHarness`).
 
 One change of Noolith's, marked "Noolith:": a call of a C++ class (or of a script class built on
 one) that matches none of its constructors raises an error (`class_rep::constructor_dispatcher`,

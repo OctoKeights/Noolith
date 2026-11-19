@@ -53,7 +53,7 @@
   combat) is plain C++ with no Unreal types: `Converter/NoolithData` (built on its own for the
   tests; compiled into Unreal through one-line wrappers, `Source/NoolithData/Private/
   NoolithData_<Name>.cpp`, one per library source) and the script engine's
-  `Source/NoolithScript/Private/Core`. The Unreal modules only turn their results into Unreal
+  `Converter/ScriptCore`. The Unreal modules only turn their results into Unreal
   objects. Ports name the OpenXRay class or function they come from.
 - Anything in a NoolithData header that an Unreal module uses must be `NOOLITH_DATA_API`.
 - X-Ray space is left-handed, Y up, metres; Unreal space is (z, x, y) x 100 cm. Convert with the

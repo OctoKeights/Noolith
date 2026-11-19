@@ -1,5 +1,5 @@
 //! What the engine gives the scripts, the port of
-//! `Source/NoolithScript/Private/Core`'s exports, begun: so far the `vector`
+//! `Converter/ScriptCore`'s exports, begun: so far the `vector`
 //! class.
 
 use crate::engine_class::ScriptClass;

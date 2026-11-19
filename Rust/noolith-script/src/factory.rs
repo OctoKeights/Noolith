@@ -1,5 +1,5 @@
 //! X-Ray's `CObjectFactory` as far as the scripts see it, the port of
-//! `Source/NoolithScript/Private/Core/ObjectFactory.cpp` (OpenXRay
+//! `Converter/ScriptCore/ObjectFactory.cpp` (OpenXRay
 //! xrServerEntities/object_factory*.cpp): the engine's classes, the script
 //! classes the class registrators add, and the clsid table (each class's index
 //! in clsid order).

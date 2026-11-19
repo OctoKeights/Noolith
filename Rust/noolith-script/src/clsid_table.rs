@@ -1,5 +1,5 @@
 //! The engine's classes as clsid and script name, from
-//! `Source/NoolithScript/Private/Core/ClsidTable.inc` (OpenXRay
+//! `Converter/ScriptCore/ClsidTable.inc` (OpenXRay
 //! xrServerEntities/object_factory_register.cpp, the Call of Pripyat set: what
 //! `CObjectFactory::register_classes` adds outside a dedicated server).
 

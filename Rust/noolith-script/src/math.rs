@@ -1,5 +1,5 @@
 //! X-Ray's vector as the scripts use it, the port of `Fvector` in
-//! `Source/NoolithScript/Private/Core/ScriptMath.h` (xrCore `_vector3d.h`).
+//! `Converter/ScriptCore/ScriptMath.h` (xrCore `_vector3d.h`).
 //! Single precision, as the engine's is.
 
 use std::f32::consts::FRAC_PI_2;

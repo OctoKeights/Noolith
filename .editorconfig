@@ -11,11 +11,7 @@ indent_size = 4
 
 # The plain C++ libraries (the converter's NoolithData and its tests, the script engine's core):
 # four spaces.
-[Converter/**.{cpp,h}]
-indent_style = space
-indent_size = 4
-
-[Source/NoolithScript/Private/Core/**.{cpp,h,inc}]
+[Converter/**.{cpp,h,inc}]
 indent_style = space
 indent_size = 4
 

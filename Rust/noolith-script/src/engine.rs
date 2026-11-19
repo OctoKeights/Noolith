@@ -1,5 +1,5 @@
 //! The script engine: the games' scripts found, loaded as X-Ray loads them, and
-//! run. It is the port of `Source/NoolithScript/Private/Core/ScriptEngine.cpp`,
+//! run. It is the port of `Converter/ScriptCore/ScriptEngine.cpp`,
 //! begun (OpenXRay xrScriptEngine/script_engine.cpp). A script file is a
 //! namespace, loaded the first time something reads a global of its name.
 //!

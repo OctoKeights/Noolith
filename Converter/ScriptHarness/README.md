@@ -1,7 +1,7 @@
 # NoolithScriptHarness
 
-The games' own scripts run outside Unreal: the script engine (`Source/NoolithScript/Private/Core`)
-with luabind, LuaJIT and NoolithData, driven the way `UNoolithScriptSubsystem` drives it. The
+The games' own scripts run on the C++ script engine (`Converter/ScriptCore`) with luabind, LuaJIT
+and NoolithData, driven the way Unreal's `UNoolithScriptSubsystem` drove it. The
 engine starts, a new game is made, the actor's object is spawned where the game puts it, and then
 the actor and the A-Life simulation get frames (33 ms each). At the end it reports:
 
@@ -21,7 +21,7 @@ is committed: it runs on a converted game folder on your own machine.
 
 Off by default; turn on `NOOLITH_BUILD_SCRIPT_HARNESS` in the converter's CMake project.
 
-**Windows (Visual Studio 2022):** LuaJIT comes from `Source/ThirdParty/LuaJIT` (its sources and
+**Windows (Visual Studio 2022):** LuaJIT comes from `ThirdParty/LuaJIT` (its sources and
 `lib/Win64/lj_vm.lib`), nothing else is needed. From a Developer Command Prompt in `Converter`:
 
 ```
@@ -32,7 +32,7 @@ cmake --build build --config Release --target NoolithScriptHarness
 Not yet tried with MSVC: it was written and checked with g++ on Linux.
 
 **Linux:** the repository's LuaJIT interpreter is Windows-only, so build OpenXRay's LuaJIT at the
-commit `Source/ThirdParty/LuaJIT/README.md` names (outside the repository) and give its static
+commit `ThirdParty/LuaJIT/README.md` names (outside the repository) and give its static
 library. From the repository's root:
 
 ```

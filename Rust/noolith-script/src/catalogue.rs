@@ -1,5 +1,5 @@
 //! The engine's script API as the game itself lists it, the port of
-//! `Source/NoolithScript/Private/Core/Catalogue.cpp`.
+//! `Converter/ScriptCore/Catalogue.cpp`.
 //! gamedata\scripts\lua_help.script, written by the original engine, names
 //! every class, constant and function it exports to Lua.
 //!

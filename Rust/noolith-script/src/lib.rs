@@ -1,5 +1,5 @@
 //! The games' script engine in Rust: LuaJIT through its C interface, with
-//! nothing between, the port of `Source/NoolithScript/Private/Core`, begun. The
+//! nothing between, the port of `Converter/ScriptCore`, begun. The
 //! games' scripts are LuaJIT's Lua 5.1 and rely on luabind's class system,
 //! which is written here rather than taken from a crate
 //! (`docs/RUST_REWRITE.md`, stage 2).

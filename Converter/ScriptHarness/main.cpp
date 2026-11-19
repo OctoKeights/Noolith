@@ -1,5 +1,5 @@
-// NoolithScriptHarness: runs a converted game's scripts outside Unreal, the way
-// UNoolithScriptSubsystem drives the script engine (Source/NoolithScript/Private/Core): the
+// NoolithScriptHarness: runs a converted game's scripts the way Unreal's
+// UNoolithScriptSubsystem drove the script engine (Converter/ScriptCore): the
 // engine's start, a new game, the actor's object, then frames of the actor and the A-Life
 // simulation. It reports the new game, the people and monsters that came online, the tasks and
 // news, who will talk, the script errors and the engine functions the scripts asked for that

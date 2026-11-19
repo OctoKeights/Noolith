@@ -122,9 +122,9 @@ if(WIN32)
     target_link_libraries(NoolithData PRIVATE advapi32)
 endif()
 
-# Videos (.ogm): libtheora's decoder and libogg, with the headers kept in Source/ThirdParty/Theora.
+# Videos (.ogm): libtheora's decoder and libogg, with the headers kept in ThirdParty/Theora.
 # On Windows the prebuilt static libraries there; elsewhere the system's, when installed.
-set(NOOLITH_THEORA_DIR ${CMAKE_CURRENT_SOURCE_DIR}/../../Source/ThirdParty/Theora)
+set(NOOLITH_THEORA_DIR ${CMAKE_CURRENT_SOURCE_DIR}/../../ThirdParty/Theora)
 if(WIN32 AND CMAKE_SIZEOF_VOID_P EQUAL 8)
     set(NOOLITH_THEORA_LIBS ${NOOLITH_THEORA_DIR}/lib/Win64/libtheora_static.lib ${NOOLITH_THEORA_DIR}/lib/Win64/libogg_static.lib)
 else()

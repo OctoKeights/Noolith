@@ -7,8 +7,9 @@ MIT licence (`COPYRIGHT`).
 The fork adds `lj_allow_escape_sequences`, which X-Ray uses to read strings the way the original
 scripts were written for (an unknown escape such as `\s` is kept as the letter).
 
-Built by the NoolithScript module (`Source/NoolithScript/Private/NoolithLuaJit.c` compiles
-`src/ljamalg.c`), with the interpreter from `lib/Win64/lj_vm.lib`.
+On Windows x64, `src/ljamalg.c` is compiled with the interpreter from `lib/Win64/lj_vm.lib`:
+by the C++ script harness (`Converter/ScriptHarness`) and, before it was removed, by Unreal's
+NoolithScript module.
 
 ## Generated files
 

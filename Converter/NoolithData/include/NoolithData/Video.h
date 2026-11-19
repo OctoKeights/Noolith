@@ -6,7 +6,7 @@
 // powers of two, the video in the top-left corner: the UI's texture rects count texels of it).
 // A "<name>#alpha.ogm" next to a video carries its alpha, as brightness.
 //
-// Built with libtheora's decoder and libogg (Source/ThirdParty/Theora). Without them
+// Built with libtheora's decoder and libogg (ThirdParty/Theora). Without them
 // (NOOLITH_WITH_THEORA 0) Open fails and nothing else changes.
 
 #include "NoolithData/Export.h"

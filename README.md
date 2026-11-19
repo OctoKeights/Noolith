@@ -58,7 +58,7 @@ and the script harness on Call of Pripyat). More detail:
 How the code is split: X-Ray's behaviour (reading the games' data and configs, and the games' own
 logic and maths: weather, particles, scripts, and later A-Life and AI) lives in plain C++ libraries
 with no Unreal types, which build and are tested outside Unreal too: `Converter/NoolithData` and the
-script engine's `Source/NoolithScript/Private/Core`. Unreal is the front end: it draws, simulates
+script engine's `Converter/ScriptCore`. Unreal is the front end: it draws, simulates
 physics, plays sound and handles input and UI, and the Unreal code only turns what the libraries
 work out into Unreal objects (lights, fog, materials, actors).
 
@@ -71,9 +71,9 @@ work out into Unreal objects (lights, fog, materials, actors).
 | `Converter/NoolithData/.../Ui` | X-Ray's UI (xrUICore): the window classes laid out from the games' `ui\*.xml`, their texture descriptions, fonts, string table and the main menu, producing a draw list; `Source/Noolith/NoolithGameUi` draws it with Slate |
 | `Source/NoolithGpu` | Graphics-card passes: texture enhancing, grass placement, the particle simulation |
 | `Source/NoolithScript` | Script engine: LuaJIT and luabind running the game's own scripts the way X-Ray does (`Private/Core`: the port of X-Ray's script engine and its script functions, the server entities and the A-Life simulator) |
-| `Source/ThirdParty/LuaJIT` | OpenXRay's LuaJIT (sources, and its interpreter built for Windows x64) |
-| `Source/ThirdParty/luabind` | OpenXRay's luabind (sources), the C++/Lua binding the engine's script functions are written with |
-| `Source/ThirdParty/Theora` | libtheora and libogg (headers, and static libraries for Windows x64 from OpenXRay), playing the games' `.ogm` videos |
+| `ThirdParty/LuaJIT` | OpenXRay's LuaJIT (sources, and its interpreter built for Windows x64) |
+| `ThirdParty/luabind` | OpenXRay's luabind (sources), the C++/Lua binding the engine's script functions are written with |
+| `ThirdParty/Theora` | libtheora and libogg (headers, and static libraries for Windows x64 from OpenXRay), playing the games' `.ogm` videos |
 | `Converter` | `NoolithData`, the plain C++ library: the games' formats and configs (X-Ray's ini reader), conversion, weather, particles; also a command-line converter and tests (see `Converter/README.md`) |
 | `Config` | Project settings |
 | `ConvertedData/` | Output of the asset converter (git-ignored, never committed) |

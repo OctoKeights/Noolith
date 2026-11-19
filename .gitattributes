@@ -11,5 +11,5 @@
 *.uasset binary
 *.umap   binary
 
-# Prebuilt libraries (Source/ThirdParty).
+# Prebuilt libraries (ThirdParty).
 *.lib binary

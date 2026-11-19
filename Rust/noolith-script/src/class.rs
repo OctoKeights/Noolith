@@ -1,5 +1,5 @@
 //! luabind's class system as the games' scripts see it: the port of the Lua
-//! side of `Source/ThirdParty/luabind` (`open.cpp`, `create_class.cpp`,
+//! side of `ThirdParty/luabind` (`open.cpp`, `create_class.cpp`,
 //! `class_rep.cpp`, `object_rep.cpp` and `class_registry.cpp`).
 //!
 //! ```lua
