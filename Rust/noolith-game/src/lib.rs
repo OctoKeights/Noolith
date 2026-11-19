@@ -17,11 +17,13 @@
 //! - [`materials`]: what a converted material is drawn with;
 //! - [`lamps`]: the level's lamps;
 //! - [`surfaces`]: the game materials of the level's collision, and the
-//!   surface under a point.
+//!   surface under a point;
+//! - [`grass`]: the level's grass placed round the camera.
 
 #![forbid(unsafe_code)]
 
 pub mod games;
+pub mod grass;
 pub mod installs;
 pub mod lamps;
 pub mod materials;
