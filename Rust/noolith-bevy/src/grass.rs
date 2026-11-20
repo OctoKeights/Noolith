@@ -6,8 +6,9 @@
 //! mesh; here they're one mesh, built when the block is made. Grass is
 //! alpha-tested and seen from both sides, lit as the ground it grows from:
 //! its normal points up, on both sides, and it has no highlight (a highlight
-//! along the blades turns whole fields white towards the sun). Swaying in the
-//! wind isn't ported yet.
+//! along the blades turns whole fields white towards the sun). Under Solari
+//! the rays are traced against it too, alpha-tested, so it casts shadows.
+//! Swaying in the wind isn't ported yet.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
@@ -18,6 +19,7 @@ use bevy::light::NotShadowCaster;
 use bevy::mesh::{Indices, PrimitiveTopology};
 use bevy::prelude::*;
 use bevy::render::render_resource::Face;
+use bevy::solari::prelude::RaytracingMesh3d;
 use bevy::tasks::futures::check_ready;
 use bevy::tasks::{AsyncComputeTaskPool, Task};
 use noolith_data::mesh::Mesh as Nmesh;
@@ -70,6 +72,8 @@ pub struct LevelGrass {
     generation: u32,
     /// The spacing the blocks were made at.
     density: f32,
+    /// Drawn with Bevy's own lighting (else Solari's, which traces it).
+    raster: bool,
 }
 
 impl LevelGrass {
@@ -95,6 +99,7 @@ impl LevelGrass {
             pending: HashSet::new(),
             generation: 0,
             density: 0.0,
+            raster: true,
         }
     }
 
@@ -119,6 +124,7 @@ impl LevelGrass {
         raster: bool,
     ) {
         self.clear(commands);
+        self.raster = raster;
         let images = &self.images;
         self.materials = self
             .textures
@@ -211,21 +217,23 @@ fn place_grass(
             if stale || !level.pending.contains(&key) {
                 continue;
             }
+            let raster = level.raster;
             let entities = block
                 .into_iter()
                 .filter_map(|(object, mesh)| {
                     let material = level.materials.get(object)?.as_ref()?;
-                    Some(
-                        commands
-                            .spawn((
-                                Mesh3d(meshes.add(mesh)),
-                                MeshMaterial3d(material.clone()),
-                                Transform::IDENTITY,
-                                NotShadowCaster,
-                                DespawnOnExit(AppState::Playing),
-                            ))
-                            .id(),
-                    )
+                    let mesh = meshes.add(mesh);
+                    let mut entity = commands.spawn((
+                        Mesh3d(mesh.clone()),
+                        MeshMaterial3d(material.clone()),
+                        Transform::IDENTITY,
+                        NotShadowCaster,
+                        DespawnOnExit(AppState::Playing),
+                    ));
+                    if !raster {
+                        entity.insert(RaytracingMesh3d(mesh));
+                    }
+                    Some(entity.id())
                 })
                 .collect();
             level.blocks.insert(key, entities);
@@ -334,6 +342,12 @@ fn block_mesh(object: &Nmesh, instances: &[GrassInstance]) -> Option<Mesh> {
         .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, positions)
         .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, vec![[0.0f32, 1.0, 0.0]; count])
         .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, uvs)
+        // Solari traces only meshes with tangents; it has no bump map to
+        // turn by them.
+        .with_inserted_attribute(
+            Mesh::ATTRIBUTE_TANGENT,
+            vec![[1.0f32, 0.0, 0.0, 1.0]; count],
+        )
         .with_inserted_indices(Indices::U32(indices)),
     )
 }
@@ -375,6 +389,8 @@ mod tests {
         // The second blade 1 m further forward: Bevy's -Z.
         assert_eq!(positions[3], [0.0, 0.0, -1.0]);
         assert_eq!(positions[5], [0.0, 0.4, -1.0]);
+        // With tangents, for Solari to trace it.
+        assert!(mesh.attribute(Mesh::ATTRIBUTE_TANGENT).is_some());
         assert!(block_mesh(&blade, &[]).is_none());
     }
 }

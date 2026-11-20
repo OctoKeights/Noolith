@@ -100,11 +100,12 @@ pub struct TerrainLook {
 }
 
 impl Look {
-    /// Whether Solari traces rays against it. Its materials have no alpha, so
-    /// an alpha-tested or see-through piece would block light as a solid
-    /// card: those are drawn, and lit, but cast no shadows yet.
+    /// Whether Solari traces rays against it: solid pieces, and alpha-tested
+    /// ones (leaves, fences), which Noolith's Solari tests as Bevy's raster
+    /// does (patched/bevy_solari/NOOLITH.md). A see-through piece would block
+    /// light as a solid card: those are drawn, and lit, but cast no shadows.
     pub fn traced(&self) -> bool {
-        self.blend == Blend::Opaque
+        matches!(self.blend, Blend::Opaque | Blend::Mask)
     }
 }
 

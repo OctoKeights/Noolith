@@ -37,6 +37,11 @@ by Solari, Bevy's real-time path tracer.
   - `avian3d` (https://github.com/avianphysics/avian), the physics (Sam's choice over Rapier,
     19 November): its bodies and colliders are Bevy components, it is released with Bevy, and
     it has the move-and-slide a walking player needs. The level's collision so far.
+  - Bevy's own `bevy_solari`, patched: a copy of it in `Rust/noolith-bevy/patched/bevy_solari`
+    (Sam's call, 20 November, over a fork of its own), taken in place of the crates.io one.
+    Bevy's Solari traces only solid surfaces, so leaves and grass cast no shadows under path
+    tracing; the patch gives its rays the alpha test Bevy's raster has. Its `NOOLITH.md` says
+    what's changed, and how to move it to a new Bevy.
 - **Checks:**
   - `.github/workflows/bevy.yml` builds `noolith-bevy`, lints it and runs its tests on every
     push, then draws the test level and the menu on Mesa's CPU Vulkan and puts the
@@ -349,14 +354,16 @@ Solari is still experimental, so some of what's missing is Bevy's and some is th
   level, which was too bright on the games' levels (Sam's call, 20 November 2026).
 - **Leaves:** under Solari they don't let light through (its lighting is deferred, and
   Bevy's deferred buffers don't keep it).
-- **See-through surfaces under Solari:** leaves, grass, fences and the rest of the
-  alpha-tested surfaces cast no shadows and bounce no light: Solari traces only opaque
-  surfaces (it builds its scene with no alpha test), so they're left out of what it traces.
+- **See-through surfaces under Solari:** alpha-blended ones (smoke, dirty glass) cast no
+  shadows and bounce no light: Solari traces them as solid or not at all, so they're left out.
+  Alpha-tested ones (leaves, grass, fences) are traced with their alpha test, in Noolith's
+  patched Solari, on Vulkan and DirectX 12 (on Metal, they'd be traced solid).
 - **Water:** what's under it is coloured as through 1.5 m of water, not by its real depth
   as Unreal's single layer water did. On CI's CPU renderer the pond came out dark and
   opaque, so the bottom seen through it is still to be checked on a GPU.
-- **Grass:** it doesn't sway in the wind yet. Under Bevy's own lighting all of it casts
-  shadows, not only the 25 m round the camera that Unreal's did (Sam's call).
+- **Grass:** it doesn't sway in the wind yet. All of it casts shadows, not only the 25 m round
+  the camera that Unreal's did (Sam's call): under Bevy's own lighting from the sun's shadow
+  map, under Solari traced with its alpha test, which costs the rays more where it's dense.
 - **Shininess:** Unreal's `noolith.Matte` was on by default, so surfaces are fully matte, as
   they were there, and the Shininess setting changes nothing until it is turned off. The
   torch's and the lamps' own materials are matte too. Water and glass keep their
