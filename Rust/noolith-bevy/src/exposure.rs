@@ -10,19 +10,20 @@
 //! either side of the light the camera's fixed exposure makes 1: down to the
 //! dimmest light Unreal's histogram took (2^-8 cd/m²), which nights near.
 //!
-//! Where it brings the average light is X-Ray's own brightness. Unreal
+//! Where it brings the average light is set from X-Ray's own brightness. Unreal
 //! brought it to 18% grey, then half a stop below (noolith.Exposure's
 //! default), under a sky dome pi / 10 as bright as this one. Here that made
 //! an afternoon on the test level look like dusk, its grass and sky over two
 //! stops darker than X-Ray draws them. So the average goes to 0.6 (about 1.7
 //! stops above 18% grey), which brings them to about 55% and 70% grey on
-//! screen, as on X-Ray's; Bevy brings it to 1, so its compensation is
-//! log2(0.6). The Exposure setting moves it from there, as noolith.Exposure
-//! did.
+//! screen, as on X-Ray's. On the games' own levels that was too bright, so
+//! they're drawn at half that (Sam's call, 20 November 2026): the average
+//! goes to 0.3, and Bevy brings it to 1, so its compensation is log2(0.3).
+//! The Exposure setting moves it from there, as noolith.Exposure did.
 //!
-//! With Eye adaptation off, the camera keeps its fixed exposure, the
-//! setting's stops added. The tonemapping that follows is ACES, as Unreal's
-//! filmic tonemapper's is (`level.rs`).
+//! With Eye adaptation off, the camera keeps its fixed exposure, halved the
+//! same way, the setting's stops added. The tonemapping that follows is
+//! ACES, as Unreal's filmic tonemapper's is (`level.rs`).
 
 use bevy::camera::Exposure;
 use bevy::curve::LinearSpline;
@@ -35,8 +36,11 @@ use crate::AppState;
 use crate::level::{EV100, LevelPart};
 use crate::shell::Shell;
 
-/// Where eye adaptation brings the average light: X-Ray's brightness.
+/// X-Ray's brightness: where eye adaptation brought the average light.
 const AVERAGE: f32 = 0.6;
+
+/// How bright the levels are drawn, of X-Ray's brightness.
+const BRIGHTNESS: f32 = 0.5;
 
 pub struct ExposurePlugin;
 
@@ -73,7 +77,7 @@ fn constant(stops: f32) -> AutoExposureCompensationCurve {
 
 /// The compensation for the player's stops.
 fn compensation_for(bias: f32) -> f32 {
-    AVERAGE.log2() + bias
+    (AVERAGE * BRIGHTNESS).log2() + bias
 }
 
 /// The level's camera, with its exposure and eye adaptation.
@@ -103,7 +107,12 @@ fn adapt_exposure(
             curve
         }
     };
-    let fixed = if adapting { EV100 } else { EV100 - bias };
+    // A higher EV100 is darker.
+    let fixed = if adapting {
+        EV100
+    } else {
+        EV100 - BRIGHTNESS.log2() - bias
+    };
     for (camera, mut exposure, adaptation) in &mut cameras {
         if exposure.ev100 != fixed {
             exposure.ev100 = fixed;
@@ -128,9 +137,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_average_goes_to_x_rays_brightness_and_the_players_stops() {
+    fn the_average_goes_to_half_x_rays_brightness_and_the_players_stops() {
         // Bevy brings the average light to 2^compensation.
-        assert!((compensation_for(0.0).exp2() - 0.6).abs() < 1e-6);
-        assert!((compensation_for(-1.0).exp2() - 0.3).abs() < 1e-6);
+        assert!((compensation_for(0.0).exp2() - 0.3).abs() < 1e-6);
+        assert!((compensation_for(-1.0).exp2() - 0.15).abs() < 1e-6);
     }
 }

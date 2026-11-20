@@ -148,8 +148,9 @@ When the game no longer needs the comparisons with the C++, the C++ core goes (S
       maps each frame for the view and for the light (`sky.rs`, `shaders/sky.wesl`), and the
       fog, Bevy's under its own lighting and a pass of our own under Solari (`fog.rs`);
     - Unreal's eye adaptation (`exposure.rs`): Bevy's auto exposure set as Unreal's was,
-      bringing the average light to X-Ray's own brightness (Unreal's 18% grey less half a
-      stop made an afternoon look like dusk here), moved by the Exposure setting (Unreal's
+      bringing the average light to half X-Ray's own brightness (Unreal's 18% grey less half
+      a stop made an afternoon look like dusk here; X-Ray's full brightness was too bright on
+      the games' levels), moved by the Exposure setting (Unreal's
       `noolith.Exposure`), and ACES tonemapping, which Unreal's filmic tonemapper follows.
       With Eye adaptation off the exposure is fixed;
     - Noolith's settings over the level (Escape), with Path tracing among them: the level is
@@ -344,8 +345,8 @@ Solari is still experimental, so some of what's missing is Bevy's and some is th
   ambient sounds come with the sound (stage 5). The sky lights the level as Unreal's sky
   light took it from its dome: 2 x the hemisphere colour times the sky. A sky or fog of 1
   is as bright as a white surface in a sun of 1, as on X-Ray's screen; Unreal's sky dome
-  was pi / 10 as bright. The eye adaptation's brightness is set from X-Ray's look of the
-  test level, not yet checked on the games' levels.
+  was pi / 10 as bright. The eye adaptation's brightness is half X-Ray's look of the test
+  level, which was too bright on the games' levels (Sam's call, 20 November 2026).
 - **Leaves:** under Solari they don't let light through (its lighting is deferred, and
   Bevy's deferred buffers don't keep it).
 - **Water:** what's under it is coloured as through 1.5 m of water, not by its real depth
