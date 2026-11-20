@@ -29,6 +29,9 @@
 - `Rust/noolith-bevy` is a workspace of its own, because Bevy comes from crates.io. Where
   crates.io can't be reached, `.github/workflows/bevy.yml` is what builds and tests it: push,
   then fix what it reports. A crate added to it is named, with why, in the plan.
+- `Rust/noolith-bevy/patched/bevy_solari` is Bevy's Solari, patched for Noolith (alpha-tested
+  surfaces in its ray tracing): a change to it is marked `Noolith:` and listed in its
+  `NOOLITH.md`, which also says how to move it to a new Bevy.
 - `Rust/noolith-ffi` is the C interface Unreal was to use. Its logic moves into the core as the
   port needs it; when nothing is left in it, it goes.
 

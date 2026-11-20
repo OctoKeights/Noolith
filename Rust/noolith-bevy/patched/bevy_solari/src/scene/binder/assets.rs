@@ -4,8 +4,9 @@ use super::{
     StandardMaterialAssets,
 };
 use bevy_asset::AssetId;
-use bevy_color::{ColorToComponents, LinearRgba};
+use bevy_color::{Alpha, ColorToComponents, LinearRgba};
 use bevy_image::Image;
+use bevy_material::AlphaMode;
 use bevy_math::Vec3;
 use bevy_pbr::StandardMaterial;
 use bevy_platform::collections::{HashMap, HashSet};
@@ -38,8 +39,21 @@ pub struct GpuMaterial {
     perceptual_roughness: f32,
     emissive: Vec3,
     metallic: f32,
-    _padding: Vec3,
+    // Noolith: the alpha test of an `AlphaMode::Mask` material, in what was padding. A
+    // surface is there where the base colour's alpha times its texture's is at least the
+    // cutoff; a cutoff of 0 is no test.
+    alpha: f32,
+    alpha_cutoff: f32,
+    _padding: f32,
     reflectance: f32,
+}
+
+/// Noolith: the alpha below which an `AlphaMode::Mask` material isn't there, else 0 (no test).
+fn cutoff_of(alpha_mode: AlphaMode) -> f32 {
+    match alpha_mode {
+        AlphaMode::Mask(cutoff) => cutoff.max(f32::MIN_POSITIVE),
+        _ => 0.0,
+    }
 }
 
 impl_atomic_pod!(GpuMaterial, GpuMaterialBlob);
@@ -51,6 +65,8 @@ pub struct AssetState {
     pub material_slots: SlotAllocator<AssetId<StandardMaterial>>,
     material_textures: HashMap<AssetId<StandardMaterial>, MaterialTextures>,
     pub emissive_materials: HashSet<AssetId<StandardMaterial>>,
+    /// Noolith: materials with an alpha test, whose instances the rays may pass through.
+    pub alpha_tested_materials: HashSet<AssetId<StandardMaterial>>,
     /// Materials to retry because at least one required texture is not on the GPU yet.
     unresolved_materials: HashSet<AssetId<StandardMaterial>>,
     /// Bound images whose replacement GPU data has not landed yet.
@@ -65,6 +81,7 @@ impl AssetState {
             material_slots: SlotAllocator::new(),
             material_textures: HashMap::default(),
             emissive_materials: HashSet::default(),
+            alpha_tested_materials: HashSet::default(),
             unresolved_materials: HashSet::default(),
             pending_texture_updates: HashSet::default(),
         }
@@ -191,6 +208,8 @@ impl AssetState {
         let slot = self.material_slots.get_or_allocate(material_id);
         let emissive = material.emissive.to_vec3();
         let is_emissive = emissive != Vec3::ZERO;
+        let alpha_cutoff = cutoff_of(material.alpha_mode);
+        let is_alpha_tested = alpha_cutoff > 0.0;
         self.materials.grow_and_set(
             slot,
             GpuMaterial {
@@ -203,7 +222,9 @@ impl AssetState {
                 emissive,
                 metallic: material.metallic.clamp(0.0, 1.0),
                 reflectance: material.reflectance,
-                _padding: Vec3::ZERO,
+                alpha: material.base_color.alpha(),
+                alpha_cutoff,
+                _padding: 0.0,
             },
         );
 
@@ -212,7 +233,12 @@ impl AssetState {
         } else {
             self.emissive_materials.remove(&material_id)
         };
-        if !was_resolved || was_emissive != is_emissive {
+        let was_alpha_tested = if is_alpha_tested {
+            !self.alpha_tested_materials.insert(material_id)
+        } else {
+            self.alpha_tested_materials.remove(&material_id)
+        };
+        if !was_resolved || was_emissive != is_emissive || was_alpha_tested != is_alpha_tested {
             instances.invalidate_material(material_id);
         }
     }
@@ -251,6 +277,7 @@ impl AssetState {
         self.release_material_textures(material_id);
         self.material_textures.remove(&material_id);
         self.emissive_materials.remove(&material_id);
+        self.alpha_tested_materials.remove(&material_id);
         instances.invalidate_material(material_id);
     }
 

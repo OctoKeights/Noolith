@@ -26,6 +26,8 @@ bevy_derive = { version = "0.20.1" }
 bevy_diagnostic = { version = "0.20.1" }
 bevy_ecs = { version = "0.20.1" }
 bevy_light = { version = "0.20.1" }
+# Noolith: for `AlphaMode`, the alpha test (NOOLITH.md).
+bevy_material = { version = "0.20.1" }
 bevy_shader = { version = "0.20.1" }
 bevy_math = { version = "0.20.1" }
 bevy_mesh = { version = "0.20.1" }

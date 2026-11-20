@@ -48,7 +48,11 @@ struct Material {
     perceptual_roughness: f32,
     emissive: vec3<f32>,
     metallic: f32,
-    _padding: vec3<f32>,
+    // Noolith: an alpha-tested material's base colour alpha and cutoff (0: no test), in what
+    // was padding (GpuMaterial in binder/assets.rs).
+    alpha: f32,
+    alpha_cutoff: f32,
+    _padding: f32,
     reflectance: f32,
 }
 
@@ -103,11 +107,18 @@ const RAY_T_MAX = 100000.0f;
 
 const RAY_NO_CULL = 0xFFu;
 
+// Noolith: the rays pass through alpha-tested surfaces where their alpha test fails. Their
+// instances are non-opaque (binder/setup_tlas_instances.wesl), so traversal stops at each of
+// their triangles it meets as a candidate, which is committed only if its texel is there.
 fn trace_ray(ray_origin: vec3<f32>, ray_direction: vec3<f32>, ray_t_min: f32, ray_t_max: f32, ray_flag: u32) -> RayIntersection {
     let ray = RayDesc(ray_flag, RAY_NO_CULL, ray_t_min, ray_t_max, ray_origin, ray_direction);
     var rq: ray_query;
     rayQueryInitialize(&rq, tlas, ray);
-    rayQueryProceed(&rq);
+    while rayQueryProceed(&rq) {
+        if passes_alpha_test(rayQueryGetCandidateIntersection(&rq)) {
+            rayQueryConfirmIntersection(&rq);
+        }
+    }
     return rayQueryGetCommittedIntersection(&rq);
 }
 
@@ -115,8 +126,31 @@ fn trace_ray_previous_frame(ray_origin: vec3<f32>, ray_direction: vec3<f32>, ray
     let ray = RayDesc(ray_flag, RAY_NO_CULL, ray_t_min, ray_t_max, ray_origin, ray_direction);
     var rq: ray_query;
     rayQueryInitialize(&rq, previous_frame_tlas, ray);
-    rayQueryProceed(&rq);
+    while rayQueryProceed(&rq) {
+        if passes_alpha_test(rayQueryGetCandidateIntersection(&rq)) {
+            rayQueryConfirmIntersection(&rq);
+        }
+    }
     return rayQueryGetCommittedIntersection(&rq);
+}
+
+// Noolith: whether a candidate triangle is there where the ray meets it: its material's base
+// colour alpha times its texture's alpha at that point is at least the cutoff, as Bevy's
+// AlphaMode::Mask has it. Sampled at the top mip, as the rest of Solari's textures are.
+fn passes_alpha_test(candidate: RayIntersection) -> bool {
+    let material = materials[material_ids[candidate.instance_custom_data]];
+    if material.alpha_cutoff <= 0.0 {
+        return true;
+    }
+    var alpha = material.alpha;
+    if material.base_color_texture_id != TEXTURE_MAP_NONE {
+        let vertices = load_vertices(geometry_ids[candidate.instance_custom_data], candidate.primitive_index);
+        let barycentrics = vec3(1.0 - candidate.barycentrics.x - candidate.barycentrics.y, candidate.barycentrics);
+        let uv = mat3x2(vertices[0].uv, vertices[1].uv, vertices[2].uv) * barycentrics;
+        let id = material.base_color_texture_id;
+        alpha *= textureSampleLevel(textures[id], samplers[id], uv, 0.0).a;
+    }
+    return alpha >= material.alpha_cutoff;
 }
 
 fn sample_texture(id: u32, uv: vec2<f32>) -> vec3<f32> {
