@@ -26,6 +26,9 @@ pub const BLOCK_SIZE: f32 = BLOCK_SLOTS as f32 * SLOT_SIZE;
 /// How long blocks may take to make in a frame, seconds.
 pub const BUILD_BUDGET: f64 = 0.004;
 
+/// The farthest the grass casts shadows, m: as far as it's ever drawn.
+pub const MAX_SHADOW_DISTANCE: f32 = 300.0;
+
 /// The player's settings for the grass, and Unreal's console variables for
 /// its shadows.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -36,11 +39,12 @@ pub struct GrassSettings {
     /// The spacing, m, as the game's r__detail_density (Grass spacing; 0.2
     /// dense to 0.6 sparse).
     pub density: f32,
-    /// `noolith.GrassShadows`: the grass near the camera casts shadows (the
-    /// game's r2_sun_details).
+    /// `noolith.GrassShadows`: the grass casts shadows (the game's
+    /// r2_sun_details).
     pub shadows: bool,
-    /// `noolith.GrassShadowDistance`, m: the game draws grass into the sun's
-    /// near cascade only.
+    /// `noolith.GrassShadowDistance`, m: how far the grass casts shadows.
+    /// The game drew grass into the sun's near cascade only, and Unreal to
+    /// 25 m; here all of it does (Sam's call, 20 November 2026).
     pub shadow_distance: f32,
 }
 
@@ -50,7 +54,7 @@ impl Default for GrassSettings {
             distance: 60.0,
             density: 0.3,
             shadows: true,
-            shadow_distance: 25.0,
+            shadow_distance: MAX_SHADOW_DISTANCE,
         }
     }
 }
@@ -169,11 +173,10 @@ impl Grass {
         };
         let distance = |point: [f32; 2]| (point[0] - camera[0]).hypot(point[1] - camera[1]);
 
-        // Shadows near the camera only: shadows from every blade out to the
-        // draw distance cost far more than they show. A block switches on
-        // inside the distance and off a quarter of a block beyond it, so it
-        // doesn't flip back and forth at the edge.
-        let near = settings.shadow_distance.clamp(0.0, 300.0) * 100.0;
+        // Shadows within their distance. A block switches on inside it and
+        // off a quarter of a block beyond it, so it doesn't flip back and
+        // forth at the edge.
+        let near = settings.shadow_distance.clamp(0.0, MAX_SHADOW_DISTANCE) * 100.0;
         for (key, shadows) in &mut self.blocks {
             let min = [key.0 as f32 * BLOCK_SIZE, key.1 as f32 * BLOCK_SIZE];
             let closest = [
@@ -298,10 +301,25 @@ mod tests {
         for &key in &changes.wanted {
             grass.blocks.insert(key, false);
         }
-        // Near enough for shadows.
+        // All of it casts shadows.
+        let wanted = changes.wanted.len();
         let changes = grass.update([800.0, 800.0, 0.0], settings);
         assert!(changes.wanted.is_empty());
+        assert_eq!(changes.shadows.len(), wanted);
+        assert!(changes.shadows.iter().all(|&(_, on)| on));
+        // Or near the camera only.
+        for shadows in grass.blocks.values_mut() {
+            *shadows = false;
+        }
+        let changes = grass.update(
+            [800.0, 800.0, 0.0],
+            GrassSettings {
+                shadow_distance: 1.0,
+                ..settings
+            },
+        );
         assert!(changes.shadows.contains(&((0, 0), true)));
+        assert!(changes.shadows.len() < wanted);
         assert!(changes.dropped.is_empty());
         // Far away: everything dropped, and new blocks wanted there.
         let changes = grass.update([12000.0, 12000.0, 0.0], settings);
