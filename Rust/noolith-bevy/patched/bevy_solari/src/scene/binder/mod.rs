@@ -222,6 +222,9 @@ fn write_sparse_buffers(
     if bindings.tlas.uses_raw_build() {
         instances.blas_refs.grow(1);
         instances.blas_refs.write_buffers(device, queue);
+        // Noolith: the instance flags, read beside the references.
+        instances.instance_flags.grow(1);
+        instances.instance_flags.write_buffers(device, queue);
     }
 
     let lights = &mut bindings.lights;

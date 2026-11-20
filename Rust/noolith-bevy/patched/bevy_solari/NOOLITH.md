@@ -21,10 +21,13 @@ Every change is marked `Noolith:` in a comment.
     cutoff (0 for no test), in what was padding, so its size and layout don't change; the
     alpha-tested materials are tracked, as the emissive ones are, and their instances updated
     when a material becomes alpha-tested or stops being.
-  - `scene/binder/instances.rs`: an alpha-tested instance's acceleration structure reference
-    has its lowest bit set (the addresses are 256-byte aligned, so it is otherwise 0).
-  - `scene/binder/setup_tlas_instances.wesl`: that bit becomes the instance's
-    `FORCE_NO_OPAQUE` flag (0x8 on Vulkan and DirectX 12 alike).
+  - `scene/binder/instances.rs`: each slot has instance flags too, in a buffer beside its
+    acceleration structure reference: `FORCE_NO_OPAQUE` (0x8 on Vulkan and DirectX 12 alike)
+    for an alpha-tested instance. (Not a spare bit of the reference: on Mesa's lavapipe the
+    addresses are only 64-byte aligned.)
+  - `scene/binder/setup_tlas_instances.wesl`, `scene/binder/tlas.rs`, `scene/binder/mod.rs`,
+    `scene/binder/bind_group.rs`: the TLAS instance setup reads the flags as its fourth
+    binding, and they're uploaded with the references.
   - `scene/bindings.wesl`: `trace_ray` and `trace_ray_previous_frame` confirm a candidate
     triangle only where the base colour's alpha times its texture's at that point is at least
     the cutoff (`passes_alpha_test`), sampled at the top mip as Solari's other textures are.

@@ -58,26 +58,12 @@ pub struct GpuBlasRef(u64);
 
 impl GpuBlasRef {
     const NONE: Self = Self(0);
-
-    /// Noolith: set in the lowest bit of an instance's reference when its material has an alpha
-    /// test. Acceleration structures are 256-byte aligned, so the bit is otherwise 0; the TLAS
-    /// instance setup clears it and gives the instance `FORCE_NO_OPAQUE` instead, so the rays
-    /// stop at the instance's triangles only where `trace_ray`'s alpha test lets them.
-    const ALPHA_TESTED: u64 = 1;
-
-    fn new(address: u64, alpha_tested: bool) -> Self {
-        debug_assert_eq!(
-            address & 0xFF,
-            0,
-            "acceleration structure addresses are 256-byte aligned"
-        );
-        if alpha_tested {
-            Self(address | Self::ALPHA_TESTED)
-        } else {
-            Self(address)
-        }
-    }
 }
+
+/// Noolith: a slot's TLAS instance flags, for its instance's top byte. An instance whose
+/// material has an alpha test is `FORCE_NO_OPAQUE` (0x8 on Vulkan and DirectX 12 alike), so the
+/// rays stop at its triangles only where `trace_ray`'s alpha test lets them.
+const INSTANCE_FORCE_NO_OPAQUE: u32 = 0x8;
 
 impl_atomic_pod!(GpuInstanceGeometryIds, GpuInstanceGeometryIdsBlob);
 impl_atomic_pod!(GpuTransform, GpuTransformBlob);
@@ -105,6 +91,9 @@ pub struct InstanceState {
     pub geometry_ids: AtomicSparseBufferVec<GpuInstanceGeometryIds>,
     pub material_ids: AtomicSparseBufferVec<u32>,
     pub blas_refs: AtomicSparseBufferVec<GpuBlasRef>,
+    /// Noolith: each slot's TLAS instance flags (`INSTANCE_FORCE_NO_OPAQUE`), which the raw
+    /// TLAS build's instance setup writes beside its acceleration structure reference.
+    pub instance_flags: AtomicSparseBufferVec<u32>,
     pub slots: IndexAllocator,
     records: EntityHashMap<Instance>,
     pub live_count: u32,
@@ -123,6 +112,7 @@ impl InstanceState {
             geometry_ids: storage_buffer("solari_geometry_ids"),
             material_ids: storage_buffer("solari_material_ids"),
             blas_refs: storage_buffer("solari_blas_refs"),
+            instance_flags: storage_buffer("solari_instance_flags"),
             slots: IndexAllocator::new(),
             records: EntityHashMap::default(),
             live_count: 0,
@@ -250,6 +240,7 @@ impl InstanceState {
         self.transforms.grow(len);
         self.previous_frame_transforms.grow(len);
         self.blas_refs.grow(len);
+        self.instance_flags.grow(len);
     }
 
     fn refresh_instance(
@@ -362,7 +353,15 @@ impl InstanceState {
             .assets
             .alpha_tested_materials
             .contains(&instance.material);
-        self.set_blas_ref(slot, GpuBlasRef::new(blas_address, alpha_tested));
+        self.instance_flags.grow_and_set(
+            slot,
+            if alpha_tested {
+                INSTANCE_FORCE_NO_OPAQUE
+            } else {
+                0
+            },
+        );
+        self.set_blas_ref(slot, GpuBlasRef(blas_address));
 
         let is_emissive = inputs
             .assets

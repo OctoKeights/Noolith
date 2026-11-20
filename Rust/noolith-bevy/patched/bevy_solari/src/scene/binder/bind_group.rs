@@ -424,6 +424,10 @@ fn prepare_sparse_uploads(
         instances
             .blas_refs
             .prepare_to_populate_buffers(device, cache, jobs, groups, pipelines);
+        // Noolith: the instance flags, read beside the references.
+        instances
+            .instance_flags
+            .prepare_to_populate_buffers(device, cache, jobs, groups, pipelines);
     }
 
     let lights = &mut bindings.lights;

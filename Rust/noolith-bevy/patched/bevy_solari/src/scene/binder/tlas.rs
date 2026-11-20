@@ -41,6 +41,8 @@ impl FromWorld for TlasInstanceSetupPipeline {
                     storage_buffer_read_only_sized(false, None),
                     storage_buffer_read_only_sized(false, None),
                     storage_buffer_sized(false, None),
+                    // Noolith: each slot's instance flags.
+                    storage_buffer_read_only_sized(false, None),
                 ),
             ),
         );
@@ -113,7 +115,7 @@ pub struct TlasState {
     scratch_capacity: u64,
     scratch_sized_for: u32,
     pub instance_setup_bind_group: Option<BindGroup>,
-    instance_setup_buffer_ids: Option<[BufferId; 3]>,
+    instance_setup_buffer_ids: Option<[BufferId; 4]>,
 }
 
 impl TlasState {
@@ -231,16 +233,22 @@ impl TlasState {
         pipeline_cache: &PipelineCache,
         pipeline: &TlasInstanceSetupPipeline,
     ) {
-        let (Some(transforms), Some(blas_refs), Some(instances)) = (
+        let (Some(transforms), Some(blas_refs), Some(instance_flags), Some(instances)) = (
             instances.transforms.buffer(),
             instances.blas_refs.buffer(),
+            instances.instance_flags.buffer(),
             self.instance_descriptors.as_ref(),
         ) else {
             self.instance_setup_bind_group = None;
             return;
         };
 
-        let ids = [transforms.id(), blas_refs.id(), instances.id()];
+        let ids = [
+            transforms.id(),
+            blas_refs.id(),
+            instances.id(),
+            instance_flags.id(),
+        ];
         if self.instance_setup_bind_group.is_some() && self.instance_setup_buffer_ids == Some(ids) {
             return;
         }
@@ -253,6 +261,7 @@ impl TlasState {
                 transforms.as_entire_binding(),
                 blas_refs.as_entire_binding(),
                 instances.as_entire_binding(),
+                instance_flags.as_entire_binding(),
             )),
         ));
         self.instance_setup_buffer_ids = Some(ids);
