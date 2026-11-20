@@ -3,12 +3,16 @@
 //! M_NoolithGrass (NoolithMaterialBuilder.cpp), on the `unreal-last` branch.
 //!
 //! Unreal kept a block's instances of each detail object in an instanced
-//! mesh; here they're one mesh, built when the block is made. Grass is
+//! mesh; here a block's instances of every object with the same texture (a
+//! level's usually all share one) are one mesh, built when the block is made:
+//! one thing to draw, and for Solari one thing to trace, where a mesh for
+//! each object would have a dozen lying through one another. Grass is
 //! alpha-tested and seen from both sides, lit as the ground it grows from:
 //! its normal points up, on both sides, and it has no highlight (a highlight
 //! along the blades turns whole fields white towards the sun). Under Solari
-//! the rays are traced against it too, alpha-tested, so it casts shadows.
-//! Swaying in the wind isn't ported yet.
+//! the rays are traced against it too, alpha-tested, so it casts shadows;
+//! only then are its meshes made for tracing. Swaying in the wind isn't
+//! ported yet.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
@@ -43,9 +47,11 @@ struct GrassWork {
     grass: Grass,
     surfaces: Surfaces,
     objects: Vec<Option<(Nmesh, Option<usize>)>>,
+    /// The detail objects of each texture.
+    groups: Vec<Vec<usize>>,
 }
 
-/// Blocks made on another thread: each block's meshes, by detail object.
+/// Blocks made on another thread: each block's meshes, by texture.
 type MadeBlocks = Vec<(BlockKey, Vec<(usize, Mesh)>)>;
 
 /// The grass of the level on screen.
@@ -56,11 +62,11 @@ pub struct LevelGrass {
     /// (it was busy making more).
     forget: bool,
     images: Vec<Handle<Image>>,
-    /// Each detail object's texture, as a scene image (`None` for an object
-    /// that couldn't be made).
-    textures: Vec<Option<Option<usize>>>,
-    /// Each detail object's material, for the way the level is drawn now.
-    materials: Vec<Option<Handle<StandardMaterial>>>,
+    /// The detail objects' textures, as scene images (`None` for those
+    /// without one).
+    textures: Vec<Option<usize>>,
+    /// Each texture's material, for the way the level is drawn now.
+    materials: Vec<Handle<StandardMaterial>>,
     /// Each block's meshes.
     blocks: HashMap<BlockKey, Vec<Entity>>,
     /// The blocks being made, and the work making them.
@@ -80,16 +86,14 @@ impl LevelGrass {
     /// The grass, with the scene's images as handles, to be placed once
     /// `redraw` has given it its materials.
     pub fn new(scene: GrassScene, images: &[Handle<Image>]) -> LevelGrass {
+        let (textures, groups) = texture_groups(&scene.objects);
         LevelGrass {
-            textures: scene
-                .objects
-                .iter()
-                .map(|object| object.as_ref().map(|(_, image)| *image))
-                .collect(),
+            textures,
             work: Arc::new(Mutex::new(GrassWork {
                 grass: scene.grass,
                 surfaces: scene.surfaces,
                 objects: scene.objects,
+                groups,
             })),
             forget: false,
             images: images.to_vec(),
@@ -130,12 +134,8 @@ impl LevelGrass {
             .textures
             .iter()
             .map(|texture| {
-                let texture = texture
-                    .as_ref()?
-                    .and_then(|index| images.get(index))
-                    .cloned();
-                Some(assets.add(StandardMaterial {
-                    base_color_texture: texture,
+                assets.add(StandardMaterial {
+                    base_color_texture: texture.and_then(|index| images.get(index)).cloned(),
                     alpha_mode: AlphaMode::Mask(0.5),
                     perceptual_roughness: 1.0,
                     reflectance: 0.0,
@@ -144,10 +144,32 @@ impl LevelGrass {
                     cull_mode: None::<Face>,
                     opaque_render_method: materials::render_method(raster),
                     ..default()
-                }))
+                })
             })
             .collect();
     }
+}
+
+/// The detail objects' textures, and the objects of each (those that could
+/// be made), in the objects' order.
+fn texture_groups(
+    objects: &[Option<(Nmesh, Option<usize>)>],
+) -> (Vec<Option<usize>>, Vec<Vec<usize>>) {
+    let mut textures = Vec::new();
+    let mut groups: Vec<Vec<usize>> = Vec::new();
+    for (index, object) in objects.iter().enumerate() {
+        let Some((_, texture)) = object else {
+            continue;
+        };
+        match textures.iter().position(|of| of == texture) {
+            Some(group) => groups[group].push(index),
+            None => {
+                textures.push(*texture);
+                groups.push(vec![index]);
+            }
+        }
+    }
+    (textures, groups)
 }
 
 pub struct GrassPlugin;
@@ -220,8 +242,8 @@ fn place_grass(
             let raster = level.raster;
             let entities = block
                 .into_iter()
-                .filter_map(|(object, mesh)| {
-                    let material = level.materials.get(object)?.as_ref()?;
+                .filter_map(|(group, mesh)| {
+                    let material = level.materials.get(group)?;
                     let mesh = meshes.add(mesh);
                     let mut entity = commands.spawn((
                         Mesh3d(mesh.clone()),
@@ -280,6 +302,7 @@ fn place_grass(
     level.pending.extend(wanted.iter().copied());
     let work = Arc::clone(&level.work);
     let density = settings.density;
+    let traced = !level.raster;
     let task = AsyncComputeTaskPool::get().spawn(async move {
         let start = Instant::now();
         let mut made = Vec::new();
@@ -290,15 +313,22 @@ fn place_grass(
             grass,
             surfaces,
             objects,
+            groups,
         } = &mut *work;
         for key in wanted {
             let per_object = grass.build_block(key, density, surfaces);
-            let block = per_object
+            let block = groups
                 .iter()
                 .enumerate()
-                .filter_map(|(index, instances)| {
-                    let (object, _) = objects.get(index)?.as_ref()?;
-                    Some((index, block_mesh(object, instances)?))
+                .filter_map(|(group, members)| {
+                    let parts: Vec<(&Nmesh, &[GrassInstance])> = members
+                        .iter()
+                        .filter_map(|&index| {
+                            let (object, _) = objects.get(index)?.as_ref()?;
+                            Some((object, per_object.get(index)?.as_slice()))
+                        })
+                        .collect();
+                    Some((group, block_mesh(&parts, traced)?))
                 })
                 .collect();
             made.push((key, block));
@@ -311,45 +341,60 @@ fn place_grass(
     level.making = Some((task, level.generation));
 }
 
-/// A detail object's instances in a block as one mesh, in Bevy's space;
-/// `None` if there are none.
-fn block_mesh(object: &Nmesh, instances: &[GrassInstance]) -> Option<Mesh> {
-    if instances.is_empty() || object.indices.is_empty() {
+/// Detail objects' instances in a block as one mesh, in Bevy's space, each
+/// object with its instances; `None` if there are none. A `traced` mesh is
+/// one Solari traces rays against, as well as being drawn.
+fn block_mesh(parts: &[(&Nmesh, &[GrassInstance])], traced: bool) -> Option<Mesh> {
+    let count: usize = parts
+        .iter()
+        .map(|(object, instances)| object.vertices.len() * instances.len())
+        .sum();
+    let index_count: usize = parts
+        .iter()
+        .map(|(object, instances)| object.indices.len() * instances.len())
+        .sum();
+    if index_count == 0 {
         return None;
     }
-    let count = object.vertices.len() * instances.len();
     let mut positions = Vec::with_capacity(count);
     let mut uvs = Vec::with_capacity(count);
-    let mut indices = Vec::with_capacity(object.indices.len() * instances.len());
-    let (triangles, _) = object.indices.as_chunks::<3>();
-    for instance in instances {
-        let first = positions.len() as u32;
-        for vertex in &object.vertices {
-            positions.push(space::position(grass::place(instance, vertex.position)).to_array());
-            uvs.push(vertex.uv0);
-        }
-        // The .nmesh's clockwise triangles, counter-clockwise for Bevy (see
-        // space.rs).
-        for &[a, b, c] in triangles {
-            indices.extend([first + a, first + c, first + b]);
+    let mut indices = Vec::with_capacity(index_count);
+    for (object, instances) in parts {
+        let (triangles, _) = object.indices.as_chunks::<3>();
+        for instance in *instances {
+            let first = positions.len() as u32;
+            for vertex in &object.vertices {
+                let placed = grass::place(instance, vertex.position);
+                positions.push(space::position(placed).to_array());
+                uvs.push(vertex.uv0);
+            }
+            // The .nmesh's clockwise triangles, counter-clockwise for Bevy
+            // (see space.rs).
+            for &[a, b, c] in triangles {
+                indices.extend([first + a, first + c, first + b]);
+            }
         }
     }
-    Some(
-        Mesh::new(
-            PrimitiveTopology::TriangleList,
-            RenderAssetUsages::RENDER_WORLD,
-        )
-        .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, positions)
-        .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, vec![[0.0f32, 1.0, 0.0]; count])
-        .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, uvs)
-        // Solari traces only meshes with tangents; it has no bump map to
-        // turn by them.
-        .with_inserted_attribute(
+    let mut mesh = Mesh::new(
+        PrimitiveTopology::TriangleList,
+        RenderAssetUsages::RENDER_WORLD,
+    )
+    .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, positions)
+    .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, vec![[0.0f32, 1.0, 0.0]; count])
+    .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, uvs)
+    .with_inserted_indices(Indices::U32(indices));
+    // Solari builds what it traces (an acceleration structure) for every
+    // mesh that may be traced and has tangents, whether anything traces it
+    // or not: only the grass it traces is made so. It has no bump map to
+    // turn by the tangents.
+    mesh.enable_raytracing = traced;
+    if traced {
+        mesh.insert_attribute(
             Mesh::ATTRIBUTE_TANGENT,
             vec![[1.0f32, 0.0, 0.0, 1.0]; count],
-        )
-        .with_inserted_indices(Indices::U32(indices)),
-    )
+        );
+    }
+    Some(mesh)
 }
 
 #[cfg(test)]
@@ -377,11 +422,14 @@ mod tests {
             sun: 1.0,
             hemi: 1.0,
         };
-        let mesh = block_mesh(&blade, &[at(0.0), at(100.0)]).unwrap();
+        let two = [at(0.0), at(100.0)];
+        let one = [at(200.0)];
+        let parts: [(&Nmesh, &[GrassInstance]); 2] = [(&blade, &two), (&blade, &one)];
+        let mesh = block_mesh(&parts, true).unwrap();
         let Some(Indices::U32(indices)) = mesh.indices() else {
             panic!("not 32-bit indices");
         };
-        assert_eq!(indices, &[0, 2, 1, 3, 5, 4]);
+        assert_eq!(indices, &[0, 2, 1, 3, 5, 4, 6, 8, 7]);
         let positions = mesh
             .attribute(Mesh::ATTRIBUTE_POSITION)
             .and_then(|positions| positions.as_float3())
@@ -389,8 +437,23 @@ mod tests {
         // The second blade 1 m further forward: Bevy's -Z.
         assert_eq!(positions[3], [0.0, 0.0, -1.0]);
         assert_eq!(positions[5], [0.0, 0.4, -1.0]);
-        // With tangents, for Solari to trace it.
+        // With tangents, for Solari to trace it, and without when it isn't.
+        assert!(mesh.enable_raytracing);
         assert!(mesh.attribute(Mesh::ATTRIBUTE_TANGENT).is_some());
-        assert!(block_mesh(&blade, &[]).is_none());
+        let drawn = block_mesh(&parts, false).unwrap();
+        assert!(!drawn.enable_raytracing);
+        assert!(drawn.attribute(Mesh::ATTRIBUTE_TANGENT).is_none());
+        assert!(block_mesh(&[], true).is_none());
+        let none: [(&Nmesh, &[GrassInstance]); 1] = [(&blade, &[])];
+        assert!(block_mesh(&none, true).is_none());
+    }
+
+    #[test]
+    fn detail_objects_of_a_texture_are_drawn_together() {
+        let object = |texture: Option<usize>| Some((Nmesh::default(), texture));
+        let objects = [object(Some(4)), None, object(None), object(Some(4))];
+        let (textures, groups) = texture_groups(&objects);
+        assert_eq!(textures, [Some(4), None]);
+        assert_eq!(groups, [vec![0, 3], vec![2]]);
     }
 }
