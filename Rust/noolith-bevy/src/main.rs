@@ -26,6 +26,7 @@
 
 #![forbid(unsafe_code)]
 
+mod benchmark;
 mod environment;
 mod exposure;
 mod fog;
@@ -52,12 +53,14 @@ use std::path::{Path, PathBuf};
 use avian3d::prelude::PhysicsPlugins;
 use bevy::prelude::*;
 use bevy::solari::prelude::SolariPlugins;
+use bevy::window::PresentMode;
 use noolith_game::installs;
 use noolith_game::settings;
 
 #[cfg(feature = "dlss")]
 use bevy::anti_alias::dlss::DlssProjectId;
 
+use benchmark::{Benchmark, BenchmarkPlugin};
 use environment::EnvironmentPlugin;
 use exposure::ExposurePlugin;
 use fog::FogPlugin;
@@ -85,7 +88,10 @@ const USAGE: &str = "usage: noolith-bevy [--raster] [--data <folder>] [<game> <l
                                 (degrees right of looking along z, and up)
   --torch                       start with the torch switched on
   --screenshot <file.png>       save a screenshot of the level (or the menu), then quit
-  --screenshot-after <seconds>  how long after it shows (8)";
+  --screenshot-after <seconds>  how long after it shows (8)
+  --benchmark <seconds>         time the level's frames for so long, without waiting for the
+                                screen, log how fast they were and what the GPU spent on
+                                each pass, then quit";
 
 /// Where the game is: Noolith's menu, a level loading, or a level.
 #[derive(States, Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -109,6 +115,8 @@ struct Options {
     screenshot_after: Option<f32>,
     /// The torch starts switched on.
     torch: bool,
+    /// The seconds to time the level's frames for.
+    benchmark: Option<f32>,
 }
 
 /// The command line's options, or what is wrong with them. `Ok(None)` when it
@@ -150,6 +158,15 @@ fn options(args: impl IntoIterator<Item = String>) -> Result<Option<Options>, St
                     .ok_or_else(|| format!("--screenshot-after: {seconds} isn't seconds"))?;
                 options.screenshot_after = Some(seconds);
             }
+            "--benchmark" => {
+                let seconds = args.next().ok_or("--benchmark needs seconds")?;
+                let seconds = seconds
+                    .parse::<f32>()
+                    .ok()
+                    .filter(|seconds| *seconds > 0.0)
+                    .ok_or_else(|| format!("--benchmark: {seconds} isn't seconds"))?;
+                options.benchmark = Some(seconds);
+            }
             "--help" | "-h" => return Ok(None),
             flag if flag.starts_with("--") => return Err(format!("unknown option {flag}")),
             _ => places.push(arg),
@@ -161,6 +178,9 @@ fn options(args: impl IntoIterator<Item = String>) -> Result<Option<Options>, St
         (Some(place), Some(level), None) => options.level = Some((place, level)),
         (_, _, Some(extra)) => return Err(format!("unexpected {extra}")),
         (Some(_), None, _) => return Err("a game and a level, please".to_owned()),
+    }
+    if options.benchmark.is_some() && options.level.is_none() {
+        return Err("--benchmark needs a game and a level".to_owned());
     }
     Ok(Some(options))
 }
@@ -221,6 +241,12 @@ fn main() -> AppExit {
     app.add_plugins((DefaultPlugins.set(WindowPlugin {
         primary_window: Some(Window {
             title: "Noolith".to_owned(),
+            // A benchmark's frames don't wait for the screen.
+            present_mode: if options.benchmark.is_some() {
+                PresentMode::AutoNoVsync
+            } else {
+                PresentMode::default()
+            },
             ..default()
         }),
         ..default()
@@ -275,6 +301,10 @@ fn main() -> AppExit {
             },
         });
     }
+    if let Some(seconds) = options.benchmark {
+        app.insert_resource(Benchmark { seconds })
+            .add_plugins(BenchmarkPlugin);
+    }
     match start {
         Some(choice) => {
             app.insert_resource(choice).insert_state(AppState::Loading);
@@ -327,6 +357,12 @@ mod tests {
         assert_eq!(placed.camera, Some([1.0, 2.0, -3.0, 90.0, 10.5]));
         assert!(options(args("--camera 1,2,3")).is_err());
         assert!(options(args("--camera 1,2,3,a,b")).is_err());
+        let timed = options(args("--benchmark 20 test_game test"))
+            .unwrap()
+            .unwrap();
+        assert_eq!(timed.benchmark, Some(20.0));
+        assert!(options(args("--benchmark 20")).is_err());
+        assert!(options(args("--benchmark 0 test_game test")).is_err());
     }
 
     #[test]

@@ -260,6 +260,12 @@ converts from the command line too.
 The first build takes a while: Cargo builds Bevy. Problems with a level, such as missing
 textures (drawn grey), are in the log when it loads.
 
+`--benchmark <seconds>` with a level times its frames, to compare builds and settings on the
+same GPU (`benchmark.rs`): it runs the level for five seconds, times every frame for the
+seconds asked without waiting for the screen, then logs how fast they were and what the GPU
+spent on each pass (Solari's are `solari_lighting/...`), and quits. `--camera` gives it the
+same view each time.
+
 Controls:
 
 - The mouse looks round (the game holds the cursor; Escape lets it go, with the settings).

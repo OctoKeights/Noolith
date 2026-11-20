@@ -130,6 +130,20 @@ jobs:
           # The torch on the box, from 5 m.
           shot raster-torch --raster --torch --camera 0,1.6,2,0,0 test_game test
           shot solari-torch --torch --camera 0,1.6,2,0,0 test_game test
+          # A short benchmark, to see that it measures and quits: its numbers mean nothing here.
+          echo "::group::benchmark: the game's log"
+          if ! timeout 600 xvfb-run -a -s "-screen 0 1280x720x24" target/debug/noolith-bevy \
+              --data "$RUNNER_TEMP/testdata" --benchmark 2 test_game test 2>&1 |
+              tee "$RUNNER_TEMP/benchmark.log"; then
+            echo "::error::benchmark: the game didn't end as it should"
+            status=1
+          fi
+          echo "::endgroup::"
+          if grep -E "ERROR|panicked" "$RUNNER_TEMP/benchmark.log" ||
+              ! grep -q "benchmark: .* frames in" "$RUNNER_TEMP/benchmark.log"; then
+            echo "::error::benchmark: no frame times in the game's log, or errors"
+            status=1
+          fi
           exit $status
       # Until the viewer's Cargo.lock is committed, the one Cargo chose goes into the log, to be
       # committed once it builds.

@@ -45,7 +45,13 @@ struct TestClock {
 /// Whether the renderer had no pipelines waiting to be compiled, last frame:
 /// set in the render world, read in the main one.
 #[derive(Resource, Clone, Default)]
-struct PipelinesReady(Arc<AtomicBool>);
+pub struct PipelinesReady(Arc<AtomicBool>);
+
+impl PipelinesReady {
+    pub fn ready(&self) -> bool {
+        self.0.load(Ordering::Relaxed)
+    }
+}
 
 pub struct TestRunPlugin;
 
@@ -101,7 +107,7 @@ fn take_screenshot(
         return;
     };
     // The wait starts again while shaders are being compiled.
-    if !ready.0.load(Ordering::Relaxed) {
+    if !ready.ready() {
         clock.since = Some(time.elapsed_secs());
         return;
     }
