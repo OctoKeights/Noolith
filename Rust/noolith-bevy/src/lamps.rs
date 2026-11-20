@@ -236,7 +236,7 @@ fn fade_glows(
             continue;
         }
         if step != glow.step {
-            if let Some(material) = materials.get_mut(&glow.material) {
+            if let Some(mut material) = materials.get_mut(&glow.material) {
                 let share = step as f32 / GLOW_STEPS as f32;
                 material.emissive = (glow.emissive * share).with_alpha(1.0);
             }
