@@ -275,14 +275,18 @@ fn shine_torch(
         ));
         return;
     }
+    // No highlights, as no other material has (`materials.rs`).
     let glowing = |colour: Color, radiance: f32| StandardMaterial {
         base_color: Color::BLACK,
         emissive: (colour.to_linear() * radiance).with_alpha(1.0),
+        perceptual_roughness: 1.0,
+        reflectance: 0.0,
         ..default()
     };
     let black = materials.add(StandardMaterial {
         base_color: Color::BLACK,
         perceptual_roughness: 1.0,
+        reflectance: 0.0,
         ..default()
     });
     commands

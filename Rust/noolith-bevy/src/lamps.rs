@@ -99,6 +99,9 @@ pub fn spawn_lamps(
                 let glow = materials.add(StandardMaterial {
                     base_color: Color::BLACK,
                     emissive: (colour.to_linear() * radiance).with_alpha(1.0),
+                    // No highlights, as no other material has.
+                    perceptual_roughness: 1.0,
+                    reflectance: 0.0,
                     ..default()
                 });
                 commands.spawn((
