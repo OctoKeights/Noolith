@@ -144,6 +144,14 @@ fn sample_environment_map_light(world_direction: vec3<f32>) -> vec3<f32> {
     return textureSampleLevel(environment_map, environment_map_sampler, sample_direction, 0.0).rgb * environment_map_light.intensity;
 }
 
+// Noolith: a directional light has several sources in light_sources, so that it's chosen for
+// about half the light samples however many emissive meshes there are (directional_sources in
+// binder/lights.rs). Its sources have the lowest bit of their kind set, with how many of them
+// the light has above it.
+fn is_directional(light_source: LightSource) -> bool {
+    return (light_source.kind & 1u) == LIGHT_SOURCE_KIND_DIRECTIONAL;
+}
+
 fn generate_random_light_sample(rng: ptr<function, u32>) -> GenerateRandomLightSampleResult {
     let light_count = arrayLength(&light_sources);
     let light_id = rand_range_u(light_count, rng);
@@ -151,7 +159,7 @@ fn generate_random_light_sample(rng: ptr<function, u32>) -> GenerateRandomLightS
     let light_source = light_sources[light_id];
 
     var triangle_id = 0u;
-    if light_source.kind != LIGHT_SOURCE_KIND_DIRECTIONAL {
+    if !is_directional(light_source) {
         let triangle_count = light_source.kind >> 1u;
         triangle_id = rand_range_u(triangle_count, rng);
     }
@@ -166,8 +174,11 @@ fn generate_random_light_sample(rng: ptr<function, u32>) -> GenerateRandomLightS
 }
 
 fn resolve_light_sample(light_sample: LightSample, light_source: LightSource) -> ResolvedLightSample {
-    if light_source.kind == LIGHT_SOURCE_KIND_DIRECTIONAL {
+    if is_directional(light_source) {
         let directional_light = directional_lights[light_source.id];
+        // Noolith: each of the light's sources is chosen as often as any other light, so each
+        // has its share of the light's probability.
+        let sources = f32(light_source.kind >> 1u);
 
         var direction_to_light: vec3<f32>;
 @if(!NO_DIRECTIONAL_LIGHT_SOFT_SHADOWS) {
@@ -192,7 +203,7 @@ fn resolve_light_sample(light_sample: LightSample, light_source: LightSource) ->
         vec4(direction_to_light, 0.0),
         -direction_to_light,
         directional_light.luminance,
-        directional_light.inverse_pdf,
+        directional_light.inverse_pdf / sources,
     );
 } else {
         let triangle_count = light_source.kind >> 1u;

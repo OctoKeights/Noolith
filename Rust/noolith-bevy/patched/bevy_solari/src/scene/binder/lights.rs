@@ -30,7 +30,9 @@ pub struct GpuLightSource {
 #[derive(Clone, Copy, Eq, Hash, PartialEq)]
 pub enum LightSourceId {
     EmissiveMesh(Entity),
-    Directional(Entity),
+    /// Noolith: a directional light has several sources (see [`directional_sources`]), and this
+    /// is the one of that number.
+    Directional(Entity, u32),
 }
 
 #[derive(Default)]
@@ -38,6 +40,8 @@ pub struct LightIndex {
     indices: HashMap<LightSourceId, u32>,
     ids: Vec<LightSourceId>,
     changed: HashSet<LightSourceId>,
+    /// Noolith: how many of the sources are emissive meshes.
+    emissive_count: u32,
 }
 
 impl LightIndex {
@@ -62,6 +66,9 @@ impl LightIndex {
         self.ids.push(id);
         self.indices.insert(id, index);
         self.changed.insert(id);
+        if matches!(id, LightSourceId::EmissiveMesh(_)) {
+            self.emissive_count += 1;
+        }
         index
     }
 
@@ -72,6 +79,9 @@ impl LightIndex {
     fn remove(&mut self, id: LightSourceId) -> Option<(u32, u32)> {
         let index = self.indices.remove(&id)?;
         self.changed.insert(id);
+        if matches!(id, LightSourceId::EmissiveMesh(_)) {
+            self.emissive_count -= 1;
+        }
 
         let last = self.ids.len() as u32 - 1;
         self.ids.swap_remove(index as usize);
@@ -98,12 +108,38 @@ impl GpuLightSource {
         }
     }
 
-    fn new_directional_light(directional_light_id: u32) -> GpuLightSource {
+    /// Noolith: `sources` is how many sources the light has in the light array, kept above the
+    /// bit that marks it directional, so that the shaders can give each its share of the light's
+    /// probability (`resolve_light_sample` in sampling.wesl).
+    fn new_directional_light(directional_light_id: u32, sources: u32) -> GpuLightSource {
         Self {
-            kind: 1,
+            kind: (sources << 1) | 1,
             id: directional_light_id,
         }
     }
+}
+
+/// Noolith: how many sources each directional light has in the light array.
+///
+/// The shaders choose a light by choosing a source at random, every source as likely as any
+/// other. A level has one sun and tens or hundreds of lamps, each lamp an emissive mesh, so the
+/// sun, which lights most of what's seen, would be chosen for one light sample in tens or
+/// hundreds, and its light would be all noise. Each directional light is therefore in the array
+/// as many times as there are emissive meshes to each directional light, rounded up to a power of
+/// two so that it seldom changes: about half the samples go to the directional lights, and at
+/// least a third to the emissive meshes. Fewer where the array would outgrow its 16-bit ids.
+fn directional_sources(emissive_count: u32, directional_count: u32) -> u32 {
+    if directional_count == 0 {
+        return 1;
+    }
+    let mut sources = emissive_count
+        .div_ceil(directional_count)
+        .max(1)
+        .next_power_of_two();
+    while sources > 1 && emissive_count + directional_count * sources > u16::MAX as u32 {
+        sources /= 2;
+    }
+    sources
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Pod, Zeroable)]
@@ -145,6 +181,8 @@ pub struct LightState {
     previous_index: HashMap<LightSourceId, u32>,
     nonidentity_translations: Vec<u32>,
     directional_slots: SlotAllocator<Entity>,
+    /// Noolith: how many sources each directional light has now.
+    directional_sources: u32,
     /// Set by the lighting node once it has recorded work reading the translation table.
     translations_consumed: AtomicBool,
 }
@@ -168,6 +206,7 @@ impl LightState {
             previous_index: HashMap::default(),
             nonidentity_translations: Vec::new(),
             directional_slots: SlotAllocator::new(),
+            directional_sources: 1,
             translations_consumed: AtomicBool::new(false),
         }
     }
@@ -176,17 +215,20 @@ impl LightState {
         // There are few enough directional lights to just walk them every frame
         let _span = info_span!("update_lights").entered();
 
+        // Noolith: every directional light has `directional_sources` sources, not one. The stale
+        // lights' go first, then each live light's are brought to this frame's number, which
+        // follows the emissive meshes already added and removed this frame.
+        let previous_sources = self.directional_sources;
+
         let mut live_directional_lights = EntityHashSet::default();
+        let mut live_slots = Vec::new();
         for (entity, directional_light) in directional_lights {
             live_directional_lights.insert(entity);
 
             let slot = self.directional_slots.get_or_allocate(entity);
             self.directional_lights
                 .grow_and_set(slot, GpuDirectionalLight::new(directional_light));
-            self.add_light(
-                LightSourceId::Directional(entity),
-                GpuLightSource::new_directional_light(slot),
-            );
+            live_slots.push((entity, slot));
         }
 
         let stale: Vec<Entity> = self
@@ -197,7 +239,23 @@ impl LightState {
             .collect();
         for entity in stale {
             self.directional_slots.remove(&entity);
-            self.remove_light(LightSourceId::Directional(entity));
+            for source in 0..previous_sources {
+                self.remove_light(LightSourceId::Directional(entity, source));
+            }
+        }
+
+        if !live_slots.is_empty() {
+            let sources = directional_sources(self.index.emissive_count, live_slots.len() as u32);
+            for (entity, slot) in live_slots {
+                let light = GpuLightSource::new_directional_light(slot, sources);
+                for source in 0..sources {
+                    self.add_light(LightSourceId::Directional(entity, source), light);
+                }
+                for source in sources..previous_sources {
+                    self.remove_light(LightSourceId::Directional(entity, source));
+                }
+            }
+            self.directional_sources = sources;
         }
 
         self.write_light_id_translations();
@@ -284,14 +342,27 @@ impl LightState {
 
 #[cfg(test)]
 mod tests {
-    use super::{LightIndex, LightSourceId};
+    use super::{directional_sources, LightIndex, LightSourceId};
     use bevy_ecs::entity::Entity;
+
+    #[test]
+    fn directional_lights_get_about_half_the_sources() {
+        // Noolith: a sun alone, with a lamp, with a level's lamps, and two suns.
+        assert_eq!(directional_sources(0, 1), 1);
+        assert_eq!(directional_sources(1, 1), 1);
+        assert_eq!(directional_sources(44, 1), 64);
+        assert_eq!(directional_sources(111, 1), 128);
+        assert_eq!(directional_sources(44, 2), 32);
+        assert_eq!(directional_sources(5, 0), 1);
+        // The array's ids are 16 bits.
+        assert_eq!(directional_sources(40_000, 1), 16_384);
+    }
 
     #[test]
     fn light_index_keeps_sources_on_the_same_entity_independent() {
         let entity = Entity::PLACEHOLDER;
         let emissive = LightSourceId::EmissiveMesh(entity);
-        let directional = LightSourceId::Directional(entity);
+        let directional = LightSourceId::Directional(entity, 0);
         let mut lights = LightIndex::default();
 
         assert_eq!(lights.insert(emissive), 0);
