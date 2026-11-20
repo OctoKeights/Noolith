@@ -137,20 +137,38 @@ fn trace_ray_previous_frame(ray_origin: vec3<f32>, ray_direction: vec3<f32>, ray
 // Noolith: whether a candidate triangle is there where the ray meets it: its material's base
 // colour alpha times its texture's alpha at that point is at least the cutoff, as Bevy's
 // AlphaMode::Mask has it. Sampled at the top mip, as the rest of Solari's textures are.
+//
+// This runs for every alpha-tested triangle a ray meets, many times a ray through grass, so it
+// reads no more than it needs: three of the material's fields, and of the triangle only its UVs.
 fn passes_alpha_test(candidate: RayIntersection) -> bool {
-    let material = materials[material_ids[candidate.instance_custom_data]];
-    if material.alpha_cutoff <= 0.0 {
+    let material_id = material_ids[candidate.instance_custom_data];
+    let alpha_cutoff = materials[material_id].alpha_cutoff;
+    if alpha_cutoff <= 0.0 {
         return true;
     }
-    var alpha = material.alpha;
-    if material.base_color_texture_id != TEXTURE_MAP_NONE {
-        let vertices = load_vertices(geometry_ids[candidate.instance_custom_data], candidate.primitive_index);
+    var alpha = materials[material_id].alpha;
+    let texture_id = materials[material_id].base_color_texture_id;
+    if texture_id != TEXTURE_MAP_NONE {
+        let uvs = load_uvs(geometry_ids[candidate.instance_custom_data], candidate.primitive_index);
         let barycentrics = vec3(1.0 - candidate.barycentrics.x - candidate.barycentrics.y, candidate.barycentrics);
-        let uv = mat3x2(vertices[0].uv, vertices[1].uv, vertices[2].uv) * barycentrics;
-        let id = material.base_color_texture_id;
-        alpha *= textureSampleLevel(textures[id], samplers[id], uv, 0.0).a;
+        alpha *= textureSampleLevel(textures[texture_id], samplers[texture_id], uvs * barycentrics, 0.0).a;
     }
-    return alpha >= material.alpha_cutoff;
+    return alpha >= alpha_cutoff;
+}
+
+// Noolith: a triangle's UVs alone, for the alpha test (load_vertices, without the rest).
+fn load_uvs(instance_geometry_ids: InstanceGeometryIds, triangle_id: u32) -> mat3x2<f32> {
+    let index_buffer = &index_buffers[instance_geometry_ids.index_buffer_id].indices;
+    let vertex_buffer = &vertex_buffers[instance_geometry_ids.vertex_buffer_id].vertices;
+
+    let indices_i = (triangle_id * 3u) + vec3(0u, 1u, 2u) + instance_geometry_ids.index_buffer_offset;
+    let indices = vec3((*index_buffer)[indices_i.x], (*index_buffer)[indices_i.y], (*index_buffer)[indices_i.z]) + instance_geometry_ids.vertex_buffer_offset;
+
+    return mat3x2(
+        (*vertex_buffer)[indices.x].b.zw,
+        (*vertex_buffer)[indices.y].b.zw,
+        (*vertex_buffer)[indices.z].b.zw,
+    );
 }
 
 fn sample_texture(id: u32, uv: vec2<f32>) -> vec3<f32> {

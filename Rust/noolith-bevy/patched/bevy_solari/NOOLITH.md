@@ -53,6 +53,9 @@ Every change is marked `Noolith:` in a comment.
     divides a directional sample's inverse probability by the number, so the estimate stays
     unbiased. Emissive meshes are sampled as before; their probability already counted every
     source of the array.
+- **The alpha test's reads.** `passes_alpha_test` (`scene/bindings.wesl`) runs for every
+  alpha-tested triangle a ray meets, so it reads only the material fields it uses, and only
+  the triangle's UVs (`load_uvs`) rather than its whole vertices.
 
 ## Moving to a new Bevy
 
