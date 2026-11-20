@@ -40,7 +40,9 @@ by Solari, Bevy's real-time path tracer.
   - Bevy's own `bevy_solari`, patched: a copy of it in `Rust/noolith-bevy/patched/bevy_solari`
     (Sam's call, 20 November, over a fork of its own), taken in place of the crates.io one.
     Bevy's Solari traces only solid surfaces, so leaves and grass cast no shadows under path
-    tracing; the patch gives its rays the alpha test Bevy's raster has. Its `NOOLITH.md` says
+    tracing; the patch gives its rays the alpha test Bevy's raster has. It also gives the sun
+    about half of the light samples, which Solari shared equally among the sun and every
+    lamp, so that daylight isn't all noise on a level with many lamps. Its `NOOLITH.md` says
     what's changed, and how to move it to a new Bevy.
 - **Checks:**
   - `.github/workflows/bevy.yml` builds `noolith-bevy`, lints it and runs its tests on every
@@ -262,9 +264,10 @@ textures (drawn grey), are in the log when it loads.
 
 `--benchmark <seconds>` with a level times its frames, to compare builds and settings on the
 same GPU (`benchmark.rs`): it runs the level for five seconds, times every frame for the
-seconds asked without waiting for the screen, then logs how fast they were and what the GPU
-spent on each pass (Solari's are `solari_lighting/...`), and quits. `--camera` gives it the
-same view each time.
+seconds asked without waiting for the screen, then logs how fast they were, how long the
+game's own systems took of a frame, what the GPU and the renderer spent on each pass
+(Solari's are `solari_lighting/...`) and how many meshes were drawn and traced, and quits.
+`--camera` gives it the same view each time.
 
 Controls:
 
@@ -339,10 +342,14 @@ Solari is still experimental, so some of what's missing is Bevy's and some is th
 
 - **Lights:** Solari lights the scene from directional lights, emissive surfaces and the
   environment (here the game's sky, or Bevy's atmosphere without it) only. It doesn't take point or spot lights yet,
-  so each lamp is a small glowing ball that Solari traces and nothing draws.
-- **Alpha:** Solari's materials have no alpha. Alpha-tested pieces (leaves, fences) and
-  see-through ones (glass, water) are drawn and lit, but rays aren't traced against them, so
-  they cast no shadows and bounce no light. Rays against them would see solid cards.
+  so each lamp is a small glowing ball that Solari traces and nothing draws. A ball fades
+  out, and leaves what Solari traces, at the distance X-Ray stops drawing its lamp, as the
+  point lights do: Solari shares its light samples among all the lights it has, so a level's
+  far lamps would take them from the sun and the lamps in view.
+- **Alpha:** Bevy's Solari has no alpha. Noolith's (the patched copy) traces alpha-tested
+  pieces (leaves, fences, grass) with their alpha test; see-through ones (glass, water) are
+  drawn and lit, but rays aren't traced against them, so they cast no shadows and bounce no
+  light. Rays against them would see solid cards.
 - **Materials:** Solari takes Bevy's `StandardMaterial` only. A surface drawn with one of
   Noolith's shaders (bump maps, the terrain) is traced as a `StandardMaterial` of its
   colour, a stand-in nothing draws. What the camera sees comes from the shaders, so only
@@ -370,6 +377,8 @@ Solari is still experimental, so some of what's missing is Bevy's and some is th
 - **Grass:** it doesn't sway in the wind yet. All of it casts shadows, not only the 25 m round
   the camera that Unreal's did (Sam's call): under Bevy's own lighting from the sun's shadow
   map, under Solari traced with its alpha test, which costs the rays more where it's dense.
+  A block's detail objects of one texture are one mesh (Unreal had an instanced mesh for
+  each object), so that a block is one thing to draw and, for Solari, to build and trace.
 - **Shininess:** Unreal's `noolith.Matte` was on by default, so surfaces are fully matte, as
   they were there, and the Shininess setting changes nothing until it is turned off. The
   torch's and the lamps' own materials are matte too. Water and glass keep their
