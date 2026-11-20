@@ -349,12 +349,19 @@ Solari is still experimental, so some of what's missing is Bevy's and some is th
   level, which was too bright on the games' levels (Sam's call, 20 November 2026).
 - **Leaves:** under Solari they don't let light through (its lighting is deferred, and
   Bevy's deferred buffers don't keep it).
+- **See-through surfaces under Solari:** leaves, grass, fences and the rest of the
+  alpha-tested surfaces cast no shadows and bounce no light: Solari traces only opaque
+  surfaces (it builds its scene with no alpha test), so they're left out of what it traces.
 - **Water:** what's under it is coloured as through 1.5 m of water, not by its real depth
   as Unreal's single layer water did. On CI's CPU renderer the pond came out dark and
   opaque, so the bottom seen through it is still to be checked on a GPU.
-- **Grass:** it doesn't sway in the wind yet.
+- **Grass:** it doesn't sway in the wind yet. Under Bevy's own lighting all of it casts
+  shadows, not only the 25 m round the camera that Unreal's did (Sam's call).
 - **Shininess:** Unreal's `noolith.Matte` was on by default, so surfaces are fully matte, as
-  they were there, and the Shininess setting changes nothing until it is turned off.
+  they were there, and the Shininess setting changes nothing until it is turned off. The
+  torch's and the lamps' own materials are matte too. Water and glass keep their
+  reflections. Under Solari a matte surface keeps a faint sheen at a grazing angle, which
+  its lighting gives every surface.
 - **Other textures:** volume textures aren't drawn.
 - **Sun blockers:** the hulls X-Ray puts over underground levels to keep the sun out (their
   "NO SUN" boxes) are drawn, and stood on: a level without a player start in its
