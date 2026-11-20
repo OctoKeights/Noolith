@@ -5,7 +5,10 @@
 //! Under Bevy's own lighting (`--raster`) a lamp is a point light, faded out
 //! at the distance X-Ray stops drawing it. Solari has no point lights: there a
 //! lamp is a small glowing ball that isn't drawn, only traced, giving off as
-//! much light. Bevy's lights fall off with the square of the distance, X-Ray's
+//! much light, and faded out at the same distance: beyond it the ball is
+//! taken out of what Solari traces, so that its light samples go to the sun
+//! and the lamps near enough to show, not to every lamp of the level.
+//! Bevy's lights fall off with the square of the distance, X-Ray's
 //! as 1 - d^2 / range^2; they are made as bright halfway to the lamp's range.
 //! The lamps' intensity is in the sun's units, lux (see `level::SUN_LUX`).
 
@@ -27,15 +30,32 @@ use crate::{AppState, space};
 const BALL: f32 = 0.02;
 const BALL_SIZES: (f32, f32) = (0.05, 0.5);
 
+/// How finely a ball's glow fades with the distance: each step is a change
+/// to its material, which Solari takes up again.
+const GLOW_STEPS: u32 = 16;
+
 /// A lamp of the level, as worked out from the game's.
 #[derive(Component, Clone, Debug)]
 pub struct LevelLamp(pub Lamp);
+
+/// A lamp's glowing ball under Solari: what it's traced with, its glow at
+/// full strength, and how much of it shows now, in `GLOW_STEPS`ths.
+#[derive(Component, Clone, Debug)]
+pub struct LampGlow {
+    ball: Handle<Mesh>,
+    material: Handle<StandardMaterial>,
+    emissive: LinearRgba,
+    step: u32,
+}
 
 pub struct LampsPlugin;
 
 impl Plugin for LampsPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(Update, fade_lamps.run_if(in_state(AppState::Playing)));
+        app.add_systems(
+            Update,
+            (fade_lamps, fade_glows).run_if(in_state(AppState::Playing)),
+        );
     }
 }
 
@@ -96,16 +116,23 @@ pub fn spawn_lamps(
             }
             Some(ball) => {
                 let (size, radiance) = glow(lamp);
+                let emissive = (colour.to_linear() * radiance).with_alpha(1.0);
                 let glow = materials.add(StandardMaterial {
                     base_color: Color::BLACK,
-                    emissive: (colour.to_linear() * radiance).with_alpha(1.0),
+                    emissive,
                     // No highlights, as no other material has.
                     perceptual_roughness: 1.0,
                     reflectance: 0.0,
                     ..default()
                 });
+                // fade_glows has the ball traced where the lamp shows.
                 commands.spawn((
-                    RaytracingMesh3d(ball.clone()),
+                    LampGlow {
+                        ball: ball.clone(),
+                        material: glow.clone(),
+                        emissive,
+                        step: GLOW_STEPS,
+                    },
                     MeshMaterial3d(glow),
                     at.with_scale(Vec3::splat(size)),
                     LevelLamp(lamp.clone()),
@@ -170,6 +197,55 @@ fn fade_lamps(
         let shadows = shadowed.contains(&entity);
         if light.shadow_maps_enabled != shadows {
             light.shadow_maps_enabled = shadows;
+        }
+    }
+}
+
+/// How much of a lamp's glow shows at a share of its light (`Lamp::fade_at`),
+/// in `GLOW_STEPS`ths: none only where the lamp isn't drawn.
+fn glow_step(fade: f32) -> u32 {
+    (fade.clamp(0.0, 1.0) * GLOW_STEPS as f32).ceil() as u32
+}
+
+/// Fades the glowing balls out towards the distance X-Ray stops drawing
+/// their lamps at, from the camera, as `fade_lamps` does the point lights,
+/// and takes those beyond it out of what Solari traces.
+fn fade_glows(
+    mut commands: Commands,
+    cameras: Query<&GlobalTransform, With<Camera3d>>,
+    mut glows: Query<(
+        Entity,
+        &LevelLamp,
+        &Transform,
+        &mut LampGlow,
+        Has<RaytracingMesh3d>,
+    )>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+) {
+    let Some(camera) = cameras.iter().next() else {
+        return;
+    };
+    let eye = camera.translation();
+    for (entity, lamp, at, mut glow, traced) in &mut glows {
+        let distance = (at.translation - eye).length() * 100.0;
+        let step = glow_step(lamp.0.fade_at(distance));
+        if step == 0 {
+            if traced {
+                commands.entity(entity).remove::<RaytracingMesh3d>();
+            }
+            continue;
+        }
+        if step != glow.step {
+            if let Some(material) = materials.get_mut(&glow.material) {
+                let share = step as f32 / GLOW_STEPS as f32;
+                material.emissive = (glow.emissive * share).with_alpha(1.0);
+            }
+            glow.step = step;
+        }
+        if !traced {
+            commands
+                .entity(entity)
+                .insert(RaytracingMesh3d(glow.ball.clone()));
         }
     }
 }
@@ -242,6 +318,15 @@ mod tests {
     use super::*;
     use noolith_data::level::LevelLight;
     use noolith_game::lamps::LampSettings;
+
+    #[test]
+    fn a_glow_fades_in_steps_and_goes_only_at_nothing() {
+        assert_eq!(glow_step(1.0), GLOW_STEPS);
+        assert_eq!(glow_step(0.5), GLOW_STEPS / 2);
+        assert_eq!(glow_step(0.01), 1);
+        assert_eq!(glow_step(0.0), 0);
+        assert_eq!(glow_step(-1.0), 0);
+    }
 
     #[test]
     fn as_bright_halfway_as_x_ray() {
