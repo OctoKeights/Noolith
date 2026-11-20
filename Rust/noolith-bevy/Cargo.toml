@@ -11,6 +11,9 @@ license = "MIT"
 publish = false
 
 [workspace]
+# Bevy's crates patched for Noolith are dependencies, not members: they keep Bevy's own
+# formatting and lints.
+exclude = ["patched"]
 
 [dependencies]
 # Bevy's default features, with Solari's raytraced lighting.
@@ -26,6 +29,11 @@ avian3d = { version = "0.8", default-features = false, features = ["3d", "parry-
 # NVIDIA's DLSS Ray Reconstruction, to denoise Solari's lighting on an RTX GPU (Vulkan only).
 # Building it needs NVIDIA's DLSS SDK and the Vulkan SDK: see docs/BEVY_FRONT_END.md.
 dlss = ["bevy/dlss"]
+
+# Bevy's Solari with alpha-tested surfaces (leaves, grass) in its ray tracing, so they
+# cast shadows: patched/bevy_solari/NOOLITH.md.
+[patch.crates-io]
+bevy_solari = { path = "patched/bevy_solari" }
 
 # Bevy is slow without optimisation, so it's optimised in debug builds too, while the
 # viewer's own code builds quickly (as Bevy's book suggests).
