@@ -112,6 +112,12 @@ pub const SETTINGS: &[Setting] = &[
     toggle("Clouds", "noolith.Clouds", true),
     toggle("Changing weather", "noolith.DynamicWeather", true),
     toggle("Level props", "noolith.LevelProps", true),
+    // The game's scripts start a game when a level is entered and the actor's
+    // script runs every frame (Unreal's noolith.Scripts); the people and
+    // monsters come from the game's A-Life simulation (noolith.ALife). Both
+    // apply to levels entered afterwards.
+    toggle("Game scripts", "noolith.Scripts", true),
+    toggle("A-Life", "noolith.ALife", true),
 ];
 
 /// The setting of a name, if there is one.

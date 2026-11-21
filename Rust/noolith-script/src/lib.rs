@@ -58,6 +58,8 @@ pub mod factory;
 #[cfg(has_luajit)]
 pub mod ffi;
 #[cfg(has_luajit)]
+pub mod game_host;
+#[cfg(has_luajit)]
 pub mod game_object;
 pub mod game_time;
 #[cfg(has_luajit)]
