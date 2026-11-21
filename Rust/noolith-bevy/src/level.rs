@@ -21,6 +21,7 @@ use bevy::light::{
     Atmosphere, AtmosphereEnvironmentMapLight, GeneratedEnvironmentMapLight, NotShadowCaster,
     Skybox,
 };
+use bevy::mesh::skinning::SkinnedMeshInverseBindposes;
 use bevy::pbr::AtmosphereSettings;
 use bevy::prelude::*;
 use bevy::render::RenderApp;
@@ -42,8 +43,9 @@ use crate::grass::LevelGrass;
 use crate::lamps;
 use crate::loading::LevelChoice;
 use crate::materials::{self, DrawSettings, Drawn, MaterialAssets, Raster};
+use crate::models;
 use crate::player::LevelStart;
-use crate::scene::{LevelScene, Look, Piece};
+use crate::scene::{LevelScene, Look, ModelScene, Piece, PlacedModel};
 use crate::shell::Shell;
 use crate::{AppState, ui};
 
@@ -89,6 +91,11 @@ struct LevelData {
     meshes: Vec<Handle<Mesh>>,
     looks: Vec<Look>,
     pieces: Vec<Piece>,
+    /// The animated models, what takes their bind poses into their bones,
+    /// and each one placed.
+    models: Vec<ModelScene>,
+    bindposes: Vec<Handle<SkinnedMeshInverseBindposes>>,
+    animated: Vec<PlacedModel>,
     lights: Vec<LevelLight>,
     sun: Vec3,
     min: Vec3,
@@ -209,6 +216,7 @@ fn take_level(
     mut level: ResMut<Level>,
     mut spawned: ResMut<Spawned>,
     mut mesh_assets: ResMut<Assets<Mesh>>,
+    mut bindpose_assets: ResMut<Assets<SkinnedMeshInverseBindposes>>,
     mut image_assets: ResMut<Assets<Image>>,
 ) {
     let Some(scene) = level.0.take() else {
@@ -247,11 +255,19 @@ fn take_level(
     if let Some(grass) = scene.grass {
         commands.insert_resource(LevelGrass::new(grass, &images));
     }
+    let bindposes = scene
+        .models
+        .iter()
+        .map(|model| bindpose_assets.add(models::inverse_bindposes(&model.skeleton)))
+        .collect();
     commands.insert_resource(LevelData {
         images,
         meshes,
         looks: scene.looks,
         pieces: scene.pieces,
+        models: scene.models,
+        bindposes,
+        animated: scene.animated,
         lights: scene.lights,
         sun: scene.sun,
         min: scene.min,
@@ -346,6 +362,16 @@ fn spawn_level(
                 DespawnOnExit(AppState::Playing),
             ));
         }
+    }
+    for placed in &data.animated {
+        models::spawn(
+            &mut commands,
+            &data.models[placed.model],
+            placed,
+            &data.meshes,
+            &looks,
+            &data.bindposes[placed.model],
+        );
     }
     if let Some(grass) = grass.as_mut() {
         grass.redraw(&mut commands, &mut material_assets.standard, raster);

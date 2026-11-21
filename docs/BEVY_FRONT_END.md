@@ -70,7 +70,7 @@ Lines are those of the Unreal files on `unreal-last`, headers included.
 | `NoolithGrass`, `NoolithGpuGrass`, `NoolithGrass.usf` | 931 | `level.details` placed round the camera in 16 m blocks, on the GPU | `noolith-game::grass`, `grass.rs` (done, placed on the CPU; swaying in the wind to come) | 2 |
 | `NoolithEnvironment` | 986 | The day cycle and weather: sun, sky light, fog, the games' sky cube maps and clouds, ambient sounds | `noolith-game::environment`, `environment.rs`, `sky.rs`, `fog.rs`, `exposure.rs` (done but for the ambient sounds, which come with the sound) | 2, 5 |
 | `NoolithSurfaces` | 574 | The collision's game materials (what's underfoot); walk-through surfaces removed | `noolith-game::surfaces`, `::collision` (done) | 2, 4 |
-| `NoolithSkeletal` | 1,557 | Skinned meshes from `.nmesh`; `.nanim` motions; X-Ray's blending, partitions, FX motions, root motion | `animation` | 3 |
+| `NoolithSkeletal` | 1,557 | Skinned meshes from `.nmesh`; `.nanim` motions; X-Ray's blending, partitions, FX motions, root motion | `noolith-game::animation`, `models.rs` (done) | 3 |
 | `NoolithPhysics` | 894 | Bone physics from `physics.json`; physic objects, doors, hanging lamps | `physics`, on Avian | 3 |
 | `NoolithCharacter` | 897 | First-person walking, jumping, crouching, sprinting, flying, noclip; held until the level is built | `noolith-game::player`, `player.rs` (done; its hands with theirs) | 4 |
 | `NoolithPlayerHud` | 473 | The hands and the item in them, playing the core's motions | `hud_models` | 4 |
@@ -178,6 +178,21 @@ When the game no longer needs the comparisons with the C++, the C++ core goes (S
     player start, with the level's props (boxes, barrels, furniture, items) about. The sky and the sun
     move with the game's clock (the Game time speed setting makes it faster), and the fog
     closes in with the weather.
+- **Stage 3, models and animation (begun 21 November):**
+  - In the core (`noolith-game::animation`): the animation sets (.nanim), the blends and
+    their mixing on each bone as X-Ray does it, motions on their partitions fading in and
+    out, FX motions, root movers, the idles, walks and deaths a model has, and which sets a
+    model plays.
+  - In Bevy (`models.rs`): a model is an entity with one below it for each bone, and its
+    sections are meshes skinned to them. The level's skinned props with motions play their
+    idle (people and monsters come with the simulation, stage 6).
+  - Solari can't trace skinned meshes, so an animated model casts no shadow under it; it
+    is drawn and lit. Under Bevy's own lighting it casts one.
+  - Checked by CI: the test level has a skinned post whose idle bends it at its middle.
+  - Still to come: bone physics, physic objects, doors and hanging lamps (`NoolithPhysics`).
+  - **Try:** `--character actorsstalker_neutralstalker_neutral_1` puts a stalker in front
+    of the player start, in his idle; add `,norm_walk_fwd_0` (or another motion's name)
+    for a motion. Monsters are under `monsters`.
 - **Stage 4, the player (begun 19 November):**
   - In the core (`noolith-game::player`): Noolith's character and the velocity rules of
     Unreal's character movement it was set up with: walking, sprinting, crouching, jumping,
@@ -288,6 +303,12 @@ the level's player start, or on the ground nearest the middle of a level that ha
 `--screenshot <file.png>` saves a screenshot of the level (or of the menu, with no level
 given) some seconds after it shows, once no shader is still compiling, and quits;
 `--torch` starts with the torch switched on, for the screenshots.
+
+`--character <model>[,<motion>]` puts a skinned model 3 m in front of the player start,
+playing a motion or its idle (Unreal's `noolith.SpawnCharacter`).
+
+A run with `--screenshot` takes no keys or mouse: its window is on the screen, and a mouse
+passing over it would turn the view.
 
 `--screenshot-after <seconds>` changes the wait (8). CI uses it on the test level, which
 `cargo run -p noolith-game --example make_test_level -- <folder>` in `Rust` writes.

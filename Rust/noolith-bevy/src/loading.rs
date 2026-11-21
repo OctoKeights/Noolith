@@ -59,11 +59,18 @@ enum LoadingText {
 #[derive(Component)]
 struct LoadingBar;
 
+/// A model and a motion the command line asked for (`--character`): put in
+/// front of the player start of the levels loaded, for looking at a model
+/// and its motions. Unreal's `noolith.SpawnCharacter`.
+#[derive(Resource, Clone, Debug, Default)]
+pub struct StartCharacter(pub Option<(String, String)>);
+
 pub struct LoadingPlugin;
 
 impl Plugin for LoadingPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(OnEnter(AppState::Loading), start_loading)
+        app.init_resource::<StartCharacter>()
+            .add_systems(OnEnter(AppState::Loading), start_loading)
             .add_systems(
                 Update,
                 (update_loading_screen, finish_loading).run_if(in_state(AppState::Loading)),
@@ -76,11 +83,17 @@ impl Plugin for LoadingPlugin {
     }
 }
 
-fn start_loading(mut commands: Commands, shell: Res<Shell>, choice: Res<LevelChoice>) {
+fn start_loading(
+    mut commands: Commands,
+    shell: Res<Shell>,
+    choice: Res<LevelChoice>,
+    character: Res<StartCharacter>,
+) {
     commands.spawn((Camera2d, DespawnOnExit(AppState::Loading)));
     spawn_loading_screen(&mut commands);
 
     let choice = choice.clone();
+    let character = character.0.clone();
     let tried = shell.converted_before_loading.contains(&choice.game);
     let (folders, data_root, progress, converting) = shell.conversion_parts();
     let result = Arc::new(Mutex::new(None));
@@ -138,7 +151,7 @@ fn start_loading(mut commands: Commands, shell: Res<Shell>, choice: Res<LevelCho
         let update = |stage: &str, done: usize, total: usize| {
             progress.update(task, stage, done as i64, total as i64);
         };
-        let level = scene::load(&choice.game_dir, &choice.level, &update);
+        let level = scene::load(&choice.game_dir, &choice.level, character.as_ref(), &update);
         match &level {
             Ok(scene) => progress.end(
                 task,

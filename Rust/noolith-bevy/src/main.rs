@@ -13,6 +13,7 @@
 //! noolith-bevy ... --screenshot <file.png> [--screenshot-after <seconds>]
 //! noolith-bevy ... --camera <x,y,z,yaw,pitch>
 //! noolith-bevy ... --torch
+//! noolith-bevy ... --character <model>[,<motion>]
 //! ```
 //!
 //! such as `noolith-bevy cop_original zaton`. `--data` names the folder of
@@ -37,6 +38,7 @@ mod level;
 mod loading;
 mod materials;
 mod menu;
+mod models;
 mod player;
 mod scene;
 mod shell;
@@ -68,9 +70,10 @@ use game_menu::GameMenuPlugin;
 use grass::GrassPlugin;
 use lamps::LampsPlugin;
 use level::{LevelPlugin, PathTracing, Rendering, StartCamera};
-use loading::{LevelChoice, LoadingPlugin};
+use loading::{LevelChoice, LoadingPlugin, StartCharacter};
 use materials::MaterialsPlugin;
 use menu::MenuPlugin;
+use models::ModelsPlugin;
 use player::PlayerPlugin;
 use shell::{Shell, ShellPlugin};
 use sky::SkyPlugin;
@@ -87,6 +90,8 @@ const USAGE: &str = "usage: noolith-bevy [--raster] [--data <folder>] [<game> <l
   --camera <x,y,z,yaw,pitch>    start the camera there (the game's metres) and turned so
                                 (degrees right of looking along z, and up)
   --torch                       start with the torch switched on
+  --character <model>[,<motion>] put a model 3 m in front of the player start, playing a
+                                motion or its idle (actors/stalker_neutral/stalker_neutral_1)
   --screenshot <file.png>       save a screenshot of the level (or the menu), then quit
   --screenshot-after <seconds>  how long after it shows (8)
   --benchmark <seconds>         time the level's frames for so long, without waiting for the
@@ -115,6 +120,8 @@ struct Options {
     screenshot_after: Option<f32>,
     /// The torch starts switched on.
     torch: bool,
+    /// A model to put in front of the player start, and the motion it plays.
+    character: Option<(String, String)>,
     /// The seconds to time the level's frames for.
     benchmark: Option<f32>,
 }
@@ -129,6 +136,11 @@ fn options(args: impl IntoIterator<Item = String>) -> Result<Option<Options>, St
         match arg.as_str() {
             "--raster" => options.raster = true,
             "--torch" => options.torch = true,
+            "--character" => {
+                let asked = args.next().ok_or("--character needs a model")?;
+                let (model, motion) = asked.split_once(',').unwrap_or((&asked, ""));
+                options.character = Some((model.to_owned(), motion.to_owned()));
+            }
             "--data" => {
                 let folder = args.next().ok_or("--data needs a folder")?;
                 options.data_root = Some(PathBuf::from(folder));
@@ -288,8 +300,9 @@ fn main() -> AppExit {
             ExposurePlugin,
             TestRunPlugin,
         ))
-        .add_plugins((TorchPlugin, SoundPlugin))
-        .insert_resource(StartTorch(options.torch));
+        .add_plugins((TorchPlugin, SoundPlugin, ModelsPlugin))
+        .insert_resource(StartTorch(options.torch))
+        .insert_resource(StartCharacter(options.character.clone()));
     if let Some(screenshot) = options.screenshot.clone() {
         app.insert_resource(TestRun {
             screenshot,

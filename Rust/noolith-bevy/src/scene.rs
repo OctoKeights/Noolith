@@ -7,18 +7,20 @@ use std::fmt;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use avian3d::prelude::Collider;
 use bevy::asset::RenderAssetUsages;
-use bevy::mesh::{Indices, PrimitiveTopology};
+use bevy::mesh::{Indices, PrimitiveTopology, VertexAttributeValues};
 use bevy::prelude::*;
 use noolith_data::level::LevelLight;
 use noolith_data::level::{ManifestError, read_level_manifest};
 use noolith_data::mesh::{
-    BlendMode, MATERIAL_ADDITIVE, MATERIAL_MODULATE, Mesh as Nmesh, MeshMaterial, NmeshSection,
-    read_nmesh,
+    BlendMode, MATERIAL_ADDITIVE, MATERIAL_MODULATE, Mesh as Nmesh, MeshBone, MeshMaterial,
+    NmeshSection, read_nmesh,
 };
 use noolith_data::texture::read_ntex;
+use noolith_game::animation::{AnimSet, AnimSets, ModelIndex, Skeleton, model_key};
 use noolith_game::collision::{self, CollisionCell};
 use noolith_game::grass::Grass;
 use noolith_game::materials::{self, Surface, TerrainShaders, TextureIndex};
@@ -123,6 +125,27 @@ pub struct Piece {
 struct Parts {
     pieces: Vec<(usize, usize)>,
     bounds: Option<([f32; 3], [f32; 3])>,
+    /// Its bones, if it was read as a skinned model.
+    bones: Vec<MeshBone>,
+}
+
+/// A skinned model with motions to play: a mesh and look for each of its
+/// sections (the vertices in its bind pose), its skeleton, and the animation
+/// sets it plays.
+pub struct ModelScene {
+    pub key: String,
+    pub parts: Vec<(usize, usize)>,
+    pub skeleton: Arc<Skeleton>,
+    pub sets: Vec<Arc<AnimSet>>,
+}
+
+/// One animated model of the scene, where it stands, and the motion it
+/// starts in (its idle, if that is empty or it has no such motion).
+#[derive(Clone, Debug)]
+pub struct PlacedModel {
+    pub model: usize,
+    pub transform: Transform,
+    pub motion: String,
 }
 
 /// A level, read and converted to Bevy's space.
@@ -132,6 +155,9 @@ pub struct LevelScene {
     pub images: Vec<Image>,
     pub looks: Vec<Look>,
     pub pieces: Vec<Piece>,
+    /// The skinned models with motions, and each one placed.
+    pub models: Vec<ModelScene>,
+    pub animated: Vec<PlacedModel>,
     /// The way the sunlight goes, downwards.
     pub sun: Vec3,
     /// Its lights (the sun and the lamps), as level.json has them.
@@ -182,6 +208,12 @@ impl fmt::Display for LoadError {
 
 impl std::error::Error for LoadError {}
 
+/// A skinned section's vertices' bones, and their weights.
+pub type Skin = (Vec<[u16; 4]>, Vec<[f32; 4]>);
+
+/// The most bones Bevy skins a mesh by.
+const MAX_JOINTS: usize = 256;
+
 /// One section of a .nmesh in Bevy's space, with only the vertices it uses.
 #[derive(Debug, Default, PartialEq)]
 pub struct Geometry {
@@ -190,6 +222,8 @@ pub struct Geometry {
     pub uvs: Vec<[f32; 2]>,
     pub tangents: Vec<[f32; 4]>,
     pub indices: Vec<u32>,
+    /// A skinned model's: each vertex's bones and their weights.
+    pub skin: Option<Skin>,
 }
 
 impl Geometry {
@@ -197,6 +231,16 @@ impl Geometry {
     /// keeps X-Ray's clockwise order). `None` if it has no whole triangle, or
     /// indices outside the mesh.
     pub fn of_section(mesh: &Nmesh, section: &NmeshSection) -> Option<Geometry> {
+        Geometry::of(mesh, section, false)
+    }
+
+    /// The same of a skinned model, with each vertex's bones and weights: its
+    /// vertices are where they are in the bind pose.
+    pub fn of_skinned_section(mesh: &Nmesh, section: &NmeshSection) -> Option<Geometry> {
+        Geometry::of(mesh, section, true)
+    }
+
+    fn of(mesh: &Nmesh, section: &NmeshSection, skinned: bool) -> Option<Geometry> {
         let first = section.first_index as usize;
         let indices = mesh
             .indices
@@ -205,7 +249,10 @@ impl Geometry {
         if triangles.is_empty() {
             return None;
         }
-        let mut geometry = Geometry::default();
+        let mut geometry = Geometry {
+            skin: skinned.then(Default::default),
+            ..Geometry::default()
+        };
         let mut remap: HashMap<u32, u32> = HashMap::new();
         geometry.indices.reserve(triangles.len() * 3);
         for &[a, b, c] in triangles {
@@ -223,6 +270,11 @@ impl Geometry {
                             .push(space::direction(vertex.normal).into());
                         geometry.uvs.push(vertex.uv0);
                         geometry.tangents.push(space::tangent(vertex.tangent));
+                        if let Some((bones, weights)) = &mut geometry.skin {
+                            let skin = mesh.skin.get(index as usize)?;
+                            bones.push(skin.bones);
+                            weights.push(skin.weights.map(|weight| f32::from(weight) / 255.0));
+                        }
                         remap.insert(index, local);
                         local
                     }
@@ -236,7 +288,7 @@ impl Geometry {
     /// The geometry as a Bevy mesh, with the attributes and the 32-bit
     /// indices Solari takes.
     pub fn into_mesh(self) -> Mesh {
-        Mesh::new(
+        let mesh = Mesh::new(
             PrimitiveTopology::TriangleList,
             RenderAssetUsages::default(),
         )
@@ -244,7 +296,16 @@ impl Geometry {
         .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, self.normals)
         .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, self.uvs)
         .with_inserted_attribute(Mesh::ATTRIBUTE_TANGENT, self.tangents)
-        .with_inserted_indices(Indices::U32(self.indices))
+        .with_inserted_indices(Indices::U32(self.indices));
+        match self.skin {
+            Some((bones, weights)) => mesh
+                .with_inserted_attribute(
+                    Mesh::ATTRIBUTE_JOINT_INDEX,
+                    VertexAttributeValues::Uint16x4(bones),
+                )
+                .with_inserted_attribute(Mesh::ATTRIBUTE_JOINT_WEIGHT, weights),
+            None => mesh,
+        }
     }
 }
 
@@ -259,6 +320,11 @@ struct Builder<'a> {
     /// "shader|textures|blend|flags".
     looks: HashMap<String, usize>,
     missing_textures: Vec<String>,
+    /// The game's skinned models and animation sets, the sets read so far,
+    /// and the scene's models by key (`None` for one that stands still).
+    index: ModelIndex,
+    sets: AnimSets,
+    models: HashMap<String, Option<usize>>,
 }
 
 impl Builder<'_> {
@@ -407,6 +473,13 @@ impl Builder<'_> {
     /// sections, and its bounds (cm). Empty, with the problem noted, if it
     /// can't be read.
     fn nmesh(&mut self, folder: &Path, file: &str) -> Parts {
+        self.nmesh_as(folder, file, false)
+    }
+
+    /// The same; `skinned` keeps a skinned model's bones and its vertices'
+    /// weights (a model without a skin, or with more bones than Bevy skins
+    /// by, comes back without bones, to stand still).
+    fn nmesh_as(&mut self, folder: &Path, file: &str, skinned: bool) -> Parts {
         let path = folder.join(file);
         let mesh = match fs::read(&path) {
             Ok(bytes) => read_nmesh(&bytes).map_err(|error| error.to_string()),
@@ -421,12 +494,26 @@ impl Builder<'_> {
                 return Parts::default();
             }
         };
+        let skinned = skinned
+            && !mesh.bones.is_empty()
+            && mesh.bones.len() <= MAX_JOINTS
+            && mesh.skin.len() == mesh.vertices.len();
         let mut parts = Parts {
             bounds: collision::bounds(&mesh),
+            bones: if skinned {
+                mesh.bones.clone()
+            } else {
+                Vec::new()
+            },
             ..Parts::default()
         };
         for section in &mesh.sections {
-            let Some(geometry) = Geometry::of_section(&mesh, section) else {
+            let geometry = if skinned {
+                Geometry::of_skinned_section(&mesh, section)
+            } else {
+                Geometry::of_section(&mesh, section)
+            };
+            let Some(geometry) = geometry else {
                 continue;
             };
             let Some(material) = mesh.materials.get(section.material_index as usize) else {
@@ -445,6 +532,36 @@ impl Builder<'_> {
             parts.pieces.push((self.scene.meshes.len() - 1, look));
         }
         parts
+    }
+}
+
+impl Builder<'_> {
+    /// The scene's model of a key ("meshes/actors/stalker/stalker_1"), read
+    /// the first time it's asked for: `None` unless it is skinned and has
+    /// motions to play (`UNoolithSkeletalSubsystem::IsAnimated`), and its
+    /// mesh and at least one of its sets could be read.
+    fn model(&mut self, key: &str) -> Option<usize> {
+        if let Some(&known) = self.models.get(key) {
+            return known;
+        }
+        let model = self.index.is_animated(key).then(|| {
+            let sets = self
+                .sets
+                .load(self.root, &self.index, key, &mut self.scene.problems);
+            let parts = self.nmesh_as(self.root, &format!("{key}.nmesh"), true);
+            (!sets.is_empty() && !parts.bones.is_empty() && !parts.pieces.is_empty()).then(|| {
+                self.scene.models.push(ModelScene {
+                    key: key.to_owned(),
+                    parts: parts.pieces,
+                    skeleton: Arc::new(Skeleton::of(&parts.bones)),
+                    sets,
+                });
+                self.scene.models.len() - 1
+            })
+        });
+        let model = model.flatten();
+        self.models.insert(key.to_owned(), model);
+        model
     }
 }
 
@@ -496,11 +613,16 @@ fn sun_direction(unreal: Option<[f32; 3]>) -> Vec3 {
 /// lamps among them stay there too until the items and physics are ported;
 /// the anomalies come with theirs (stage 6).
 ///
+/// Skinned props with motions are the scene's animated models, playing their
+/// idle. `character` is a model and a motion the command line asked for, put
+/// in front of the player start (Unreal's `noolith.SpawnCharacter`).
+///
 /// `progress` hears of each stage ("cells", "trees", "props") with the items
 /// done and how many there are.
 pub fn load(
     root: &Path,
     level: &str,
+    character: Option<&(String, String)>,
     progress: &dyn Fn(&str, usize, usize),
 ) -> Result<LevelScene, LoadError> {
     let folder = root.join("levels").join(level);
@@ -539,6 +661,8 @@ pub fn load(
             images: Vec::new(),
             looks: Vec::new(),
             pieces: Vec::new(),
+            models: Vec::new(),
+            animated: Vec::new(),
             sun: sun_direction(sun),
             lights: manifest.lights.clone(),
             grass: None,
@@ -552,6 +676,9 @@ pub fn load(
         images: HashMap::new(),
         looks: HashMap::new(),
         missing_textures: Vec::new(),
+        index: ModelIndex::read(root),
+        sets: AnimSets::default(),
+        models: HashMap::new(),
     };
 
     // The cells' vertices are where they stand in the level.
@@ -599,6 +726,19 @@ pub fn load(
         let groups = spawn.props.len();
         for (done, group) in spawn.props.iter().enumerate() {
             progress("props", done, groups);
+            // Skinned models with motions (animated props; people and monsters
+            // come with the simulation) play their idle.
+            if let Some(model) = builder.model(&group.model) {
+                builder.scene.props += group.instances.len();
+                for instance in &group.instances {
+                    builder.scene.animated.push(PlacedModel {
+                        model,
+                        transform: space::instance(instance),
+                        motion: String::new(),
+                    });
+                }
+                continue;
+            }
             let parts = builder.nmesh(root, &format!("{}.nmesh", group.model));
             if parts.pieces.is_empty() {
                 continue;
@@ -627,6 +767,28 @@ pub fn load(
             }
         }
         progress("props", groups, groups);
+    }
+    // The model the command line asked for, 3 m in front of the player start
+    // and facing it.
+    if let Some((model, motion)) = character {
+        let key = model_key(model);
+        match (builder.scene.player_start, builder.model(&key)) {
+            (Some((ground, yaw)), Some(model)) => {
+                let ahead = space::xray_direction([yaw.sin(), 0.0, yaw.cos()]);
+                builder.scene.animated.push(PlacedModel {
+                    model,
+                    transform: Transform::from_translation(ground + ahead * 3.0)
+                        .looking_to(-ahead, Vec3::Y),
+                    motion: motion.clone(),
+                });
+            }
+            (None, _) => builder.scene.problems.push(format!(
+                "--character: {level} has no player start to put {key} by"
+            )),
+            (_, None) => builder.scene.problems.push(format!(
+                "--character: {key} isn't a skinned model with motions"
+            )),
+        }
     }
     // The collision cells, without what's walked through.
     let library = read_library(root, &mut builder.scene.problems);

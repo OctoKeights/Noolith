@@ -27,6 +27,15 @@ pub fn xray_view(position: [f32; 3], yaw: f32, pitch: f32) -> Transform {
     Transform::from_translation(xray_direction(position)).with_rotation(rotation)
 }
 
+/// A rotation (x, y, z, w), from Unreal space to Bevy's: what turns a
+/// direction in Bevy's space as the rotation turns it in Unreal's. The two
+/// spaces are mirror images, so the rotation's axis is mirrored and turned
+/// round.
+pub fn rotation(unreal: [f32; 4]) -> Quat {
+    let axis = direction([unreal[0], unreal[1], unreal[2]]);
+    Quat::from_xyzw(-axis.x, -axis.y, -axis.z, unreal[3]).normalize()
+}
+
 /// A position, from Unreal space (cm) to Bevy's (m).
 pub fn position(unreal: [f32; 3]) -> Vec3 {
     direction(unreal) / 100.0
@@ -111,6 +120,23 @@ mod tests {
         assert!(near(*right.forward(), xray_direction([1.0, 0.0, 0.0])));
         let up = xray_view([0.0; 3], 0.0, 90.0);
         assert!(near(*up.forward(), Vec3::Y));
+    }
+
+    #[test]
+    fn rotations_turn_the_same_things_the_same_way() {
+        let turns = [
+            [0.0, 0.0, 0.70710677, 0.70710677],
+            [0.5, 0.5, 0.5, 0.5],
+            [0.1825742, 0.3651484, 0.5477226, 0.7302967],
+            [0.0, 0.0, 0.0, 1.0],
+        ];
+        for turn in turns {
+            let unreal = Quat::from_xyzw(turn[0], turn[1], turn[2], turn[3]);
+            for vector in [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.3, -0.8, 0.5]] {
+                let turned = (unreal * Vec3::from(vector)).to_array();
+                assert!(near(rotation(turn) * direction(vector), direction(turned)));
+            }
+        }
     }
 
     #[test]

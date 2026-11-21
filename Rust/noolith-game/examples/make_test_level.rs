@@ -10,8 +10,8 @@
 //! The level is a square of terrain 40 m across, with a hill and a pond of
 //! water, a brick box with X-Ray's bump maps, a pane of glass and a bush,
 //! under the sun and a lamp: one of each of the level's base materials. Its
-//! level.spawn has the player's start and three brick crates, a model of their
-//! own. It is
+//! level.spawn has the player's start, three brick crates (a model of their
+//! own) and a skinned post, whose idle motion bends it at its middle. It is
 //! in the converter's space, as the converter writes levels: centimetres, X
 //! forward, Y right, Z up, and triangles clockwise seen from their front. The
 //! terrain's shader is in a shaders.xr of its own, holding only X-Ray's
@@ -23,8 +23,10 @@
 use std::fs;
 use std::path::Path;
 
+use noolith_data::animation::{AnimationMotion, AnimationSet, AnimationTrack, write_nanim};
 use noolith_data::mesh::{
-    BlendMode, Mesh, MeshMaterial, NmeshSection, NmeshVertex, compute_tangents, write_nmesh,
+    BlendMode, Mesh, MeshBone, MeshMaterial, NmeshSection, NmeshSkin, NmeshVertex,
+    compute_tangents, write_nmesh,
 };
 use noolith_data::texture::{
     NtexMip, PixelFormat, TextureImage, TextureKind, TextureRole, is_srgb_role, write_ntex,
@@ -440,6 +442,92 @@ fn crate_model() -> Mesh {
     mesh
 }
 
+/// A brick post of 2 m, a skinned model with a motion of its own
+/// (`meshes/dynamics/test/test_post`): its lower half is on its root bone,
+/// its upper half on a bone 1 m up.
+fn post_model() -> Mesh {
+    let mut mesh = Mesh::default();
+    let h = 15.0;
+    for (bone, (z0, z1)) in [(0.0, 100.0), (100.0, 200.0)].into_iter().enumerate() {
+        let first = mesh.vertices.len();
+        let faces = [
+            (
+                [[-h, -h, z1], [h, -h, z1], [h, h, z1], [-h, h, z1]],
+                [0.0, 0.0, 1.0],
+            ),
+            (
+                [[-h, h, z0], [-h, h, z1], [-h, -h, z1], [-h, -h, z0]],
+                [-1.0, 0.0, 0.0],
+            ),
+            (
+                [[h, -h, z0], [h, -h, z1], [h, h, z1], [h, h, z0]],
+                [1.0, 0.0, 0.0],
+            ),
+            (
+                [[-h, -h, z0], [-h, -h, z1], [h, -h, z1], [h, -h, z0]],
+                [0.0, -1.0, 0.0],
+            ),
+            (
+                [[h, h, z0], [h, h, z1], [-h, h, z1], [-h, h, z0]],
+                [0.0, 1.0, 0.0],
+            ),
+        ];
+        for (corners, normal) in faces {
+            quad(&mut mesh, corners, normal, 0.3);
+        }
+        mesh.skin
+            .extend((first..mesh.vertices.len()).map(|_| NmeshSkin {
+                bones: [bone as u16, 0, 0, 0],
+                weights: [255, 0, 0, 0],
+            }));
+    }
+    section(&mut mesh, 0, 0);
+    mesh.materials = vec![material(
+        "default",
+        "textures/test/bricks",
+        BlendMode::Opaque,
+    )];
+    mesh.bones = vec![
+        MeshBone {
+            name: "root".to_owned(),
+            parent: -1,
+            ..MeshBone::default()
+        },
+        MeshBone {
+            name: "top".to_owned(),
+            parent: 0,
+            position: [0.0, 0.0, 100.0],
+            ..MeshBone::default()
+        },
+    ];
+    compute_tangents(&mut mesh);
+    mesh
+}
+
+/// The post's motions: its idle, in which its upper half leans 35 degrees
+/// to the side. A post drawn straight isn't playing it.
+fn post_motions() -> AnimationSet {
+    let lean = 17.5f32.to_radians();
+    let held = |rotation: [f32; 4], translation: [f32; 3]| AnimationTrack {
+        rotations: vec![rotation],
+        translations: vec![translation],
+    };
+    AnimationSet {
+        tracks: vec!["root".to_owned(), "top".to_owned()],
+        parts: Vec::new(),
+        motions: vec![AnimationMotion {
+            name: "idle".to_owned(),
+            frames: 1,
+            part_or_bone: 0xFFFF,
+            tracks: vec![
+                held([0.0, 0.0, 0.0, 1.0], [0.0; 3]),
+                held([lean.sin(), 0.0, 0.0, lean.cos()], [0.0, 0.0, 100.0]),
+            ],
+            ..AnimationMotion::default()
+        }],
+    }
+}
+
 /// A level.spawn packet as X-Ray writes one (`CSE_Abstract::Spawn_Write`):
 /// its section and name, where it is in X-Ray's space (metres) and how it's
 /// turned (radians: pitch, yaw, roll), then a state holding its model.
@@ -471,8 +559,8 @@ fn spawn_packet(
     out
 }
 
-/// level.spawn: the player, 2 m behind the middle looking at the box, and
-/// three crates to its left, one of them turned.
+/// level.spawn: the player, 2 m behind the middle looking at the box, three
+/// crates to its left, one of them turned, and the skinned post to its right.
 fn level_spawn() -> Vec<u8> {
     [
         chunk(0, &spawn_packet(0, "actor", [0.0, 0.0, -2.0], [0.0; 3], "")),
@@ -504,6 +592,16 @@ fn level_spawn() -> Vec<u8> {
                 [-3.5, 0.0, 4.6],
                 [0.0, 0.3, 0.0],
                 "dynamics\\test\\test_crate",
+            ),
+        ),
+        chunk(
+            4,
+            &spawn_packet(
+                4,
+                "test_post",
+                [2.5, 0.0, 3.0],
+                [0.0; 3],
+                "dynamics\\test\\test_post",
             ),
         ),
     ]
@@ -945,6 +1043,30 @@ fn main() {
     write(
         &game.join("meshes/dynamics/test/test_crate.nmesh"),
         &write_nmesh(&crate_model()),
+    );
+    // The skinned post, its motions, and the indexes that say it has them.
+    write(
+        &game.join("meshes/dynamics/test/test_post.nmesh"),
+        &write_nmesh(&post_model()),
+    );
+    write(
+        &game.join("meshes/dynamics/test/test_post.nanim"),
+        &write_nanim(&post_motions()),
+    );
+    write(
+        &game.join("models.json"),
+        b"{\"format\": \"noolith-models\", \"models\": {
+  \"meshes/dynamics/test/test_crate\": \n          {\"skinned\": false},
+  \"meshes/dynamics/test/test_post\": {\"skinned\": true}
+}}
+",
+    );
+    write(
+        &game.join("animations.json"),
+        b"{\"format\": \"noolith-animations\", \"version\": 2, \"fps\": 30, \"sets\": {
+  \n          \"meshes/dynamics/test/test_post\": {\"file\": \n          \"meshes/dynamics/test/test_post.nanim\"}
+}}
+",
     );
     let json = format!(
         "{{\"format\": \"noolith-level\", \"version\": 1, \"name\": \"test\", \"xrlcVersion\": 14, \
