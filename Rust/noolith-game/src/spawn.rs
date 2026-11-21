@@ -14,14 +14,15 @@
 //! - people and monsters (models under `meshes/actors` and `meshes/monsters`)
 //!   come with the simulation, which holds the same ones, so they're left out;
 //! - items (sections with an inventory cell, `inv_grid_x`) lie there to be
-//!   picked up, physic objects and hanging lamps (by their class) move with
-//!   physics, and the rest stand still.
+//!   picked up, each with a key of its level and its spawn id ("zaton:1234"),
+//!   by which one that was taken stays taken;
+//! - physic objects and hanging lamps (by their class) move with physics,
+//!   and the rest stand still.
 //!
 //! Physic objects and hanging lamps whose state reads go to the physics
-//! (`crate::physics`); one whose state doesn't stands as a prop. The items
-//! are drawn where they lie, as the props are, until they are ported (stage
-//! 4). Positions and transforms are
-//! in the converter's space, as `level.spawn`'s reader gives them.
+//! (`crate::physics`); one whose state doesn't stands as a prop. Positions
+//! and transforms are in the converter's space, as `level.spawn`'s reader
+//! gives them.
 
 use std::collections::HashMap;
 use std::fs;
@@ -44,8 +45,6 @@ pub enum PropKind {
     PhysicObject,
     /// `O_HLAMP` and `SO_HLAMP`: a lamp hanging by physics.
     HangingLamp,
-    /// It has an inventory cell: it can be picked up.
-    Item,
 }
 
 impl PropKind {
@@ -106,6 +105,21 @@ pub struct PhysicSpawn {
     pub lamp: Option<Box<HangingLampState>>,
 }
 
+/// An item lying in the level, to be picked up (X-Ray's inventory item
+/// without a parent, `FNoolithLevelItem`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct ItemSpawn {
+    /// "medkit", "wpn_pm", "ammo_9x18_fmj".
+    pub section: String,
+    pub model: String,
+    pub transform: [f32; 12],
+    /// "zaton:1234": once taken, it stays taken.
+    pub spawn_key: String,
+    /// How its shell is built (`CPhysicItem`): its skeleton's, or a box of
+    /// the section's `ph_mass`.
+    pub settings: ShellSettings,
+}
+
 /// A level's spawn objects, sorted out.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct LevelSpawn {
@@ -114,6 +128,8 @@ pub struct LevelSpawn {
     pub props: Vec<PropGroup>,
     /// The objects the physics moves: physic objects and hanging lamps.
     pub physic: Vec<PhysicSpawn>,
+    /// The items lying about.
+    pub items: Vec<ItemSpawn>,
     pub zones: Vec<SpawnZone>,
     /// People and monsters left to the simulation.
     pub people: usize,
@@ -208,15 +224,28 @@ pub fn sort(
             spawn.people += 1;
             continue;
         }
-        let item =
-            config.is_some_and(|config| config.read_string(&section, "inv_grid_x").is_some());
-        let kind = if item {
-            PropKind::Item
-        } else {
-            class
-                .filter(|_| !object.state.is_empty())
-                .map_or(PropKind::Still, PropKind::of_class)
-        };
+        if let Some(config) =
+            config.filter(|config| config.read_string(&section, "inv_grid_x").is_some())
+        {
+            let mass = config
+                .read_string(&section, "ph_mass")
+                .map_or(0.0, |mass| noolith_data::text::atof(mass) as f32);
+            spawn.items.push(ItemSpawn {
+                spawn_key: format!("{}:{}", level.to_lowercase(), object.id),
+                section,
+                model,
+                transform: *m,
+                settings: ShellSettings {
+                    kind: 3,
+                    mass,
+                    fixed_bones: Vec::new(),
+                },
+            });
+            continue;
+        }
+        let kind = class
+            .filter(|_| !object.state.is_empty())
+            .map_or(PropKind::Still, PropKind::of_class);
         // Physic objects and hanging lamps (by their section's class) move
         // with physics, if their state reads; else they stand as props.
         let physic = match kind {
@@ -246,11 +275,7 @@ pub fn sort(
             spawn.physic.push(physic);
             continue;
         }
-        let kind = if item {
-            PropKind::Item
-        } else {
-            PropKind::Still
-        };
+        let kind = PropKind::Still;
         let index = *groups.entry((model.clone(), kind)).or_insert_with(|| {
             spawn.props.push(PropGroup {
                 model,
@@ -310,7 +335,7 @@ mod tests {
 
     fn config() -> Ini {
         Ini::parse(
-            "[physic_object]\nclass = O_PHYS_S\n[medkit]\nclass = II_MEDKI\ninv_grid_x = 0\n\
+            "[physic_object]\nclass = O_PHYS_S\n[medkit]\nclass = II_MEDKI\ninv_grid_x = 0\nph_mass = 0.5\n\
              [lamp]\nclass = SO_HLAMP\n",
             "",
             &NoFiles,
@@ -378,7 +403,10 @@ mod tests {
                 &["actors\\stalker_neutral\\stalker_neutral_1"],
                 [0.0; 3],
             ),
-            object("medkit", &["dynamics\\equipments\\medkit"], [4.0, 0.0, 0.0]),
+            SpawnObject {
+                id: 21,
+                ..object("medkit", &["dynamics\\equipments\\medkit"], [4.0, 0.0, 0.0])
+            },
             inside,
             object("lamp", &["sound\\nothing"], [0.0; 3]),
         ];
@@ -405,12 +433,20 @@ mod tests {
             [
                 ("meshes/dynamics/box/box_1a", PropKind::Still, 2),
                 ("levels/zaton/meshes/brkbl#0", PropKind::Still, 1),
-                ("meshes/dynamics/equipments/medkit", PropKind::Item, 1),
             ]
         );
+        // The medkit lying about is an item, with its level's key; the one
+        // in someone's things isn't placed.
+        assert_eq!(spawn.items.len(), 1);
+        let item = &spawn.items[0];
+        assert_eq!(item.section, "medkit");
+        assert_eq!(item.model, "meshes/dynamics/equipments/medkit");
+        assert_eq!(item.spawn_key, "zaton:21");
+        assert_eq!(item.transform[9..], [0.0, 400.0, 0.0]);
+        assert_eq!((item.settings.kind, item.settings.mass), (3, 0.5));
         // One whose state doesn't read (or that has none) stands as a prop.
         assert_eq!(spawn.props[0].instances[0][9..], [0.0, 200.0, 0.0]);
-        assert_eq!(spawn.prop_count(), 4);
+        assert_eq!(spawn.prop_count(), 3);
         // The one whose state reads is the physics'.
         assert_eq!(spawn.physic.len(), 1);
         let physic = &spawn.physic[0];
