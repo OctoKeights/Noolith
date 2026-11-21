@@ -223,6 +223,17 @@ pub fn horizontal_fov(vertical_degrees: f32, aspect: f32) -> f32 {
     (2.0 * ((vertical_degrees.to_radians() * 0.5).tan() * aspect).atan()).to_degrees()
 }
 
+/// X-Ray's `psHUD_FOV`: the hands and the weapon in them are drawn with a
+/// field of view of their own, this much of the view's (up and down).
+pub const HUD_FOV: f32 = 0.45;
+
+/// How much wider and taller the hands are drawn across the view, for the
+/// picture X-Ray's field of view for them gives (`CRender::Render`'s HUD
+/// projection), from the view's field of view up and down (radians).
+pub fn hud_scale(vertical_fov: f32) -> f32 {
+    (vertical_fov * 0.5).tan() / (vertical_fov * HUD_FOV * 0.5).tan()
+}
+
 /// Where to look for ground to stand on, when a level has no player start:
 /// offsets (x, z) from the middle of the level, the middle first and then
 /// rings of eight, 20 m further out each time (`PlaceInLevel`).
@@ -937,6 +948,15 @@ mod tests {
         let across = horizontal_fov(55.0, aspect);
         assert!((across - 85.57).abs() < 0.01, "{across}");
         assert!((vertical_fov(across, aspect).to_degrees() - 55.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn the_hands_have_a_narrower_view() {
+        // X-Ray's 67.5 degrees up and down: the hands' are 30.4.
+        let scale = hud_scale(67.5f32.to_radians());
+        assert!((scale - 2.4615).abs() < 1e-3, "{scale}");
+        // Zoomed in, they are drawn nearly as they are.
+        assert!(hud_scale(10f32.to_radians()) < 2.24);
     }
 
     #[test]

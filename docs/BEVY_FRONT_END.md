@@ -83,7 +83,7 @@ Lines are those of the Unreal files on `unreal-last`, headers included.
 | `NoolithSkeletal` | 1,557 | Skinned meshes from `.nmesh`; `.nanim` motions; X-Ray's blending, partitions, FX motions, root motion | `noolith-game::animation`, `models.rs` (done) | 3 |
 | `NoolithPhysics` | 894 | Bone physics from `physics.json`; physic objects, doors, hanging lamps | `noolith-game::physics`, `physics.rs`, on Avian (done but for breaking joints and the game materials' friction) | 3 |
 | `NoolithCharacter` | 897 | First-person walking, jumping, crouching, sprinting, flying, noclip; held until the level is built | `noolith-game::player`, `player.rs` (done; its hands with theirs) | 4 |
-| `NoolithPlayerHud` | 473 | The hands and the item in them, playing the core's motions | `hud_models` | 4 |
+| `NoolithPlayerHud` | 473 | The hands and the item in them, playing the core's motions | `hands.rs` (done; the shot's flame, smoke and shells with the particles, stage 8) | 4 |
 | `NoolithItems` | 388 | Items lying in the level, picked up and dropped | `items` | 4 |
 | `NoolithCombat` | 512 | The health of people and monsters; bullets flown as traces; deaths | `combat` | 4 |
 | `NoolithSound` | 936 | Decoded `.ogg` as 3D sounds; footsteps; reverb from `level.snd_env` or the space around | `noolith-game::sound`, `::reverb`, `sound.rs` (done; the reverb is Noolith's own, as Bevy's audio has none) | 5 |
@@ -244,12 +244,28 @@ When the game no longer needs the comparisons with the C++, the C++ core goes (S
     the HUD and the menu a death brings up come with the games' UI (stage 7).
   - Checked by CI: a game of one rifle is played without a window (`game/tests.rs`): the
     slot's key takes it out, the trigger fires it at its rate, the zoom narrows the view.
-  - Still to come: the hands and the weapon drawn, bullets hitting things, items lying in
-    the level, and the health of people and monsters (with them, stage 6).
+  - The hands and the item in them (`hands.rs`): the hands' model in front of the view and
+    the item's on the bone that holds it, where the item's hud section puts them, or
+    Shadow of Chernobyl's whole model with the hands in it; both play the motion the game's
+    hud names, and tell it how long each runs. They are read when a weapon is first taken
+    out. Three things are X-Ray's where Unreal's front end differed: the hands are drawn
+    with X-Ray's own field of view for them (0.45 of the view's, which is what puts a
+    weapon where the games have it: Unreal's were small and far), they play from their own
+    animation sets alone (Unreal's looked a motion up in the item's first, which moves none
+    of their bones), and the item plays its "idle" under a motion it hasn't. The bones of
+    the scope, silencer and grenade launcher a weapon hasn't on are hidden
+    (`WeaponParams::hud_addon_bones`), which Unreal's didn't do.
+  - Checked by CI: the test game has a made-up gun and hands, in its screenshots
+    (`raster-gun`, `solari-gun`).
+  - Still to come: bullets hitting things, items lying in the level, and the health of
+    people and monsters (with them, stage 6). Of the hands: their sway, the weapon brought
+    to the eye when aiming, their being drawn over the level (they go into a wall stood
+    against), and the shot's flame, smoke, shells and flash.
   - **Try:** walk round a level: stairs, slopes, doorways, jumping onto and off things,
     crouching under them. F2 flies, F3 flies through walls. L switches the torch: try it
     indoors and at night, with and without path tracing. `2` or `3` takes out the pistol
-    or the rifle, if the game starts you with one: fire, aim and reload it by ear.
+    or the rifle (Call of Pripyat starts you with both): it should sit as it does in the
+    game, come up and go down, kick when fired and be reloaded with `R`.
 - **Stage 5, the sound (19 and 20 November):** checked by the tests and the game's log on real levels, not yet by ear.
   - In the core (`noolith-game::sound`): where a game sound's file is, the decoded sounds
     kept within 256 MB, a 3D sound's fade between X-Ray's minimum and maximum distances, and

@@ -52,7 +52,8 @@ fn playing(name: &str) -> (App, PathBuf) {
             level: "test".to_owned(),
         })
         .insert_state(AppState::Playing)
-        .add_plugins(GamePlugin);
+        .add_plugins(GamePlugin)
+        .add_systems(Update, no_hands.after(GameFrame));
     let mut rules = rules::Player::facing(0.0, 0.0);
     rules.place(true);
     app.world_mut()
@@ -66,6 +67,17 @@ fn playing(name: &str) -> (App, PathBuf) {
         actor.inventory.add_ammo("ammo_545", 60);
     }
     (app, folder)
+}
+
+/// The hands aren't drawn here: each of their motions is over as it starts,
+/// as when their models can't be read (hands.rs).
+fn no_hands(game: Option<NonSend<Game>>, mut played: Local<i32>) {
+    let Some(game) = game else { return };
+    let mut hud = game.player.hud().borrow_mut();
+    if hud.motion_serial() != *played {
+        *played = hud.motion_serial();
+        hud.set_motion_length(0.0);
+    }
 }
 
 /// Runs frames, with the keys pressed in the first of them only. Returns the

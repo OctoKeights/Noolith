@@ -184,6 +184,44 @@ pub struct LevelScene {
     pub problems: Vec<String>,
 }
 
+impl LevelScene {
+    /// A scene with nothing in it.
+    fn empty() -> LevelScene {
+        LevelScene {
+            name: String::new(),
+            meshes: Vec::new(),
+            images: Vec::new(),
+            looks: Vec::new(),
+            pieces: Vec::new(),
+            models: Vec::new(),
+            animated: Vec::new(),
+            physic_models: Vec::new(),
+            physic: Vec::new(),
+            sun: Vec3::NEG_Y,
+            lights: Vec::new(),
+            grass: None,
+            player_start: None,
+            props: 0,
+            colliders: Vec::new(),
+            min: Vec3::ZERO,
+            max: Vec3::ZERO,
+            problems: Vec::new(),
+        }
+    }
+}
+
+/// A skinned model read by itself, for what comes into a level after it is
+/// loaded (the player's hands and the item in them): its meshes, the images
+/// and looks they're drawn with, and the model of them.
+pub struct LoadedModel {
+    pub meshes: Vec<Mesh>,
+    pub images: Vec<Image>,
+    pub looks: Vec<Look>,
+    pub model: ModelScene,
+    /// What couldn't be read of it (textures left out), for the log.
+    pub problems: Vec<String>,
+}
+
 /// Why a level couldn't be read at all.
 #[derive(Debug)]
 pub enum LoadError {
@@ -549,25 +587,84 @@ impl Builder<'_> {
         if let Some(&known) = self.models.get(key) {
             return known;
         }
-        let model = self.index.is_animated(key).then(|| {
-            let sets = self
-                .sets
-                .load(self.root, &self.index, key, &mut self.scene.problems);
-            let parts = self.nmesh_as(self.root, &format!("{key}.nmesh"), true);
-            (!sets.is_empty() && !parts.bones.is_empty() && !parts.pieces.is_empty()).then(|| {
-                self.scene.models.push(ModelScene {
-                    key: key.to_owned(),
-                    parts: parts.pieces,
-                    skeleton: Arc::new(Skeleton::of(&parts.bones)),
-                    sets,
-                });
+        let model = self
+            .index
+            .is_animated(key)
+            .then(|| self.skinned(key))
+            .flatten()
+            .filter(|model| !model.sets.is_empty())
+            .map(|model| {
+                self.scene.models.push(model);
                 self.scene.models.len() - 1
-            })
-        });
-        let model = model.flatten();
+            });
         self.models.insert(key.to_owned(), model);
         model
     }
+}
+
+impl Builder<'_> {
+    /// A skinned model of a key with the animation sets it plays, if it has
+    /// any: `None` if it has no skin, or its mesh can't be read.
+    fn skinned(&mut self, key: &str) -> Option<ModelScene> {
+        let sets = self
+            .sets
+            .load(self.root, &self.index, key, &mut self.scene.problems);
+        let parts = self.nmesh_as(self.root, &format!("{key}.nmesh"), true);
+        (!parts.bones.is_empty() && !parts.pieces.is_empty()).then(|| ModelScene {
+            key: key.to_owned(),
+            parts: parts.pieces,
+            skeleton: Arc::new(Skeleton::of(&parts.bones)),
+            sets,
+        })
+    }
+}
+
+/// Reads one skinned model of a converted game (`root`), by its key or as
+/// the configs name it ("dynamicsweaponswpn_pmwpn_pm_hud"), with or
+/// without motions of its own (`UNoolithSkeletalSubsystem::LoadSkeletalMesh`
+/// and `LoadAnimSets`). The game's indexes are read each time: what's loaded
+/// is for its caller to keep.
+pub fn load_model(root: &Path, model: &str) -> Result<LoadedModel, String> {
+    let key = model_key(model);
+    let mut problems = Vec::new();
+    let texture_index = TextureIndex::read(root).unwrap_or_else(|problem| {
+        problems.push(problem);
+        TextureIndex::default()
+    });
+    let mut builder = Builder {
+        root,
+        texture_index,
+        terrain_shaders: TerrainShaders::read(root),
+        scene: LevelScene {
+            problems,
+            ..LevelScene::empty()
+        },
+        images: HashMap::new(),
+        looks: HashMap::new(),
+        missing_textures: Vec::new(),
+        index: ModelIndex::read(root),
+        sets: AnimSets::default(),
+        models: HashMap::new(),
+    };
+    let Some(model) = builder.skinned(&key) else {
+        let mut problems = builder.scene.problems;
+        problems.push(format!("{key} isn't a skinned model"));
+        return Err(problems.join("; "));
+    };
+    let mut scene = builder.scene;
+    if !builder.missing_textures.is_empty() {
+        scene.problems.push(format!(
+            "{key}: textures missing (drawn grey): {}",
+            builder.missing_textures.join(", ")
+        ));
+    }
+    Ok(LoadedModel {
+        meshes: scene.meshes,
+        images: scene.images,
+        looks: scene.looks,
+        model,
+        problems: scene.problems,
+    })
 }
 
 /// A collision cell as a triangle mesh collider in Bevy's space, wound
@@ -662,23 +759,12 @@ pub fn load(
         terrain_shaders: TerrainShaders::read(root),
         scene: LevelScene {
             name: manifest.name.clone(),
-            meshes: Vec::new(),
-            images: Vec::new(),
-            looks: Vec::new(),
-            pieces: Vec::new(),
-            models: Vec::new(),
-            animated: Vec::new(),
-            physic_models: Vec::new(),
-            physic: Vec::new(),
             sun: sun_direction(sun),
             lights: manifest.lights.clone(),
-            grass: None,
-            player_start: None,
-            props: 0,
-            colliders: Vec::new(),
             min,
             max,
             problems,
+            ..LevelScene::empty()
         },
         images: HashMap::new(),
         looks: HashMap::new(),

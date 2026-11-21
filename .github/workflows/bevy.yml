@@ -151,6 +151,9 @@ jobs:
           # The torch on the box, from 5 m.
           shot raster-torch --raster --torch --camera 0,1.6,2,0,0 test_game test
           shot solari-torch --torch --camera 0,1.6,2,0,0 test_game test
+          # The gun in the player's hands.
+          shot raster-gun --raster --weapon 3 test_game test
+          shot solari-gun --weapon 3 test_game test
           # A short benchmark, to see that it measures and quits: its numbers mean nothing here.
           echo "::group::benchmark: the game's log"
           if ! timeout 600 xvfb-run -a -s "-screen 0 1280x720x24" target/debug/noolith-bevy \

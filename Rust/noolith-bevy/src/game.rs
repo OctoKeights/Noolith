@@ -62,7 +62,7 @@ impl Plugin for GamePlugin {
             .add_systems(OnEnter(AppState::Playing), open_game)
             .add_systems(
                 Update,
-                (poll_keys, update_actor, skip_hands_motions)
+                (poll_keys, update_actor)
                     .chain()
                     .in_set(GameFrame)
                     .after(PlayerMoves)
@@ -144,17 +144,6 @@ fn poll_keys(
         );
     for dik in pressed.filter(|&dik| dik != 0) {
         game.player.game_key(None, dik, true);
-    }
-}
-
-/// Until the hands are drawn, each of their motions (taking the weapon out,
-/// the shot, the reload) is over as it starts: the weapon works, unseen.
-fn skip_hands_motions(game: Option<NonSend<Game>>, mut played: Local<i32>) {
-    let Some(game) = game else { return };
-    let mut hud = game.player.hud().borrow_mut();
-    if hud.motion_serial() != *played {
-        *played = hud.motion_serial();
-        hud.set_motion_length(0.0);
     }
 }
 

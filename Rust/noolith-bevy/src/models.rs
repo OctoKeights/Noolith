@@ -31,13 +31,33 @@ pub struct AnimatedModel {
     pub animator: Animator,
     joints: Vec<Entity>,
     carried_from: Option<Transform>,
+    /// Its root bones stay where the model is, whatever its motions say.
+    hold_root: bool,
+    /// The bones that aren't shown, with what hangs on them.
+    hidden: Vec<usize>,
 }
+
+impl AnimatedModel {
+    /// Sets the bones that aren't shown, by their places in the skeleton
+    /// (X-Ray's `LL_SetBoneVisible`: a hidden bone is shrunk to nothing, and
+    /// what's skinned to it and to the bones below it with it).
+    pub fn set_hidden(&mut self, bones: Vec<usize>) {
+        self.hidden = bones;
+    }
+}
+
+/// The models' frame: what starts a motion comes before it.
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Animates;
 
 pub struct ModelsPlugin;
 
 impl Plugin for ModelsPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(Update, animate.run_if(in_state(AppState::Playing)));
+        app.add_systems(
+            Update,
+            animate.in_set(Animates).run_if(in_state(AppState::Playing)),
+        );
     }
 }
 
@@ -91,21 +111,70 @@ pub fn spawn(
             DespawnOnExit(AppState::Playing),
         ))
         .id();
+    let drawing = Drawing {
+        meshes,
+        looks,
+        bindposes,
+        shadows: true,
+        hold_root: false,
+        hidden: &[],
+    };
+    build(commands, model, scene, animator, &drawing);
+    model
+}
+
+/// What a model's sections are drawn with.
+pub struct Drawing<'a> {
+    pub meshes: &'a [Handle<Mesh>],
+    pub looks: &'a [Drawn],
+    pub bindposes: &'a Handle<SkinnedMeshInverseBindposes>,
+    /// Whether it casts shadows, where its looks do.
+    pub shadows: bool,
+    /// Its root bones stay where the model is, whatever its motions say: an
+    /// item in the hands is where the hand's anchor bone holds it
+    /// (`attachable_hud_item::play_anim` overwrites its root bone).
+    pub hold_root: bool,
+    /// The bones that aren't shown (see [`AnimatedModel::set_hidden`]).
+    pub hidden: &'a [usize],
+}
+
+/// Makes an entity an animated model: its bones below it, standing as the
+/// animator has them, and its sections skinned to them. Returns the bones'
+/// entities, in the skeleton's order.
+pub fn build(
+    commands: &mut Commands,
+    model: Entity,
+    scene: &ModelScene,
+    animator: Animator,
+    drawing: &Drawing,
+) -> Vec<Entity> {
     let pose = animator.pose();
+    let held = |index: usize| drawing.hold_root && scene.skeleton.parents[index].is_none();
     let joints: Vec<Entity> = pose
         .iter()
-        .map(|key| commands.spawn((bone(key), Visibility::default())).id())
+        .enumerate()
+        .map(|(index, key)| {
+            let mut place = if held(index) {
+                Transform::IDENTITY
+            } else {
+                bone(key)
+            };
+            if drawing.hidden.contains(&index) {
+                place.scale = Vec3::ZERO;
+            }
+            commands.spawn((place, Visibility::default())).id()
+        })
         .collect();
     for (index, &joint) in joints.iter().enumerate() {
         let parent = scene.skeleton.parents[index].map_or(model, |parent| joints[parent]);
         commands.entity(parent).add_child(joint);
     }
     for &(mesh, look) in &scene.parts {
-        let drawn = &looks[look];
+        let drawn = &drawing.looks[look];
         let mut part = commands.spawn((
-            Mesh3d(meshes[mesh].clone()),
+            Mesh3d(drawing.meshes[mesh].clone()),
             SkinnedMesh {
-                inverse_bindposes: bindposes.clone(),
+                inverse_bindposes: drawing.bindposes.clone(),
                 joints: joints.clone(),
             },
             Transform::IDENTITY,
@@ -116,7 +185,7 @@ pub fn spawn(
             Raster::Terrain(material) => part.insert(MeshMaterial3d(material.clone())),
             Raster::Water(material) => part.insert(MeshMaterial3d(material.clone())),
         };
-        if !drawn.casts_shadows {
+        if !(drawing.shadows && drawn.casts_shadows) {
             part.insert(NotShadowCaster);
         }
         let part = part.id();
@@ -124,10 +193,12 @@ pub fn spawn(
     }
     commands.entity(model).insert(AnimatedModel {
         animator,
-        joints,
+        joints: joints.clone(),
         carried_from: None,
+        hold_root: drawing.hold_root,
+        hidden: drawing.hidden.to_vec(),
     });
-    model
+    joints
 }
 
 /// A frame of every model's motions: the blends move on, the bones take the
@@ -151,9 +222,15 @@ fn animate(
             (None, _) => model.carried_from = None,
             _ => {}
         }
-        for (key, &joint) in model.animator.pose().iter().zip(&model.joints) {
+        let pose = model.animator.pose();
+        let parents = &model.animator.skeleton().parents;
+        for (index, (key, &joint)) in pose.iter().zip(&model.joints).enumerate() {
+            let held = model.hold_root && parents[index].is_none();
             if let Ok(mut transform) = bones.get_mut(joint) {
-                let posed = bone(key);
+                let mut posed = if held { Transform::IDENTITY } else { bone(key) };
+                if model.hidden.contains(&index) {
+                    posed.scale = Vec3::ZERO;
+                }
                 if *transform != posed {
                     *transform = posed;
                 }

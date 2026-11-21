@@ -35,6 +35,7 @@ mod fog;
 mod game;
 mod game_menu;
 mod grass;
+mod hands;
 mod keys;
 mod lamps;
 mod level;
@@ -73,6 +74,7 @@ use fog::FogPlugin;
 use game::{GamePlugin, StartWeapon};
 use game_menu::GameMenuPlugin;
 use grass::GrassPlugin;
+use hands::HandsPlugin;
 use lamps::LampsPlugin;
 use level::{LevelPlugin, PathTracing, Rendering, StartCamera};
 use loading::{LevelChoice, LoadingPlugin, StartCharacter};
@@ -321,7 +323,7 @@ fn main() -> AppExit {
         ))
         .add_plugins((TorchPlugin, SoundPlugin, ModelsPlugin, PhysicObjectsPlugin))
         .insert_resource(StartTorch(options.torch))
-        .add_plugins(GamePlugin)
+        .add_plugins((GamePlugin, HandsPlugin))
         .insert_resource(StartWeapon(options.weapon))
         .insert_resource(StartCharacter(options.character.clone()));
     if let Some(screenshot) = options.screenshot.clone() {

@@ -1,0 +1,641 @@
+//! The player's hands and the item in them, as X-Ray's `player_hud` shows
+//! them: the hands' model of `[actor_hud]` in front of the view at the item's
+//! `hands_position` and `hands_orientation`, the item's hud model on the
+//! hands' anchor bone at its `item_position` and `item_orientation` (or, for
+//! Shadow of Chernobyl's models with the hands in them, the whole model in
+//! front of the view), both playing the motion the game's hud names: taken
+//! out, idle, the shot, the reload, put away. The port of
+//! `UNoolithPlayerHudComponent` (NoolithPlayerHud.cpp, on the `unreal-last`
+//! branch).
+//!
+//! What to show and when is the core's (`noolith_data::game::player_hud`,
+//! through the player's game in game.rs). This module loads the models,
+//! places them and plays the motions, and tells the hud how long each runs.
+//!
+//! Two things are X-Ray's (`attachable_hud_item::play_anim`) and not as
+//! Unreal's front end had them. The hands play from their own animation sets
+//! alone: Unreal added the item's to them, so a motion both have (the shot's)
+//! was looked up in the item's, which moves none of the hands' bones. And the
+//! item plays the hands' motion if it has one of that name, or else its
+//! "idle", with its root bone held where the hand's anchor is.
+//!
+//! The models are read when a weapon is first taken out, on the frame it is
+//! (as Unreal's were), and kept while the level is played. Solari can't trace
+//! skinned meshes, so the hands cast no shadow; nor did Unreal's.
+//!
+//! X-Ray draws the hands with a field of view of their own (`psHUD_FOV`),
+//! which Unreal's front end left out: its hands were small and far. Here
+//! they are drawn as X-Ray's are (see `follow_view`).
+//!
+//! Still to come: the muzzle's flame, smoke and shells (with the particles,
+//! stage 8), the hands' sway, the weapon brought to the eye when aiming, and
+//! the hands drawn over the level (they go into a wall stood against).
+
+use std::collections::HashMap;
+use std::rc::Rc;
+use std::sync::Arc;
+
+use bevy::mesh::skinning::SkinnedMeshInverseBindposes;
+use bevy::prelude::*;
+
+use noolith_data::game::player_hud::{HudItemDesc, HudMeasures, PlayerHud};
+use noolith_data::game::weapon::WeaponParams;
+use noolith_data::level_spawn::xray_angles_to_unreal;
+use noolith_game::animation::{Animator, Skeleton};
+use noolith_game::player as rules;
+use noolith_script::player::PlayerGame;
+
+use crate::game::{Game, GameFrame, WeaponFrame};
+use crate::level::{self, LevelPart, Rendering};
+use crate::loading::LevelChoice;
+use crate::materials::{self, DrawSettings, Drawn, MaterialAssets};
+use crate::models::{self, AnimatedModel, Animates};
+use crate::player::follow_player;
+use crate::scene::{self, Look, ModelScene};
+use crate::shell::Shell;
+use crate::{AppState, space};
+
+/// A screen wider than this is X-Ray's wide screen (`UICore::is_widescreen`:
+/// anything wider than 4:3), with the measures made for it.
+const WIDE_SCREEN: f32 = 1.4;
+
+/// A model of the hands or of an item, read and given to Bevy.
+struct HandModel {
+    scene: ModelScene,
+    meshes: Vec<Handle<Mesh>>,
+    images: Vec<Handle<Image>>,
+    looks: Vec<Look>,
+    bindposes: Handle<SkinnedMeshInverseBindposes>,
+}
+
+/// What is in the player's hands on screen.
+#[derive(Resource, Default)]
+struct Hands {
+    /// The models read so far, by the name the configs give them; `None` for
+    /// one that couldn't be read.
+    models: HashMap<String, Option<Arc<HandModel>>>,
+    /// The hud section of the item whose models are on.
+    loaded: Option<String>,
+    /// Whether they could be put on.
+    showing: bool,
+    /// The screen's shape they are placed for.
+    wide: bool,
+    /// The hud's motion they play.
+    played: Option<i32>,
+    /// What they were drawn with: they are made again when it changes.
+    drawn_with: Option<DrawSettings>,
+    /// What follows the view, with the hands (or a model with the hands in
+    /// it) below it.
+    view: Option<Entity>,
+    hands: Option<Entity>,
+    item: Option<Entity>,
+    /// The item's bones that aren't shown: the addons it hasn't on.
+    hidden: Vec<usize>,
+    /// For picking one of a motion's variants.
+    random: u32,
+}
+
+/// Follows the view, as wide and as tall as X-Ray's own field of view for
+/// the hands makes them.
+#[derive(Component)]
+struct InView;
+
+pub struct HandsPlugin;
+
+impl Plugin for HandsPlugin {
+    fn build(&self, app: &mut App) {
+        app.init_resource::<Hands>()
+            .add_systems(
+                Update,
+                sync_hands
+                    .after(GameFrame)
+                    .before(Animates)
+                    .run_if(in_state(AppState::Playing)),
+            )
+            .add_systems(
+                PostUpdate,
+                follow_view
+                    .after(follow_player)
+                    .before(TransformSystems::Propagate)
+                    .run_if(in_state(AppState::Playing)),
+            )
+            .add_systems(OnExit(AppState::Playing), |mut hands: ResMut<Hands>| {
+                // Their entities go with the level.
+                *hands = Hands::default();
+            });
+    }
+}
+
+/// X-Ray's position (metres) and heading, pitch and bank (degrees) in front
+/// of a parent, as the transform from it (`HudOffset`).
+fn hud_offset(position: [f32; 3], orientation: [f32; 3]) -> Transform {
+    // Fmatrix::setXYZ(x, y, z) is setHPB(y, x, z): the angles go in as pitch,
+    // heading, bank.
+    let [heading, pitch, bank] = orientation.map(f32::to_radians);
+    space::instance(&xray_angles_to_unreal(&[pitch, heading, bank], &position))
+}
+
+/// Where the hands and the item go for the screen's shape: the hands (or a
+/// model with the hands in it) from the camera, and the item from the bone
+/// that holds it.
+fn placing(measures: &HudMeasures, monolithic: bool) -> (Transform, Transform) {
+    let item = hud_offset(measures.item_position, measures.item_orientation);
+    if monolithic {
+        (item, Transform::IDENTITY)
+    } else {
+        (
+            hud_offset(measures.hands_position, measures.hands_orientation),
+            item,
+        )
+    }
+}
+
+/// A step of a small random sequence (xorshift), for the motions' variants.
+fn random(state: &mut u32) -> u32 {
+    if *state == 0 {
+        *state = 0x9E37_79B9;
+    }
+    *state ^= *state << 13;
+    *state ^= *state >> 17;
+    *state ^= *state << 5;
+    *state
+}
+
+/// Starts the hud's motion on the hands and the item, and tells the hud how
+/// long it runs (`PlayMotion`). The numbered variants are played when the
+/// model has them, one at random, or else the name itself
+/// (`player_hud_motion_container::load`).
+fn play_motion(
+    hud: &mut PlayerHud,
+    hands: Option<&mut Animator>,
+    item: Option<&mut Animator>,
+    seed: &mut u32,
+) {
+    let name = hud.motion().to_owned();
+    let lead = hands.as_deref().or(item.as_deref());
+    let Some(lead) = lead.filter(|_| !name.is_empty()) else {
+        hud.set_motion_length(0.0);
+        return;
+    };
+    let variants = PlayerHud::motion_variants(&name);
+    let numbered: Vec<&String> = variants[1..]
+        .iter()
+        .filter(|variant| lead.motion_length(variant).is_some())
+        .collect();
+    let chosen = if numbered.is_empty() {
+        &variants[0]
+    } else {
+        numbered[random(seed) as usize % numbered.len()]
+    };
+    let mut length = 0.0;
+    match (hands, item) {
+        (Some(hands), item) => {
+            if hands.play(chosen) {
+                length = hands.motion_length(chosen).unwrap_or(0.0);
+            }
+            // The item's own motion of the name, or its idle.
+            if let Some(item) = item
+                && !item.play(chosen)
+            {
+                item.play("idle");
+            }
+        }
+        (None, Some(item)) => {
+            if item.play(chosen) {
+                length = item.motion_length(chosen).unwrap_or(0.0);
+            }
+        }
+        (None, None) => {}
+    }
+    if length <= 0.0 && !hud.motion_loops() {
+        debug!("Noolith: no hud motion {chosen}");
+    }
+    hud.set_motion_length(length);
+}
+
+/// The assets the hands' models become.
+#[derive(bevy::ecs::system::SystemParam)]
+struct HandAssets<'w> {
+    meshes: ResMut<'w, Assets<Mesh>>,
+    images: ResMut<'w, Assets<Image>>,
+    bindposes: ResMut<'w, Assets<SkinnedMeshInverseBindposes>>,
+    materials: MaterialAssets<'w>,
+}
+
+impl Hands {
+    /// A model by the name the configs give it, read the first time.
+    fn model(
+        &mut self,
+        choice: &LevelChoice,
+        name: &str,
+        assets: &mut HandAssets,
+    ) -> Option<Arc<HandModel>> {
+        if let Some(known) = self.models.get(name) {
+            return known.clone();
+        }
+        let model = match scene::load_model(&choice.game_dir, name) {
+            Ok(loaded) => {
+                for problem in &loaded.problems {
+                    warn!("Noolith: {problem}");
+                }
+                let bindposes = models::inverse_bindposes(&loaded.model.skeleton);
+                Some(Arc::new(HandModel {
+                    meshes: loaded
+                        .meshes
+                        .into_iter()
+                        .map(|mesh| assets.meshes.add(mesh))
+                        .collect(),
+                    images: loaded
+                        .images
+                        .into_iter()
+                        .map(|image| assets.images.add(image))
+                        .collect(),
+                    looks: loaded.looks,
+                    bindposes: assets.bindposes.add(bindposes),
+                    scene: loaded.model,
+                }))
+            }
+            Err(problem) => {
+                warn!("Noolith: hud model {name}: {problem}");
+                None
+            }
+        };
+        self.models.insert(name.to_owned(), model.clone());
+        model
+    }
+
+    /// Takes the models off (`Hide`).
+    fn hide(&mut self, commands: &mut Commands) {
+        if let Some(view) = self.view.take() {
+            commands.entity(view).despawn();
+        }
+        (self.hands, self.item) = (None, None);
+        self.showing = false;
+        self.loaded = None;
+        self.played = None;
+    }
+}
+
+/// The bones of the item's model that aren't shown: those of the addons the
+/// weapon in hand hasn't on (`CWeapon::UpdateHUDAddonsVisibility`). `None`
+/// while the item on screen isn't the one in hand (one being put away keeps
+/// what it showed), or isn't a weapon.
+fn hidden_bones(
+    game: &PlayerGame,
+    current: &HudItemDesc,
+    skeleton: &Skeleton,
+) -> Option<Vec<usize>> {
+    let item = game.actor()?.borrow().active_item()?;
+    let item = item.borrow();
+    let ini = game.system_ini();
+    let weapon = WeaponParams::get(ini, &item.section)?;
+    if weapon.hud_section != current.section {
+        return None;
+    }
+    let hidden = weapon
+        .hud_addon_bones(ini, item.addons)
+        .into_iter()
+        .filter(|(_, shown)| !shown)
+        .filter_map(|(bone, _)| {
+            let bone = bone.to_lowercase();
+            skeleton.names.iter().position(|name| *name == bone)
+        })
+        .collect();
+    Some(hidden)
+}
+
+/// How a model of the hands' is put on: where from its parent, whether its
+/// root bone is held there, and the bones of it that aren't shown.
+struct Placed<'a> {
+    place: Transform,
+    hold_root: bool,
+    hidden: &'a [usize],
+}
+
+/// Spawns a model of the hands' with its animator, already in its motion.
+/// Returns it and its bones.
+fn spawn_model(
+    commands: &mut Commands,
+    model: &HandModel,
+    animator: Animator,
+    placed: Placed,
+    settings: &DrawSettings,
+    materials: &mut MaterialAssets,
+) -> (Entity, Vec<Entity>) {
+    let looks: Vec<Drawn> = model
+        .looks
+        .iter()
+        .map(|look| materials::draw(look, &model.images, settings, materials))
+        .collect();
+    let entity = commands.spawn((placed.place, Visibility::default())).id();
+    let drawing = models::Drawing {
+        meshes: &model.meshes,
+        looks: &looks,
+        bindposes: &model.bindposes,
+        shadows: false,
+        hold_root: placed.hold_root,
+        hidden: placed.hidden,
+    };
+    let joints = models::build(commands, entity, &model.scene, animator, &drawing);
+    (entity, joints)
+}
+
+/// A frame of the hands (`Sync`): what the game's hud holds is shown, its
+/// new motion started, and the placing kept for the screen's shape.
+#[allow(clippy::too_many_arguments)]
+fn sync_hands(
+    mut commands: Commands,
+    game: Option<NonSend<Game>>,
+    frame: Res<WeaponFrame>,
+    choice: Res<LevelChoice>,
+    shell: Res<Shell>,
+    rendering: Res<Rendering>,
+    mut hands: ResMut<Hands>,
+    mut assets: HandAssets,
+    cameras: Query<&Projection, (With<Camera3d>, With<LevelPart>)>,
+    mut animated: Query<&mut AnimatedModel>,
+    mut placed: Query<&mut Transform>,
+) {
+    let Some(game) = game else { return };
+    let hands = &mut *hands;
+    let mut hud = game.player.hud().borrow_mut();
+    let current: Option<Rc<HudItemDesc>> = hud.current().filter(|_| hud.visible()).cloned();
+    // level.show_weapon(false) is a scene the scripts play without the hands,
+    // and the scope's picture over the screen hides them too
+    // (CWeapon::need_renderable). Their motions still run their course.
+    let hidden = !PlayerGame::weapon_shown(None) || frame.0.scope_shown;
+    let settings = level::draw_settings(&shell, *rendering);
+    if hands.drawn_with != Some(settings) {
+        // Drawn another way now: made again with the level's new materials.
+        hands.hide(&mut commands);
+        hands.drawn_with = Some(settings);
+    }
+    let Some(current) = current.filter(|_| !hidden) else {
+        if hands.showing || hands.loaded.is_some() {
+            hands.hide(&mut commands);
+        }
+        if hidden && hands.played != Some(hud.motion_serial()) {
+            hands.played = Some(hud.motion_serial());
+            hud.set_motion_length(0.0);
+        }
+        return;
+    };
+    let wide = cameras
+        .iter()
+        .find_map(|projection| match projection {
+            Projection::Perspective(perspective) => Some(perspective.aspect_ratio > WIDE_SCREEN),
+            _ => None,
+        })
+        .unwrap_or(true);
+    let (in_view, on_anchor) = placing(&hud.measures(wide), current.monolithic);
+
+    if hands.loaded.as_deref() != Some(current.section.as_str()) {
+        hands.hide(&mut commands);
+        hands.loaded = Some(current.section.clone());
+        hands.wide = wide;
+        // The item's model, and the hands' unless they are part of it.
+        let item = hands.model(&choice, &current.visual, &mut assets);
+        let arms = if current.monolithic {
+            None
+        } else if hud.hands_visual().is_empty() {
+            warn!("Noolith: the game has no [actor_hud] hands model");
+            None
+        } else {
+            let name = hud.hands_visual().to_owned();
+            hands.model(&choice, &name, &mut assets)
+        };
+        let Some(item) = item.filter(|_| current.monolithic || arms.is_some()) else {
+            // The models couldn't be read: the motions still run their course
+            // in the game's hud.
+            hands.played = Some(hud.motion_serial());
+            hud.set_motion_length(0.0);
+            return;
+        };
+        let animator = |model: &HandModel| {
+            Animator::new(model.scene.skeleton.clone(), model.scene.sets.clone())
+        };
+        let mut item_animator = animator(&item);
+        let mut arms_animator = arms.as_deref().map(animator);
+        hands.played = Some(hud.motion_serial());
+        play_motion(
+            &mut hud,
+            arms_animator.as_mut(),
+            Some(&mut item_animator),
+            &mut hands.random,
+        );
+        hands.hidden =
+            hidden_bones(&game.player, &current, &item.scene.skeleton).unwrap_or_default();
+        let materials = &mut assets.materials;
+        let view = commands
+            .spawn((
+                InView,
+                Transform::IDENTITY,
+                Visibility::default(),
+                DespawnOnExit(AppState::Playing),
+            ))
+            .id();
+        hands.view = Some(view);
+        match (arms, arms_animator) {
+            (Some(arms), Some(arms_animator)) => {
+                // The item hangs on the hands' anchor bone (ancor_N) for its
+                // attach place.
+                let anchor = usize::try_from(current.attach_place)
+                    .ok()
+                    .and_then(|place| hud.anchors().get(place))
+                    .and_then(|bone| {
+                        let bone = bone.to_lowercase();
+                        let found = arms
+                            .scene
+                            .skeleton
+                            .names
+                            .iter()
+                            .position(|name| *name == bone);
+                        if found.is_none() {
+                            warn!(
+                                "Noolith: hands model {} has no bone {bone} to hold {}",
+                                arms.scene.key, item.scene.key
+                            );
+                        }
+                        found
+                    });
+                let (arms_entity, joints) = spawn_model(
+                    &mut commands,
+                    &arms,
+                    arms_animator,
+                    Placed {
+                        place: in_view,
+                        hold_root: false,
+                        hidden: &[],
+                    },
+                    &settings,
+                    materials,
+                );
+                commands.entity(view).add_child(arms_entity);
+                let (item_entity, _) = spawn_model(
+                    &mut commands,
+                    &item,
+                    item_animator,
+                    Placed {
+                        place: on_anchor,
+                        hold_root: true,
+                        hidden: &hands.hidden,
+                    },
+                    &settings,
+                    materials,
+                );
+                let holder = anchor.map_or(arms_entity, |bone| joints[bone]);
+                commands.entity(holder).add_child(item_entity);
+                hands.hands = Some(arms_entity);
+                hands.item = Some(item_entity);
+            }
+            _ => {
+                // The hands are part of the model: it sits in front of the
+                // camera by itself.
+                let (item_entity, _) = spawn_model(
+                    &mut commands,
+                    &item,
+                    item_animator,
+                    Placed {
+                        place: in_view,
+                        hold_root: false,
+                        hidden: &hands.hidden,
+                    },
+                    &settings,
+                    materials,
+                );
+                commands.entity(view).add_child(item_entity);
+                hands.item = Some(item_entity);
+            }
+        }
+        hands.showing = true;
+        return;
+    }
+    if !hands.showing {
+        if hands.played != Some(hud.motion_serial()) {
+            hands.played = Some(hud.motion_serial());
+            hud.set_motion_length(0.0);
+        }
+        return;
+    }
+    if wide != hands.wide {
+        hands.wide = wide;
+        let root = hands.hands.or(hands.item);
+        if let Some(mut place) = root.and_then(|root| placed.get_mut(root).ok()) {
+            *place = in_view;
+        }
+        if let Some(mut place) = hands
+            .item
+            .filter(|_| hands.hands.is_some())
+            .and_then(|item| placed.get_mut(item).ok())
+        {
+            *place = on_anchor;
+        }
+    }
+    // An addon put on or taken off shows at once.
+    if let Some(mut model) = hands.item.and_then(|item| animated.get_mut(item).ok())
+        && let Some(hidden) = hidden_bones(&game.player, &current, model.animator.skeleton())
+            .filter(|hidden| *hidden != hands.hidden)
+    {
+        model.set_hidden(hidden.clone());
+        hands.hidden = hidden;
+    }
+    if hands.played != Some(hud.motion_serial()) {
+        let serial = hud.motion_serial();
+        let seed = &mut hands.random;
+        let started = match (hands.hands, hands.item) {
+            (Some(arms), Some(item)) => animated.get_many_mut([arms, item]).ok().map(|models| {
+                let [mut arms, mut item] = models;
+                play_motion(
+                    &mut hud,
+                    Some(&mut arms.animator),
+                    Some(&mut item.animator),
+                    seed,
+                );
+            }),
+            (None, Some(item)) => animated.get_mut(item).ok().map(|mut item| {
+                play_motion(&mut hud, None, Some(&mut item.animator), seed);
+            }),
+            _ => None,
+        };
+        // The models were spawned by commands: they are there a frame later.
+        if started.is_some() {
+            hands.played = Some(serial);
+        }
+    }
+}
+
+/// The camera with what it sees by.
+type ViewQuery<'w, 's> = Query<
+    'w,
+    's,
+    (&'static Transform, &'static Projection),
+    (With<Camera3d>, With<LevelPart>, Without<InView>),
+>;
+
+/// Puts the hands (or a model with the hands in it) in front of the view,
+/// once the camera is at the player's eyes. X-Ray draws them with a field of
+/// view of their own, narrower than the level's: the same picture comes of
+/// drawing them wider and taller across the view by as much
+/// (`noolith_game::player::hud_scale`).
+fn follow_view(cameras: ViewQuery, mut in_view: Query<&mut Transform, With<InView>>) {
+    let Some((camera, projection)) = cameras.iter().next() else {
+        return;
+    };
+    let scale = match projection {
+        Projection::Perspective(perspective) => rules::hud_scale(perspective.fov),
+        _ => 1.0,
+    };
+    for mut place in &mut in_view {
+        *place = Transform {
+            translation: camera.translation,
+            rotation: camera.rotation,
+            scale: Vec3::new(scale, scale, 1.0),
+        };
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_offset_is_in_front_of_the_view() {
+        // 20 cm to the right, 10 down and 40 ahead, not turned: Bevy's view
+        // looks along -z.
+        let offset = hud_offset([0.2, -0.1, 0.4], [0.0; 3]);
+        assert!((offset.translation - Vec3::new(0.2, -0.1, -0.4)).length() < 1e-5);
+        assert!(offset.rotation.angle_between(Quat::IDENTITY) < 1e-4);
+        // A heading of 90 degrees turns what was ahead to the left, and a
+        // pitch of 90 degrees up (`Fmatrix::setHPB`'s forward axis).
+        let turned = hud_offset([0.0; 3], [90.0, 0.0, 0.0]);
+        let ahead = turned.rotation * Vec3::NEG_Z;
+        assert!((ahead - Vec3::NEG_X).length() < 1e-4, "{ahead}");
+        let pitched = hud_offset([0.0; 3], [0.0, 90.0, 0.0]);
+        let ahead = pitched.rotation * Vec3::NEG_Z;
+        assert!((ahead - Vec3::Y).length() < 1e-4, "{ahead}");
+    }
+
+    #[test]
+    fn a_model_with_the_hands_in_it_sits_in_the_view_itself() {
+        let measures = HudMeasures {
+            hands_position: [0.1, 0.0, 0.0],
+            hands_orientation: [0.0; 3],
+            item_position: [0.0, 0.2, 0.0],
+            item_orientation: [0.0; 3],
+        };
+        let (in_view, on_anchor) = placing(&measures, false);
+        assert!((in_view.translation - Vec3::new(0.1, 0.0, 0.0)).length() < 1e-5);
+        assert!((on_anchor.translation - Vec3::new(0.0, 0.2, 0.0)).length() < 1e-5);
+        let (in_view, on_anchor) = placing(&measures, true);
+        assert!((in_view.translation - Vec3::new(0.0, 0.2, 0.0)).length() < 1e-5);
+        assert_eq!(on_anchor, Transform::IDENTITY);
+    }
+
+    #[test]
+    fn the_random_sequence_moves_on() {
+        let mut seed = 0;
+        let first = random(&mut seed);
+        let second = random(&mut seed);
+        assert!(first != 0 && second != 0 && first != second);
+    }
+}

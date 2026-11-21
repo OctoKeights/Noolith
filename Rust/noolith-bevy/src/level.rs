@@ -118,19 +118,26 @@ struct SpawnSettings {
     game_sky: bool,
 }
 
+/// What the level's materials are drawn with now, for what comes into it
+/// after it is spawned too (the player's hands).
+pub fn draw_settings(shell: &Shell, rendering: Rendering) -> DrawSettings {
+    let settings = &shell.settings;
+    DrawSettings {
+        raster: rendering.raster,
+        shininess: ShininessSettings {
+            shininess: settings.get("noolith.Shininess"),
+            ..ShininessSettings::default()
+        },
+        terrain_detail_scale: settings.get("noolith.TerrainDetailScale"),
+    }
+}
+
 impl SpawnSettings {
     fn of(shell: &Shell, rendering: Rendering, sky: bool) -> SpawnSettings {
         let settings = &shell.settings;
         SpawnSettings {
             game_sky: sky && settings.is_on("noolith.GameSky"),
-            draw: DrawSettings {
-                raster: rendering.raster,
-                shininess: ShininessSettings {
-                    shininess: settings.get("noolith.Shininess"),
-                    ..ShininessSettings::default()
-                },
-                terrain_detail_scale: settings.get("noolith.TerrainDetailScale"),
-            },
+            draw: draw_settings(shell, rendering),
             lamps: settings.is_on("noolith.LevelLights").then(|| LampSettings {
                 intensity: settings.get("noolith.LampIntensity"),
                 shadows: settings.is_on("noolith.LampShadows"),

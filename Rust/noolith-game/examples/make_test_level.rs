@@ -12,7 +12,10 @@
 //! under the sun and a lamp: one of each of the level's base materials. Its
 //! level.spawn has the player's start, three brick crates (a model of their
 //! own, which the physics moves: the game's system.ltx makes them physic
-//! objects) and a skinned post, whose idle motion bends it at its middle. It is
+//! objects) and a skinned post, whose idle motion bends it at its middle. The
+//! game's configs give the player a gun (slot 3) with made-up hands to hold
+//! it: a sleeve with the gun at its end, turned a little to the left so the
+//! gun's side shows, and without the silencer its model has. It is
 //! in the converter's space, as the converter writes levels: centimetres, X
 //! forward, Y right, Z up, and triangles clockwise seen from their front. The
 //! terrain's shader is in a shaders.xr of its own, holding only X-Ray's
@@ -529,6 +532,195 @@ fn post_motions() -> AnimationSet {
     }
 }
 
+/// A box of a skinned model, all of it on one bone (cm, the converter's
+/// space).
+fn skinned_box(mesh: &mut Mesh, min: [f32; 3], max: [f32; 3], bone: u16) {
+    let first = mesh.vertices.len();
+    let ([x0, y0, z0], [x1, y1, z1]) = (min, max);
+    let faces = [
+        (
+            [[x0, y0, z1], [x1, y0, z1], [x1, y1, z1], [x0, y1, z1]],
+            [0.0, 0.0, 1.0],
+        ),
+        (
+            [[x0, y1, z0], [x1, y1, z0], [x1, y0, z0], [x0, y0, z0]],
+            [0.0, 0.0, -1.0],
+        ),
+        (
+            [[x0, y1, z0], [x0, y1, z1], [x0, y0, z1], [x0, y0, z0]],
+            [-1.0, 0.0, 0.0],
+        ),
+        (
+            [[x1, y0, z0], [x1, y0, z1], [x1, y1, z1], [x1, y1, z0]],
+            [1.0, 0.0, 0.0],
+        ),
+        (
+            [[x0, y0, z0], [x0, y0, z1], [x1, y0, z1], [x1, y0, z0]],
+            [0.0, -1.0, 0.0],
+        ),
+        (
+            [[x1, y1, z0], [x1, y1, z1], [x0, y1, z1], [x0, y1, z0]],
+            [0.0, 1.0, 0.0],
+        ),
+    ];
+    for (corners, normal) in faces {
+        quad(mesh, corners, normal, 0.1);
+    }
+    mesh.skin
+        .extend((first..mesh.vertices.len()).map(|_| NmeshSkin {
+            bones: [bone, 0, 0, 0],
+            weights: [255, 0, 0, 0],
+        }));
+}
+
+/// The player's hands (`meshes/dynamics/test/test_hands`): a sleeve of brick
+/// ahead of the eye, to its right and below it, on its arm bone, with the
+/// bone that holds the gun at its end.
+fn hands_model() -> Mesh {
+    let mut mesh = Mesh::default();
+    skinned_box(&mut mesh, [30.0, 4.0, -7.0], [55.0, 7.0, -4.0], 0);
+    section(&mut mesh, 0, 0);
+    mesh.materials = vec![material(
+        "default",
+        "textures/test/bricks",
+        BlendMode::Opaque,
+    )];
+    mesh.bones = vec![
+        MeshBone {
+            name: "arm".to_owned(),
+            parent: -1,
+            ..MeshBone::default()
+        },
+        MeshBone {
+            name: "hold".to_owned(),
+            parent: 0,
+            position: [55.0, 5.5, -4.0],
+            ..MeshBone::default()
+        },
+    ];
+    compute_tangents(&mut mesh);
+    mesh
+}
+
+/// The gun in them (`meshes/dynamics/test/test_gun_hud`): a body and a grip
+/// of metal on its root bone, and a silencer on a bone of its own, which
+/// isn't shown as the gun has none on.
+fn gun_model() -> Mesh {
+    let mut mesh = Mesh::default();
+    skinned_box(&mut mesh, [0.0, -1.0, 0.0], [20.0, 1.0, 3.5], 0);
+    skinned_box(&mut mesh, [2.0, -1.0, -6.0], [6.0, 1.0, 0.0], 0);
+    skinned_box(&mut mesh, [20.0, -1.6, -0.4], [32.0, 1.6, 3.9], 1);
+    section(&mut mesh, 0, 0);
+    mesh.materials = vec![material(
+        "default",
+        "textures/test/metal",
+        BlendMode::Opaque,
+    )];
+    mesh.bones = vec![
+        MeshBone {
+            name: "wpn_body".to_owned(),
+            parent: -1,
+            ..MeshBone::default()
+        },
+        MeshBone {
+            name: "wpn_silencer".to_owned(),
+            parent: 0,
+            position: [20.0, 0.0, 1.75],
+            ..MeshBone::default()
+        },
+    ];
+    compute_tangents(&mut mesh);
+    mesh
+}
+
+/// A motion of one frame, holding each bone as given.
+fn held_motion(name: &str, bones: &[([f32; 4], [f32; 3])]) -> AnimationMotion {
+    AnimationMotion {
+        name: name.to_owned(),
+        frames: 1,
+        part_or_bone: 0xFFFF,
+        tracks: bones
+            .iter()
+            .map(|&(rotation, translation)| AnimationTrack {
+                rotations: vec![rotation],
+                translations: vec![translation],
+            })
+            .collect(),
+        ..AnimationMotion::default()
+    }
+}
+
+/// The hands' motion with the gun, `gun_idle`: the arm turned 8 degrees
+/// about the way it points, so a sleeve drawn level isn't playing it.
+fn hands_motions() -> AnimationSet {
+    let roll = 4f32.to_radians();
+    AnimationSet {
+        tracks: vec!["arm".to_owned(), "hold".to_owned()],
+        parts: Vec::new(),
+        motions: vec![held_motion(
+            "gun_idle",
+            &[
+                ([roll.sin(), 0.0, 0.0, roll.cos()], [0.0; 3]),
+                ([0.0, 0.0, 0.0, 1.0], [55.0, 5.5, -4.0]),
+            ],
+        )],
+    }
+}
+
+/// The gun's own motion, its `idle`, which it plays under any of the hands'.
+fn gun_motions() -> AnimationSet {
+    AnimationSet {
+        tracks: vec!["wpn_body".to_owned(), "wpn_silencer".to_owned()],
+        parts: Vec::new(),
+        motions: vec![held_motion(
+            "idle",
+            &[
+                ([0.0, 0.0, 0.0, 1.0], [0.0; 3]),
+                ([0.0, 0.0, 0.0, 1.0], [20.0, 0.0, 1.75]),
+            ],
+        )],
+    }
+}
+
+/// The game's configs for the player: an actor that starts with a gun and
+/// its rounds, the hands, and the gun with its hud section. Made up, in the
+/// form the games' are.
+const PLAYER_CONFIGS: &str = concat!(
+    "[inventory]\nmax_belt = 5\n[actor]\n[actor_condition]\n",
+    "[actor_hud]\nvisual = dynamics\\test\\test_hands\nancor_0 = hold\n",
+    "[bullet_manager]\ngravity_const = 9.81\nair_resistance_k = 1\nmin_bullet_speed = 3\n",
+    "collision_energy_min = 0.8\ncollision_energy_max = 0.6\nhit_probability_max_dist = 3\n",
+    "[test_ammo]\nclass = AMMO_S\ninv_grid_x = 0\nbox_size = 60\nk_dist = 1\nk_disp = 1\n",
+    "k_hit = 1\nk_impulse = 1\nk_ap = 0.45\nimpair = 1\nbuck_shot = 1\n",
+    "[test_gun]\nclass = WP_AK74\ninv_grid_x = 0\nslot = 2\nhud = test_gun_hud\n",
+    "hit_power = 0.3\nhit_impulse = 100\nfire_distance = 200\nbullet_speed = 550\n",
+    "rpm = 600\nammo_mag_size = 30\nammo_elapsed = 30\nfire_modes = 1, -1\n",
+    "ammo_class = test_ammo\nfire_dispersion_base = 0.33\ncam_relax_speed = 10\n",
+    "cam_dispersion = 1.0\ncam_max_angle = 50\ncam_max_angle_horz = 5\n",
+    "cam_step_angle_horz = 0.35\nzoom_enabled = true\nscope_zoom_factor = 40\n",
+    "scope_status = 0\nsilencer_status = 2\ngrenade_launcher_status = 0\n",
+    "[test_gun_hud]\nitem_visual = dynamics\\test\\test_gun_hud\nattach_place_idx = 0\n",
+    "hands_position = 0, 0, 0\nhands_orientation = 6, 0, 0\n",
+    "item_position = 0, 0, 0\nitem_orientation = 0, 0, 0\n",
+    "anm_show = gun_idle\nanm_hide = gun_idle\nanm_idle = gun_idle\n",
+    "anm_shots = gun_idle\nanm_reload = gun_idle\n",
+);
+
+/// The actor's character, as the games' character_desc_general.xml has it:
+/// what a new game starts it with.
+const ACTOR_CHARACTER: &str = concat!(
+    "<xml>\n<specific_character id=\"actor\">\n<name>Tester</name>\n",
+    "<supplies>[spawn] \\n test_gun \\n test_ammo = 2</supplies>\n",
+    "</specific_character>\n</xml>\n",
+);
+
+/// The keys the weapon is worked by, as the games' default_controls.ltx has
+/// them.
+const CONTROLS: &str = concat!(
+    "bind wpn_fire mouse1\nbind wpn_zoom mouse2\nbind wpn_reload kR\n",
+    "bind wpn_1 k1\nbind wpn_2 k2\nbind wpn_3 k3\n",
+);
+
 /// A level.spawn packet as X-Ray writes one (`CSE_Abstract::Spawn_Write`):
 /// its section and name, where it is in X-Ray's space (metres) and how it's
 /// turned (radians: pitch, yaw, roll), then a physic object's state holding
@@ -908,6 +1100,15 @@ fn main() {
         texture(side, |_, _| [128, 128, 128, 128]),
         TextureRole::BumpError,
     );
+    // The gun's metal: dark and brushed.
+    add(
+        "textures/test/metal",
+        texture(64, |x, y| {
+            let n = (noise(x / 8, y) * 25.0) as u8;
+            [50 + n, 55 + n, 65 + n, 255]
+        }),
+        TextureRole::Diffuse,
+    );
     // Leaves: green blobs, the rest cut away.
     add(
         "textures/test/leaves",
@@ -1070,20 +1271,47 @@ fn main() {
         &game.join("meshes/dynamics/test/test_post.nanim"),
         &write_nanim(&post_motions()),
     );
+    // The player's hands and the gun in them, with their motions.
+    let skinned = [
+        ("test_post", post_model(), post_motions()),
+        ("test_hands", hands_model(), hands_motions()),
+        ("test_gun_hud", gun_model(), gun_motions()),
+    ];
+    for (name, model, motions) in &skinned[1..] {
+        let file = game.join(format!("meshes/dynamics/test/{name}"));
+        write(&file.with_extension("nmesh"), &write_nmesh(model));
+        write(&file.with_extension("nanim"), &write_nanim(motions));
+    }
+    let models: Vec<String> = skinned
+        .iter()
+        .map(|(name, _, _)| format!("  \"meshes/dynamics/test/{name}\": {{\"skinned\": true}}"))
+        .collect();
     write(
         &game.join("models.json"),
-        b"{\"format\": \"noolith-models\", \"models\": {
-  \"meshes/dynamics/test/test_crate\": \n          {\"skinned\": false},
-  \"meshes/dynamics/test/test_post\": {\"skinned\": true}
-}}
-",
+        format!(
+            "{{\"format\": \"noolith-models\", \"models\": {{\n  \
+             \"meshes/dynamics/test/test_crate\": {{\"skinned\": false}},\n{}\n}}}}\n",
+            models.join(",\n")
+        )
+        .as_bytes(),
     );
+    let sets: Vec<String> = skinned
+        .iter()
+        .map(|(name, _, _)| {
+            format!(
+                "  \"meshes/dynamics/test/{name}\": {{\"file\": \
+                 \"meshes/dynamics/test/{name}.nanim\"}}"
+            )
+        })
+        .collect();
     write(
         &game.join("animations.json"),
-        b"{\"format\": \"noolith-animations\", \"version\": 2, \"fps\": 30, \"sets\": {
-  \n          \"meshes/dynamics/test/test_post\": {\"file\": \n          \"meshes/dynamics/test/test_post.nanim\"}
-}}
-",
+        format!(
+            "{{\"format\": \"noolith-animations\", \"version\": 2, \"fps\": 30, \"sets\": \
+             {{\n{}\n}}}}\n",
+            sets.join(",\n")
+        )
+        .as_bytes(),
     );
     let json = format!(
         "{{\"format\": \"noolith-level\", \"version\": 1, \"name\": \"test\", \"xrlcVersion\": 14, \
@@ -1120,11 +1348,17 @@ fn main() {
         &configs.join("environment/weathers/default_clear.ltx"),
         weather.as_bytes(),
     );
-    // The crates are physic objects: the physics moves them.
+    // The crates are physic objects: the physics moves them. Then the player:
+    // its things, its hands and its gun, and the keys that work it.
     write(
         &configs.join("system.ltx"),
-        b"[test_crate]\nclass = O_PHYS_S\n",
+        format!("[test_crate]\nclass = O_PHYS_S\n{PLAYER_CONFIGS}").as_bytes(),
     );
+    write(
+        &configs.join("gameplay/character_desc_general.xml"),
+        ACTOR_CHARACTER.as_bytes(),
+    );
+    write(&configs.join("default_controls.ltx"), CONTROLS.as_bytes());
     write(
         &configs.join("alife.ltx"),
         b"[alife]\ntime_factor = 10\nstart_time = 15:00:00\n",
