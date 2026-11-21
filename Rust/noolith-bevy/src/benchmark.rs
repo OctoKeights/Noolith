@@ -138,10 +138,13 @@ fn measure(
     if timed < 0.0 {
         return;
     }
+    // The frame that runs past the end counts too: where one frame takes
+    // longer than the whole time asked for (a CPU renderer), it is the only
+    // one.
+    measured.frames.push(time.delta_secs());
+    let took = measured.took;
+    measured.systems.push(took);
     if timed < benchmark.seconds {
-        measured.frames.push(time.delta_secs());
-        let took = measured.took;
-        measured.systems.push(took);
         return;
     }
     measured.reported = true;
