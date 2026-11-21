@@ -28,6 +28,7 @@ use crate::game_menu::GameMenu;
 use crate::level::LevelPart;
 use crate::loading::LevelChoice;
 use crate::player::{Player, PlayerMoves};
+use crate::scripts::{PlayerInput, Scripts};
 use crate::sound::PlaySound;
 use crate::test_run::TestRun;
 use crate::{AppState, keys, space};
@@ -124,10 +125,12 @@ fn poll_keys(
     menu: Res<GameMenu>,
     test: Option<Res<TestRun>>,
     start: Res<StartWeapon>,
+    input: Res<PlayerInput>,
 ) {
     let Some(game) = game else { return };
-    if menu.open || test.is_some() {
-        if menu.open && menu.is_changed() {
+    // The scripts' scenes take the player's keys (`level.disable_input`).
+    if menu.open || test.is_some() || !input.enabled {
+        if (menu.open && menu.is_changed()) || (!input.enabled && input.is_changed()) {
             game.player.release_weapon(None);
         } else if !menu.open {
             // The command line holds the trigger or aims (a weapon taken in
@@ -175,10 +178,13 @@ fn update_actor(
     mut players: Query<(&mut Player, &Transform)>,
     cameras: Query<&Projection, (With<Camera3d>, With<LevelPart>)>,
     mut sounds: MessageWriter<PlaySound>,
+    scripts: Option<NonSend<Scripts>>,
 ) {
     let (Some(game), Ok((mut player, place))) = (game, players.single_mut()) else {
         return;
     };
+    // The game's scripts, when they run, have the player's game too.
+    let core = scripts.as_deref().map(|scripts| scripts.engine.core());
     let dt = time.delta_secs();
     if player.rules.waiting || dt <= 0.0 {
         frame.0 = WeaponFrameOut::default();
@@ -197,7 +203,7 @@ fn update_actor(
         jumped: player.rules.take_jumped(),
     };
     let feet = place.translation - Vec3::Y * player.rules.half_height();
-    game.update_actor(None, dt, xray(feet), player.rules.yaw, motion);
+    game.update_actor(core, dt, xray(feet), player.rules.yaw, motion);
     let status = game.actor_status();
     player
         .rules
@@ -214,7 +220,7 @@ fn update_actor(
         crouch: player.rules.crouched,
         accelerated: motion.running || motion.sprinting,
     };
-    let out = game.update_weapon(None, dt, xray(eye), player.rules.view(), shooter, 0.0);
+    let out = game.update_weapon(core, dt, xray(eye), player.rules.view(), shooter, 0.0);
     for sound in &out.sounds {
         // The player's own weapon: in the head.
         sounds.write(PlaySound {

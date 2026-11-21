@@ -317,6 +317,23 @@ When the game no longer needs the comparisons with the C++, the C++ core goes (S
     from something: the steps should be the surface's, from under you. Zaton's frogs sing
     by its ponds (`--camera -69,-4,455,0,0` stands by some). Indoors, steps and shots
     should ring as the room is big; the log (at `debug`) names the environment.
+- **Stage 6, the game (begun 21 November):**
+  - The script engine in the game (`scripts.rs`, the port of `UNoolithScriptSubsystem`):
+    every level entered starts the game's scripts from the beginning, as X-Ray does when it
+    loads one. While the level loads, a new engine loads the game's scripts and makes a new
+    game from all.spawn; once the player stands in the level, the player's game is the
+    engine's actor and the actor's object is spawned there, its binder run every frame
+    where the player is, with A-Life's frame round it. The scripts' `level.set_weather`
+    drives the weather from then on, and `level.disable_input` holds the player's controls.
+    The settings Game scripts and A-Life turn them off, as `noolith.Scripts` and
+    `noolith.ALife` did.
+  - The engine's host for a game being played is the core's (`noolith-script::game_host`):
+    the files with the configs kept once read, the scripts' clock, the game's time from
+    alife.ltx's start date and the films' lengths, which `noolith-ffi`'s host did. What the
+    front end shows and plays it asks of the front end's own host.
+  - Until the games' UI is drawn (stage 7), the keys don't go through it: the weapon's keys
+    reach the actor by the game's default bindings, and the inventory, PDA and the rest
+    don't open (they'd take the keys, unseen).
 
 ## Running it
 

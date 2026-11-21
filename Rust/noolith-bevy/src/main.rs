@@ -48,6 +48,7 @@ mod models;
 mod physics;
 mod player;
 mod scene;
+mod scripts;
 mod shell;
 mod sky;
 mod sound;
@@ -87,6 +88,7 @@ use menu::MenuPlugin;
 use models::ModelsPlugin;
 use physics::PhysicObjectsPlugin;
 use player::PlayerPlugin;
+use scripts::ScriptsPlugin;
 use shell::{Shell, ShellPlugin};
 use sky::SkyPlugin;
 use sound::SoundPlugin;
@@ -335,7 +337,13 @@ fn main() -> AppExit {
         ))
         .add_plugins((TorchPlugin, SoundPlugin, ModelsPlugin, PhysicObjectsPlugin))
         .insert_resource(StartTorch(options.torch))
-        .add_plugins((GamePlugin, HandsPlugin, BulletsPlugin, ItemsPlugin))
+        .add_plugins((
+            GamePlugin,
+            HandsPlugin,
+            BulletsPlugin,
+            ItemsPlugin,
+            ScriptsPlugin,
+        ))
         .insert_resource(StartWeapon {
             slot: options.weapon,
             fire: options.fire,

@@ -89,6 +89,22 @@ impl LevelEnvironment {
         self.environment.time()
     }
 
+    /// The game's weathers, by name.
+    pub fn weathers(&self) -> Vec<String> {
+        self.environment.names()
+    }
+
+    /// The weather now.
+    pub fn weather_name(&self) -> &str {
+        self.environment.weather()
+    }
+
+    /// The scripts' `level.set_weather`: from the first, the game's own
+    /// weather manager chooses the weather.
+    pub fn set_script_weather(&mut self, name: &str, now: bool) -> bool {
+        self.environment.set_script_weather(name, now)
+    }
+
     /// The ambient sound set the weather names now, and a set's sound
     /// channels.
     pub fn ambient(&mut self) -> String {

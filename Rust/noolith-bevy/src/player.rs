@@ -39,6 +39,7 @@ use noolith_game::player::{
 
 use crate::game_menu::GameMenu;
 use crate::level::LevelPart;
+use crate::scripts::PlayerInput;
 use crate::shell::Shell;
 use crate::test_run::TestRun;
 use crate::{AppState, space};
@@ -252,14 +253,16 @@ fn control_player(
     menu: Res<GameMenu>,
     shell: Res<Shell>,
     test: Option<Res<TestRun>>,
+    input: Res<PlayerInput>,
     mut players: Query<&mut Player>,
 ) {
     let Ok(mut player) = players.single_mut() else {
         return;
     };
     // An unattended run stands still: its window is on the screen, and a
-    // mouse passing over it would turn the view.
-    if menu.open || test.is_some() {
+    // mouse passing over it would turn the view. The scripts' scenes take the
+    // controls too (`level.disable_input`).
+    if menu.open || test.is_some() || !input.enabled {
         player.controls = Controls::default();
         return;
     }

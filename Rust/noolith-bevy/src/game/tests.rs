@@ -45,6 +45,7 @@ fn playing(name: &str) -> (App, PathBuf) {
         .init_resource::<ButtonInput<KeyCode>>()
         .init_resource::<ButtonInput<MouseButton>>()
         .init_resource::<GameMenu>()
+        .init_resource::<crate::scripts::PlayerInput>()
         .add_message::<PlaySound>()
         .insert_resource(LevelChoice {
             game: "test_game".to_owned(),
