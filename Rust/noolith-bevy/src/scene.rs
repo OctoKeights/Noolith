@@ -766,6 +766,24 @@ pub fn load(
                 }
             }
         }
+        // What the physics moves (boxes, doors, hanging lamps) stands where
+        // it is until it does: a model's mesh is read once.
+        let mut standing: HashMap<&str, Vec<(usize, usize)>> = HashMap::new();
+        for physic in &spawn.physic {
+            if !standing.contains_key(physic.model.as_str()) {
+                let parts = builder.nmesh(root, &format!("{}.nmesh", physic.model));
+                standing.insert(&physic.model, parts.pieces);
+            }
+            let transform = space::instance(&physic.transform);
+            builder.scene.props += 1;
+            for &(mesh, look) in &standing[physic.model.as_str()] {
+                builder.scene.pieces.push(Piece {
+                    mesh,
+                    look,
+                    transform,
+                });
+            }
+        }
         progress("props", groups, groups);
     }
     // The model the command line asked for, 3 m in front of the player start

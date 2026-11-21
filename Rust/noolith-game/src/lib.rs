@@ -51,6 +51,7 @@ pub mod grass;
 pub mod installs;
 pub mod lamps;
 pub mod materials;
+pub mod physics;
 pub mod player;
 pub mod progress;
 pub mod reverb;

@@ -17,9 +17,10 @@
 //!   picked up, physic objects and hanging lamps (by their class) move with
 //!   physics, and the rest stand still.
 //!
-//! Unreal gave the items, physic objects and hanging lamps to the pieces that
-//! move them. Until those are ported (stages 3 and 4), the front end draws
-//! them where they stand, as it does the props. Positions and transforms are
+//! Physic objects and hanging lamps whose state reads go to the physics
+//! (`crate::physics`); one whose state doesn't stands as a prop. The items
+//! are drawn where they lie, as the props are, until they are ported (stage
+//! 4). Positions and transforms are
 //! in the converter's space, as `level.spawn`'s reader gives them.
 
 use std::collections::HashMap;
@@ -32,6 +33,7 @@ use noolith_data::ini::Ini;
 use noolith_data::level_spawn::{SpawnObject, read_level_spawn};
 
 use crate::environment::config_dir;
+use crate::physics::{HangingLampState, PhysicObjectState, ShellSettings};
 
 /// What a placed object is to the game.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -88,12 +90,30 @@ pub struct SpawnZone {
     pub state: ZoneSpawnState,
 }
 
+/// An object of the level the physics moves (X-Ray's `CPhysicObject` and
+/// `CHangingLamp`): a box, a barrel, a door on its hinges, a lamp on its chain.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PhysicSpawn {
+    pub model: String,
+    pub transform: [f32; 12],
+    /// How its shell is built.
+    pub settings: ShellSettings,
+    /// It starts moving at once (else it sleeps until touched).
+    pub awake: bool,
+    /// The physics moves it: a hanging lamp can be set to hang still.
+    pub simulate: bool,
+    /// A hanging lamp's light.
+    pub lamp: Option<Box<HangingLampState>>,
+}
+
 /// A level's spawn objects, sorted out.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct LevelSpawn {
     pub player_start: Option<PlayerStart>,
     /// In the order their models were first met.
     pub props: Vec<PropGroup>,
+    /// The objects the physics moves: physic objects and hanging lamps.
+    pub physic: Vec<PhysicSpawn>,
     pub zones: Vec<SpawnZone>,
     /// People and monsters left to the simulation.
     pub people: usize,
@@ -197,6 +217,40 @@ pub fn sort(
                 .filter(|_| !object.state.is_empty())
                 .map_or(PropKind::Still, PropKind::of_class)
         };
+        // Physic objects and hanging lamps (by their section's class) move
+        // with physics, if their state reads; else they stand as props.
+        let physic = match kind {
+            PropKind::PhysicObject => {
+                PhysicObjectState::read(&object.state, object.version).map(|state| PhysicSpawn {
+                    model: model.clone(),
+                    transform: *m,
+                    settings: state.shell_settings(),
+                    awake: state.awake(),
+                    simulate: true,
+                    lamp: None,
+                })
+            }
+            PropKind::HangingLamp => {
+                HangingLampState::read(&object.state, object.version).map(|state| PhysicSpawn {
+                    model: model.clone(),
+                    transform: *m,
+                    settings: state.shell_settings(),
+                    awake: false,
+                    simulate: state.simulated(),
+                    lamp: Some(Box::new(state)),
+                })
+            }
+            _ => None,
+        };
+        if let Some(physic) = physic {
+            spawn.physic.push(physic);
+            continue;
+        }
+        let kind = if item {
+            PropKind::Item
+        } else {
+            PropKind::Still
+        };
         let index = *groups.entry((model.clone(), kind)).or_insert_with(|| {
             spawn.props.push(PropGroup {
                 model,
@@ -290,13 +344,28 @@ mod tests {
         inside.parent = 4;
         let mut no_state = object("physic_object", &["dynamics\\box\\box_1a"], [9.0, 0.0, 0.0]);
         no_state.state.clear();
+        // A physic object's state as version 128 has it: the A-Life object,
+        // the visual, the skeleton (awake), then a free chain of 40 kg with
+        // a fixed bone.
+        let mut moving = object(
+            "physic_object",
+            &["zat_box", "dynamics\\box\\box_1a"],
+            [1.0, 0.0, 0.0],
+        );
+        moving.state = [
+            &[0u8; 18][..],
+            b"\0",
+            &[0xFF; 8],
+            b"dynamics\\box\\box_1a\0\0",
+            b"\0\x01\xFF\xFF",
+            &2u32.to_le_bytes(),
+            &40.0f32.to_le_bytes(),
+            b"Link\0",
+        ]
+        .concat();
         let objects = [
             actor,
-            object(
-                "physic_object",
-                &["zat_box", "dynamics\\box\\box_1a"],
-                [1.0, 0.0, 0.0],
-            ),
+            moving,
             object("physic_object", &["dynamics\\box\\box_1a"], [2.0, 0.0, 0.0]),
             no_state,
             object(
@@ -334,14 +403,22 @@ mod tests {
         assert_eq!(
             kinds,
             [
-                ("meshes/dynamics/box/box_1a", PropKind::PhysicObject, 2),
-                ("meshes/dynamics/box/box_1a", PropKind::Still, 1),
+                ("meshes/dynamics/box/box_1a", PropKind::Still, 2),
                 ("levels/zaton/meshes/brkbl#0", PropKind::Still, 1),
                 ("meshes/dynamics/equipments/medkit", PropKind::Item, 1),
             ]
         );
-        assert_eq!(spawn.props[0].instances[1][9..], [0.0, 200.0, 0.0]);
-        assert_eq!(spawn.prop_count(), 5);
+        // One whose state doesn't read (or that has none) stands as a prop.
+        assert_eq!(spawn.props[0].instances[0][9..], [0.0, 200.0, 0.0]);
+        assert_eq!(spawn.prop_count(), 4);
+        // The one whose state reads is the physics'.
+        assert_eq!(spawn.physic.len(), 1);
+        let physic = &spawn.physic[0];
+        assert_eq!(physic.model, "meshes/dynamics/box/box_1a");
+        assert_eq!(physic.transform[9..], [0.0, 100.0, 0.0]);
+        assert_eq!((physic.settings.kind, physic.settings.mass), (2, 40.0));
+        assert_eq!(physic.settings.fixed_bones, ["link"]);
+        assert!(physic.awake && physic.simulate && physic.lamp.is_none());
         assert_eq!(spawn.people, 1);
         assert_eq!(spawn.without_model, 1);
         assert!(spawn.zones.is_empty());
