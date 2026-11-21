@@ -98,6 +98,37 @@ pub fn xray_matrix_to_unreal(m: &[f32; 16]) -> [f32; 12] {
     ]
 }
 
+/// Turns turns about X-Ray's x, then y, then z axes (`Fmatrix::rotateX`,
+/// `rotateY` and `rotateZ`, each applied after the last, in radians) with a
+/// translation (X-Ray metres) into a 12-float Unreal transform: how
+/// `CWeapon::UpdateHudAdditonal` builds the hands' move to aim.
+pub fn xray_rotations_to_unreal(rotation: &[f32; 3], position: &[f32; 3]) -> [f32; 12] {
+    let [(sx, cx), (sy, cy), (sz, cz)] = rotation.map(f32::sin_cos);
+    // The rows are the axes' images (i, j, k), as X-Ray's matrices have them.
+    let x = [[1.0, 0.0, 0.0], [0.0, cx, sx], [0.0, -sx, cx]];
+    let y = [[cy, 0.0, -sy], [0.0, 1.0, 0.0], [sy, 0.0, cy]];
+    let z = [[cz, sz, 0.0], [-sz, cz, 0.0], [0.0, 0.0, 1.0]];
+    let mul = |a: [[f32; 3]; 3], b: [[f32; 3]; 3]| {
+        let mut out = [[0.0f32; 3]; 3];
+        for (row, out_row) in out.iter_mut().enumerate() {
+            for (column, value) in out_row.iter_mut().enumerate() {
+                *value = (0..3).map(|k| a[row][k] * b[k][column]).sum();
+            }
+        }
+        out
+    };
+    // A vector is turned by x first: v * (x * y * z).
+    let r = mul(mul(x, y), z);
+    #[rustfmt::skip]
+    let m = [
+        r[0][0], r[0][1], r[0][2], 0.0,
+        r[1][0], r[1][1], r[1][2], 0.0,
+        r[2][0], r[2][1], r[2][2], 0.0,
+        position[0], position[1], position[2], 1.0,
+    ];
+    xray_matrix_to_unreal(&m)
+}
+
 /// Turns X-Ray's `Fmatrix::setXYZ(angles)` with a translation (X-Ray metres)
 /// into a 12-float Unreal transform.
 pub fn xray_angles_to_unreal(angles: &[f32; 3], position: &[f32; 3]) -> [f32; 12] {
@@ -234,6 +265,33 @@ pub fn read_static_particles(data: &[u8]) -> Vec<StaticParticle> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn turns_about_x_rays_axes() {
+        let quarter = std::f32::consts::FRAC_PI_2;
+        let near = |a: &[f32], b: &[f32]| a.iter().zip(b).all(|(a, b)| (a - b).abs() < 1e-5);
+        // No turn: Unreal's axes as they are, and the place in centimetres
+        // (X-Ray's z is Unreal's x).
+        let still = xray_rotations_to_unreal(&[0.0; 3], &[1.0, 2.0, 3.0]);
+        assert!(near(
+            &still,
+            &[
+                1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 300.0, 100.0, 200.0
+            ]
+        ));
+        // `rotateX` takes y to z: Unreal's up (X-Ray's y) to its forward.
+        let about_x = xray_rotations_to_unreal(&[quarter, 0.0, 0.0], &[0.0; 3]);
+        assert!(near(&about_x[6..9], &[1.0, 0.0, 0.0]), "{about_x:?}");
+        // `rotateY` takes z to x: Unreal's forward to its right.
+        let about_y = xray_rotations_to_unreal(&[0.0, quarter, 0.0], &[0.0; 3]);
+        assert!(near(&about_y[0..3], &[0.0, 1.0, 0.0]), "{about_y:?}");
+        // `rotateZ` takes x to y: Unreal's right to its up.
+        let about_z = xray_rotations_to_unreal(&[0.0, 0.0, quarter], &[0.0; 3]);
+        assert!(near(&about_z[3..6], &[0.0, 0.0, 1.0]), "{about_z:?}");
+        // x first, then y: y goes to z by the first, then z to x by the second.
+        let both = xray_rotations_to_unreal(&[quarter, quarter, 0.0], &[0.0; 3]);
+        assert!(near(&both[6..9], &[0.0, 1.0, 0.0]), "{both:?}");
+    }
 
     fn chunk(id: u32, data: &[u8]) -> Vec<u8> {
         let mut out = id.to_le_bytes().to_vec();

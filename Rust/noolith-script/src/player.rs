@@ -443,6 +443,12 @@ impl PlayerGame {
                 self.last_moving.get(),
                 self.last_sprinting.get(),
             );
+            // The hands come up to aim while the weapon is zoomed.
+            hud.update_aim(
+                delta_seconds,
+                actor.borrow().weapon.zoomed(),
+                params.as_ref().map_or(0.25, |p| p.zoom_rotate_time),
+            );
             // The hands' changes of state sound as the weapon's (`snd_draw`, `snd_holster`,
             // `snd_reload`).
             let hud_state = hud.state();

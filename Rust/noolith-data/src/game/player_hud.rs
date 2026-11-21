@@ -43,10 +43,16 @@ fn read_measures(ini: &Ini, section: &str, monolithic: bool) -> [HudMeasures; 2]
     read("hands_orientation", &mut normal.hands_orientation);
     read("item_position", &mut normal.item_position);
     read("item_orientation", &mut normal.item_orientation);
+    read("aim_hud_offset_pos", &mut normal.aim_position);
+    read("aim_hud_offset_rot", &mut normal.aim_rotation);
     let mut wide = normal;
     if ini.line_exist(section, "hands_position_16x9") {
         read("hands_position_16x9", &mut wide.hands_position);
         read("hands_orientation_16x9", &mut wide.hands_orientation);
+    }
+    if ini.line_exist(section, "aim_hud_offset_pos_16x9") {
+        read("aim_hud_offset_pos_16x9", &mut wide.aim_position);
+        read("aim_hud_offset_rot_16x9", &mut wide.aim_rotation);
     }
     [normal, wide]
 }
@@ -96,6 +102,11 @@ pub struct HudMeasures {
     pub hands_orientation: [f32; 3],
     pub item_position: [f32; 3],
     pub item_orientation: [f32; 3],
+    /// Where the hands move to when aiming, to bring the sights to the eye
+    /// (`aim_hud_offset_pos`, metres), and how they turn (`aim_hud_offset_rot`:
+    /// radians about x, y and z).
+    pub aim_position: [f32; 3],
+    pub aim_rotation: [f32; 3],
 }
 
 /// An item's hud section (`attachable_hud_item`), such as [wpn_ak74_hud].
@@ -180,6 +191,8 @@ pub struct PlayerHud {
     reload_seen: bool,
     moving: bool,
     sprinting: bool,
+    /// How far the hands have come up to aim, 0 to 1 (`m_fZoomRotationFactor`).
+    aim: f32,
 }
 
 impl PlayerHud {
@@ -202,6 +215,7 @@ impl PlayerHud {
             reload_seen: false,
             moving: false,
             sprinting: false,
+            aim: 0.0,
         };
         if let Some(ini) = &hud.ini {
             if let Some(visual) = ini.read_string(actor_hud_section, "visual") {
@@ -411,6 +425,42 @@ impl PlayerHud {
         }
     }
 
+    /// `CWeapon::UpdateHudAdditonal`'s clock: the hands come up to aim over the
+    /// weapon's `zoom_rotate_time` while it is zoomed, and go back as fast. With
+    /// nothing in the hands they are down.
+    pub fn update_aim(&mut self, seconds: f32, aiming: bool, rotate_time: f32) {
+        if self.state == HudState::Hidden {
+            self.aim = 0.0;
+            return;
+        }
+        let step = if rotate_time > 0.0 {
+            seconds / rotate_time
+        } else {
+            1.0
+        };
+        self.aim = if aiming {
+            (self.aim + step).min(1.0)
+        } else {
+            (self.aim - step).max(0.0)
+        };
+    }
+
+    /// Returns how far the hands have come up to aim, from 0 to 1.
+    pub fn aim(&self) -> f32 {
+        self.aim
+    }
+
+    /// Returns how the hands are moved and turned now to aim, for the screen's
+    /// shape: the item's aim offsets by how far they've come up (metres, and
+    /// radians about x, y and z).
+    pub fn aim_offset(&self, wide_screen: bool) -> ([f32; 3], [f32; 3]) {
+        let measures = self.measures(wide_screen);
+        (
+            measures.aim_position.map(|v| v * self.aim),
+            measures.aim_rotation.map(|v| v * self.aim),
+        )
+    }
+
     /// The front end played `motion()`: how long it runs, in seconds (0 when it has
     /// no such motion: it's over at once).
     pub fn set_motion_length(&mut self, seconds: f32) {
@@ -520,6 +570,44 @@ mod tests {
     use super::*;
     use crate::game::items::ItemCatalogue;
     use crate::ini::NoFiles;
+
+    #[test]
+    fn the_hands_come_up_to_aim() {
+        let ini = Rc::new(Ini::parse(
+            concat!(
+                "[actor_hud]\nvisual = hands\nancor_0 = lead_gun\n",
+                "[wpn_pm]\nclass = WP_PM\nhud = wpn_pm_hud\nslot = 1\ninv_grid_x = 0\n",
+                "[wpn_pm_hud]\nitem_visual = pm_hud\nhands_position = 0,0,0\n",
+                "aim_hud_offset_pos = -0.1,0.04,0\naim_hud_offset_rot = 0,0.01,-0.03\n",
+                "aim_hud_offset_pos_16x9 = -0.16,0.08,0\naim_hud_offset_rot_16x9 = 0.03,0.05,-0.02\n",
+            ),
+            "",
+            &NoFiles,
+        ));
+        let catalogue = ItemCatalogue::new(Some(ini.clone()));
+        let mut hud = PlayerHud::new(Some(ini), "actor_hud");
+        // Nothing in the hands: they don't come up.
+        hud.update_aim(1.0, true, 0.25);
+        assert_eq!(hud.aim(), 0.0);
+        hud.set_item(catalogue.get("wpn_pm").as_deref());
+        assert_eq!(hud.aim_offset(true), ([0.0; 3], [0.0; 3]));
+        // A quarter second to come up: half way after half of it.
+        hud.update_aim(0.125, true, 0.25);
+        assert!((hud.aim() - 0.5).abs() < 1e-6);
+        let (position, rotation) = hud.aim_offset(true);
+        assert!((position[0] + 0.08).abs() < 1e-6 && (rotation[1] - 0.025).abs() < 1e-6);
+        hud.update_aim(1.0, true, 0.25);
+        assert_eq!(hud.aim(), 1.0);
+        // The measures of the screen's shape.
+        assert_eq!(hud.aim_offset(true).0, [-0.16, 0.08, 0.0]);
+        assert_eq!(hud.aim_offset(false).0, [-0.1, 0.04, 0.0]);
+        assert_eq!(hud.aim_offset(false).1, [0.0, 0.01, -0.03]);
+        // And down again as fast.
+        hud.update_aim(0.1, false, 0.25);
+        assert!((hud.aim() - 0.6).abs() < 1e-6);
+        hud.update_aim(1.0, false, 0.25);
+        assert_eq!(hud.aim(), 0.0);
+    }
 
     /// The C++ `TestPlayerHud`.
     #[test]
