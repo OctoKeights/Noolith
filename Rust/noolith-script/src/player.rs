@@ -594,13 +594,19 @@ impl PlayerGame {
 
     /// `GameUiKey` with or without the scripts: with them it is [`Self::game_ui_key`]
     /// (the game's UI and the player's own bindings). Without, the weapon's keys
-    /// reach the actor by the game's default bindings, and the other keys do
-    /// nothing.
+    /// reach the actor by the game's default bindings, the use key is noted (for
+    /// what's lying about to be picked up), and the other keys do nothing.
     pub fn game_key(self: &Rc<Self>, core: Option<&Core>, dik: i32, down: bool) -> bool {
         if let Some(core) = core {
             return self.game_ui_key(core, dik, down);
         }
         let action = self.default_keys.bind_of_key(dik);
+        if action == "use" {
+            if down {
+                self.use_requested.set(true);
+            }
+            return down;
+        }
         !action.is_empty() && self.actor_for(None).borrow_mut().weapon_key(&action, down)
     }
 
