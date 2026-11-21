@@ -28,7 +28,7 @@ use std::collections::HashMap;
 use std::fs;
 use std::path::Path;
 
-use noolith_data::game::anomaly::zone_kind_of;
+use noolith_data::game::anomaly::{ZoneKind, zone_kind_of};
 use noolith_data::game::server_entities::{ZoneSpawnState, read_zone_spawn_state};
 use noolith_data::ini::Ini;
 use noolith_data::level_spawn::{SpawnObject, read_level_spawn};
@@ -85,7 +85,13 @@ pub struct PropGroup {
 #[derive(Clone, Debug, PartialEq)]
 pub struct SpawnZone {
     pub section: String,
+    /// What kind of anomaly its section's class makes it.
+    pub kind: ZoneKind,
     pub transform: [f32; 12],
+    /// Where it is in X-Ray's space (metres), and how it's turned (radians:
+    /// pitch, yaw, roll), as the zone is set up with.
+    pub position: [f32; 3],
+    pub angles: [f32; 3],
     pub state: ZoneSpawnState,
 }
 
@@ -202,15 +208,19 @@ pub fn sort(
             continue;
         }
         let class = config.and_then(|config| config.read_string(&section, "class"));
-        if let Some((_, entity)) = class
+        if let Some((kind, entity)) = class
             .filter(|_| !object.state.is_empty())
             .and_then(zone_kind_of)
         {
             let mut state = ZoneSpawnState::default();
             if read_zone_spawn_state(&object.state, object.version, entity, &mut state) {
+                let p = object.position;
                 spawn.zones.push(SpawnZone {
                     section,
+                    kind,
                     transform: *m,
+                    position: [p[1] / 100.0, p[2] / 100.0, p[0] / 100.0],
+                    angles: object.angles,
                     state,
                 });
                 continue;
