@@ -20,6 +20,11 @@ pub fn xray_direction(xray: [f32; 3]) -> Vec3 {
     Vec3::new(xray[0], xray[1], -xray[2])
 }
 
+/// A position in Bevy's space back in X-Ray's (both metres).
+pub fn xray_position(bevy: Vec3) -> [f32; 3] {
+    [bevy.x, bevy.y, -bevy.z]
+}
+
 /// A view from a place in X-Ray's space (metres), turned `yaw` degrees to
 /// the right of looking along its z and `pitch` degrees up.
 pub fn xray_view(position: [f32; 3], yaw: f32, pitch: f32) -> Transform {

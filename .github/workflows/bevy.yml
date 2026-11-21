@@ -21,6 +21,7 @@ on:
       - "Rust/noolith-bevy/**"
       - "Rust/noolith-data/**"
       - "Rust/noolith-game/**"
+      - "Rust/noolith-script/**"
       - "Rust/ogg-rs/**"
       - "Rust/theora-rs/**"
       - ".github/workflows/bevy.yml"
@@ -29,6 +30,7 @@ on:
       - "Rust/noolith-bevy/**"
       - "Rust/noolith-data/**"
       - "Rust/noolith-game/**"
+      - "Rust/noolith-script/**"
       - "Rust/ogg-rs/**"
       - "Rust/theora-rs/**"
       - ".github/workflows/bevy.yml"
@@ -42,6 +44,8 @@ env:
   # No debug information: it would only make the build slower and bigger.
   CARGO_PROFILE_DEV_DEBUG: "0"
   CARGO_PROFILE_TEST_DEBUG: "0"
+  # OpenXRay's LuaJIT, the commit ThirdParty/LuaJIT/README.md names.
+  LUAJIT_COMMIT: "5a5cd82e435a7b08d61b4e0af887493d24d9eca1"
 
 jobs:
   check:
@@ -67,6 +71,23 @@ jobs:
             Rust/target
           key: bevy-${{ env.RUST_VERSION }}-${{ hashFiles('Rust/noolith-bevy/Cargo.lock', 'Rust/noolith-bevy/Cargo.toml', 'Rust/Cargo.lock') }}
           restore-keys: bevy-${{ env.RUST_VERSION }}-
+      # The script engine's LuaJIT, as Converter/ScriptHarness/README.md builds it: the
+      # repository's copy has the interpreter for Windows only.
+      - uses: actions/cache@v4
+        id: luajit
+        with:
+          path: ~/luajit/src/libluajit.a
+          key: luajit-${{ runner.os }}-${{ env.LUAJIT_COMMIT }}
+      - name: Build LuaJIT for the script engine
+        if: steps.luajit.outputs.cache-hit != 'true'
+        run: |
+          git init -q ~/luajit
+          cd ~/luajit
+          git fetch -q --depth 1 https://github.com/OpenXRay/LuaJIT "$LUAJIT_COMMIT"
+          git checkout -q FETCH_HEAD
+          make -j4 BUILDMODE=static XCFLAGS="-DLUAJIT_ENABLE_GC64 -fPIC"
+      - name: Tell the build where LuaJIT is
+        run: echo "NOOLITH_LUAJIT_LIB_DIR=$HOME/luajit/src" >> "$GITHUB_ENV"
       - name: Check the formatting
         working-directory: Rust/noolith-bevy
         run: cargo fmt --check

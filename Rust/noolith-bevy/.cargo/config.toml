@@ -1,0 +1,4 @@
+# The script engine (noolith-script) is built without a LuaJIT of its own: the game links one,
+# which build.rs builds or finds.
+[env]
+NOOLITH_LUAJIT_EXTERNAL = "1"

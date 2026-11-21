@@ -79,6 +79,19 @@ pub struct Player {
     pub stepped: Option<Footstep>,
 }
 
+impl Player {
+    /// A player with the rules given, on a level floor.
+    pub fn new(rules: Rules) -> Player {
+        Player {
+            rules,
+            floor: Vec3::Y,
+            waited: 0.0,
+            controls: Controls::default(),
+            stepped: None,
+        }
+    }
+}
+
 /// The capsules the player is, standing and crouched.
 #[derive(Resource)]
 struct Capsules {
@@ -169,13 +182,7 @@ fn spawn_player(mut commands: Commands, start: Res<LevelStart>, players: Query<(
         (None, None) => ((start.min + start.max) / 2.0, 0.0, 0.0),
     };
     commands.spawn((
-        Player {
-            rules: Rules::facing(yaw, pitch),
-            floor: Vec3::Y,
-            waited: 0.0,
-            controls: Controls::default(),
-            stepped: None,
-        },
+        Player::new(Rules::facing(yaw, pitch)),
         Transform::from_translation(place),
         DespawnOnExit(AppState::Playing),
     ));

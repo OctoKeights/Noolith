@@ -13,6 +13,7 @@
 //! noolith-bevy ... --screenshot <file.png> [--screenshot-after <seconds>]
 //! noolith-bevy ... --camera <x,y,z,yaw,pitch>
 //! noolith-bevy ... --torch
+//! noolith-bevy ... --weapon <slot>
 //! noolith-bevy ... --character <model>[,<motion>]
 //! ```
 //!
@@ -31,8 +32,10 @@ mod benchmark;
 mod environment;
 mod exposure;
 mod fog;
+mod game;
 mod game_menu;
 mod grass;
+mod keys;
 mod lamps;
 mod level;
 mod loading;
@@ -67,6 +70,7 @@ use benchmark::{Benchmark, BenchmarkPlugin};
 use environment::EnvironmentPlugin;
 use exposure::ExposurePlugin;
 use fog::FogPlugin;
+use game::{GamePlugin, StartWeapon};
 use game_menu::GameMenuPlugin;
 use grass::GrassPlugin;
 use lamps::LampsPlugin;
@@ -92,6 +96,8 @@ const USAGE: &str = "usage: noolith-bevy [--raster] [--data <folder>] [<game> <l
   --camera <x,y,z,yaw,pitch>    start the camera there (the game's metres) and turned so
                                 (degrees right of looking along z, and up)
   --torch                       start with the torch switched on
+  --weapon <slot>               start with the weapon of a slot in hand (1 the knife, 2 the
+                                pistol, 3 the rifle, to 6)
   --character <model>[,<motion>] put a model 3 m in front of the player start, playing a
                                 motion or its idle (actors/stalker_neutral/stalker_neutral_1)
   --screenshot <file.png>       save a screenshot of the level (or the menu), then quit
@@ -122,6 +128,8 @@ struct Options {
     screenshot_after: Option<f32>,
     /// The torch starts switched on.
     torch: bool,
+    /// The weapon slot to start with in hand.
+    weapon: Option<i32>,
     /// A model to put in front of the player start, and the motion it plays.
     character: Option<(String, String)>,
     /// The seconds to time the level's frames for.
@@ -138,6 +146,15 @@ fn options(args: impl IntoIterator<Item = String>) -> Result<Option<Options>, St
         match arg.as_str() {
             "--raster" => options.raster = true,
             "--torch" => options.torch = true,
+            "--weapon" => {
+                let slot = args.next().ok_or("--weapon needs a slot")?;
+                let slot = slot
+                    .parse::<i32>()
+                    .ok()
+                    .filter(|slot| (1..=6).contains(slot))
+                    .ok_or_else(|| format!("--weapon: {slot} isn't a slot from 1 to 6"))?;
+                options.weapon = Some(slot);
+            }
             "--character" => {
                 let asked = args.next().ok_or("--character needs a model")?;
                 let (model, motion) = asked.split_once(',').unwrap_or((&asked, ""));
@@ -304,6 +321,8 @@ fn main() -> AppExit {
         ))
         .add_plugins((TorchPlugin, SoundPlugin, ModelsPlugin, PhysicObjectsPlugin))
         .insert_resource(StartTorch(options.torch))
+        .add_plugins(GamePlugin)
+        .insert_resource(StartWeapon(options.weapon))
         .insert_resource(StartCharacter(options.character.clone()));
     if let Some(screenshot) = options.screenshot.clone() {
         app.insert_resource(TestRun {

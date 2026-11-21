@@ -20,10 +20,17 @@ exclude = ["patched"]
 bevy = { version = "0.20", features = ["bevy_solari"] }
 noolith-data = { path = "../noolith-data" }
 noolith-game = { path = "../noolith-game" }
+# The games' script engine, which holds the player's game (the actor, the inventory, the
+# hands and weapon, the items in the levels) with or without the scripts running.
+noolith-script = { path = "../noolith-script" }
 # The physics (docs/BEVY_FRONT_END.md, stage 3): the level's collision, and later the
 # player, physic objects and bone physics. Its default features, less its debug drawing,
 # picking and scenes.
 avian3d = { version = "0.8", default-features = false, features = ["3d", "parry-f32", "parallel", "xpbd_joints"] }
+
+[build-dependencies]
+# Compiles the repository's LuaJIT for the script engine on Windows (build.rs).
+cc = "1"
 
 [features]
 # NVIDIA's DLSS Ray Reconstruction, to denoise Solari's lighting on an RTX GPU (Vulkan only).
@@ -39,6 +46,9 @@ bevy_solari = { path = "patched/bevy_solari" }
 # viewer's own code builds quickly (as Bevy's book suggests).
 [profile.dev]
 opt-level = 1
+# Line numbers for backtraces, and no more: with full debug information the game's .pdb is
+# past what Windows' linker can write (LNK1318), now that the script engine is in it.
+debug = "line-tables-only"
 
 [profile.dev.package."*"]
 opt-level = 3

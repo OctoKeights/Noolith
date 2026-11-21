@@ -8,8 +8,8 @@ The fork adds `lj_allow_escape_sequences`, which X-Ray uses to read strings the 
 scripts were written for (an unknown escape such as `\s` is kept as the letter).
 
 On Windows x64, `src/ljamalg.c` is compiled with the interpreter from `lib/Win64/lj_vm.lib`:
-by the C++ script harness (`Converter/ScriptHarness`) and, before it was removed, by Unreal's
-NoolithScript module.
+by the game's build script (`Rust/noolith-bevy/build.rs`), by the C++ script harness
+(`Converter/ScriptHarness`) and, before it was removed, by Unreal's NoolithScript module.
 
 ## Generated files
 

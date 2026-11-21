@@ -1,0 +1,239 @@
+//! The player's game while a level is played: the actor with its condition
+//! and its things, the weapon in its hands, and the keys that work them. The
+//! port of `UNoolithGameUiSubsystem::UpdateActor` and `PollGameKeys`
+//! (NoolithGameUi.cpp, on the `unreal-last` branch).
+//!
+//! The game itself is the core's (`noolith_script::player::PlayerGame`, what
+//! Unreal's script engine kept in plain C++): this module tells it each frame
+//! where the player is and how it moves, gives it the keys as X-Ray knows
+//! them (keys.rs), and does what it answers: the actor's condition limits the
+//! walk and ends it in death, the weapon's sounds play, its recoil turns the
+//! view and its zoom narrows it. The frame's shots are left in
+//! [`WeaponFrame`] for the bullets.
+//!
+//! The scripts don't run yet (stage 6 of docs/BEVY_FRONT_END.md), so there is
+//! no script engine to hand the game to: the weapon's keys reach the actor by
+//! the game's default bindings, and the game's own UI (the inventory, the
+//! HUD, the menu a death brings up) comes with stage 7. The actor is a new
+//! game's, kept from level to level of the same game.
+
+use std::rc::Rc;
+
+use bevy::prelude::*;
+
+use noolith_game::player as rules;
+use noolith_script::player::{ActorMotion, PlayerGame, ShooterMotion, WeaponFrameOut};
+
+use crate::game_menu::GameMenu;
+use crate::level::LevelPart;
+use crate::loading::LevelChoice;
+use crate::player::{Player, PlayerMoves};
+use crate::sound::PlaySound;
+use crate::test_run::TestRun;
+use crate::{AppState, keys, space};
+
+/// The speed over the ground from which the actor counts as moving (m/s).
+const MOVING: f32 = 0.1;
+
+/// The player's game. It is the script engine's, which is of one thread, so
+/// only the main thread's systems have it.
+pub struct Game {
+    pub player: Rc<PlayerGame>,
+}
+
+/// What the weapon did this frame: its shots, and what to show of them.
+#[derive(Resource, Default)]
+pub struct WeaponFrame(pub WeaponFrameOut);
+
+/// The weapon slot the command line asks to start with in hand (1 to 6).
+#[derive(Resource, Default, Clone, Copy)]
+pub struct StartWeapon(pub Option<i32>);
+
+/// The game's frame: what must come before it or after it.
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub struct GameFrame;
+
+pub struct GamePlugin;
+
+impl Plugin for GamePlugin {
+    fn build(&self, app: &mut App) {
+        app.init_resource::<WeaponFrame>()
+            .init_resource::<StartWeapon>()
+            .add_systems(OnEnter(AppState::Playing), open_game)
+            .add_systems(
+                Update,
+                (poll_keys, update_actor, skip_hands_motions)
+                    .chain()
+                    .in_set(GameFrame)
+                    .after(PlayerMoves)
+                    .run_if(in_state(AppState::Playing)),
+            )
+            .add_systems(OnExit(AppState::Playing), leave_level);
+    }
+}
+
+/// Opens the game the level is of, with a new game's actor, or keeps the one
+/// that is open if it is the same game's; and tells it the level.
+fn open_game(world: &mut World) {
+    let Some(choice) = world.get_resource::<LevelChoice>().cloned() else {
+        return;
+    };
+    let folder = choice.game_dir.to_string_lossy().replace('\\', "/");
+    let folder = folder.trim_end_matches('/');
+    let open = world
+        .get_non_send::<Game>()
+        .is_some_and(|game| game.player.data_dir() == folder);
+    if !open {
+        let player = PlayerGame::open(folder);
+        player.new_game_actor(None);
+        if let Some(slot) = world.resource::<StartWeapon>().0 {
+            player.actor_for(None).borrow_mut().select_slot(slot);
+        }
+        world.insert_non_send(Game { player });
+    }
+    if let Some(game) = world.get_non_send::<Game>() {
+        game.player.set_world_level(&choice.level);
+    }
+    world.resource_mut::<WeaponFrame>().0 = WeaponFrameOut::default();
+}
+
+/// Leaving the level lets go of the trigger.
+fn leave_level(game: Option<NonSend<Game>>, mut frame: ResMut<WeaponFrame>) {
+    if let Some(game) = game {
+        game.player.release_weapon(None);
+    }
+    frame.0 = WeaponFrameOut::default();
+}
+
+/// The keys and the mouse's buttons pressed and let go, as X-Ray's
+/// `IInputReceiver` gets them. Noolith's menu takes them while it's open
+/// (and the trigger is let go), and an unattended run has none.
+fn poll_keys(
+    game: Option<NonSend<Game>>,
+    keyboard: Res<ButtonInput<KeyCode>>,
+    mouse: Res<ButtonInput<MouseButton>>,
+    menu: Res<GameMenu>,
+    test: Option<Res<TestRun>>,
+) {
+    let Some(game) = game else { return };
+    if menu.open || test.is_some() {
+        if menu.is_changed() {
+            game.player.release_weapon(None);
+        }
+        return;
+    }
+    // Releases first: they matter for the keys held (the trigger, the zoom).
+    let released = keyboard
+        .get_just_released()
+        .map(|&key| keys::dik_of_key(key))
+        .chain(
+            mouse
+                .get_just_released()
+                .map(|&button| keys::dik_of_button(button)),
+        );
+    for dik in released.filter(|&dik| dik != 0) {
+        game.player.game_key(None, dik, false);
+    }
+    let pressed = keyboard
+        .get_just_pressed()
+        .map(|&key| keys::dik_of_key(key))
+        .chain(
+            mouse
+                .get_just_pressed()
+                .map(|&button| keys::dik_of_button(button)),
+        );
+    for dik in pressed.filter(|&dik| dik != 0) {
+        game.player.game_key(None, dik, true);
+    }
+}
+
+/// Until the hands are drawn, each of their motions (taking the weapon out,
+/// the shot, the reload) is over as it starts: the weapon works, unseen.
+fn skip_hands_motions(game: Option<NonSend<Game>>, mut played: Local<i32>) {
+    let Some(game) = game else { return };
+    let mut hud = game.player.hud().borrow_mut();
+    if hud.motion_serial() != *played {
+        *played = hud.motion_serial();
+        hud.set_motion_length(0.0);
+    }
+}
+
+/// The actor's frame and the weapon's (`UpdateActor`).
+fn update_actor(
+    time: Res<Time>,
+    game: Option<NonSend<Game>>,
+    mut frame: ResMut<WeaponFrame>,
+    mut players: Query<(&mut Player, &Transform)>,
+    cameras: Query<&Projection, (With<Camera3d>, With<LevelPart>)>,
+    mut sounds: MessageWriter<PlaySound>,
+) {
+    let (Some(game), Ok((mut player, place))) = (game, players.single_mut()) else {
+        return;
+    };
+    let dt = time.delta_secs();
+    if player.rules.waiting || dt <= 0.0 {
+        frame.0 = WeaponFrameOut::default();
+        return;
+    }
+    let game = &game.player;
+    let xray = |bevy: Vec3| space::xray_position(bevy);
+
+    let [x, y, z] = player.rules.velocity;
+    let moving = x.hypot(z) > MOVING;
+    let motion = ActorMotion {
+        moving,
+        // X-Ray's normal pace is the run (accel); walking is held.
+        running: true,
+        sprinting: moving && player.rules.is_sprinting(),
+        jumped: player.rules.take_jumped(),
+    };
+    let feet = place.translation - Vec3::Y * player.rules.half_height();
+    game.update_actor(None, dt, xray(feet), player.rules.yaw, motion);
+    let status = game.actor_status();
+    player
+        .rules
+        .set_movement_limits(status.cant_walk, status.cant_sprint);
+    // Dead: the view sinks. The game's menu follows with its UI.
+    player.rules.set_dead(status.dead);
+
+    // The weapon in hand: the trigger, the shots, the hands, the recoil
+    // (X-Ray's CWeapon with player_hud).
+    let eye = place.translation + Vec3::Y * player.rules.eye_above_middle();
+    let shooter = ShooterMotion {
+        velocity: (x * x + y * y + z * z).sqrt(),
+        angular_velocity: player.rules.angular_velocity.to_radians(),
+        crouch: player.rules.crouched,
+        accelerated: motion.running || motion.sprinting,
+    };
+    let out = game.update_weapon(None, dt, xray(eye), player.rules.view(), shooter, 0.0);
+    for sound in &out.sounds {
+        // The player's own weapon: in the head.
+        sounds.write(PlaySound {
+            sound: sound.file.clone(),
+            at: None,
+            volume: sound.volume,
+            pitch: 1.0,
+        });
+    }
+    if out.recoil_pitch != 0.0 || out.recoil_yaw != 0.0 {
+        player.rules.recoil(out.recoil_pitch, out.recoil_yaw);
+    }
+    // Zoomed: X-Ray's field of view is vertical, the player's across.
+    player.rules.zoom_fov = if out.zoom_fov > 0.0 {
+        let aspect = cameras
+            .iter()
+            .find_map(|projection| match projection {
+                Projection::Perspective(perspective) => Some(perspective.aspect_ratio),
+                _ => None,
+            })
+            .unwrap_or(16.0 / 9.0);
+        rules::horizontal_fov(out.zoom_fov, aspect)
+    } else {
+        0.0
+    };
+    frame.0 = out;
+}
+
+/// The game played without a window.
+#[cfg(test)]
+mod tests;

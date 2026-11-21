@@ -44,6 +44,16 @@ by Solari, Bevy's real-time path tracer.
     about half of the light samples, which Solari shared equally among the sun and every
     lamp, so that daylight isn't all noise on a level with many lamps. Its `NOOLITH.md` says
     what's changed, and how to move it to a new Bevy.
+  - `cc` (https://github.com/rust-lang/cc-rs), in the build script only: it compiles the
+    repository's LuaJIT (`ThirdParty/LuaJIT`) on Windows, as Unreal's NoolithScript module
+    and the C++ script harness did.
+- **LuaJIT:** the script engine (`noolith-script`) holds the player's game, so the game
+  links LuaJIT from stage 4 on. `Rust/noolith-bevy/.cargo/config.toml` builds the engine
+  without a LuaJIT of its own, so Cargo has to be run from `Rust/noolith-bevy` (as
+  everything here says to). On Windows x64 the build script compiles the repository's
+  copy. Elsewhere its interpreter doesn't fit: `NOOLITH_LUAJIT_LIB_DIR` names the folder
+  of a static library of OpenXRay's LuaJIT, which `Converter/ScriptHarness/README.md` says
+  how to build and CI builds for itself.
 - **Checks:**
   - `.github/workflows/bevy.yml` builds `noolith-bevy`, lints it and runs its tests on every
     push, then draws the test level and the menu on Mesa's CPU Vulkan and puts the
@@ -204,7 +214,7 @@ When the game no longer needs the comparisons with the C++, the C++ core goes (S
     forces, never tried there: they would throw a 10 kg box off at 12 m/s.)
   - Still to come: joints that break, the game materials' friction and bounce, and
     a spot lamp's cone under Solari (its light is a glowing ball there).
-  - **Try:** `--character actorsstalker_neutralstalker_neutral_1` puts a stalker in front
+  - **Try:** `--character actors\stalker_neutral\stalker_neutral_1` puts a stalker in front
     of the player start, in his idle; add `,norm_walk_fwd_0` (or another motion's name)
     for a motion. Monsters are under `monsters`.
 - **Stage 4, the player (begun 19 November):**
@@ -223,10 +233,23 @@ When the game no longer needs the comparisons with the C++, the C++ core goes (S
     spot lights, a glowing disc in a hood that keeps its light to the beam's cone, traced
     and not drawn. The beam's spot texture isn't used yet (Bevy's lights take none), and
     its click is the game's `snd_turn_on` and `snd_turn_off`, where it has them.
-  - Still to come: the hands and weapons, items, bullets and health.
+  - The player's game (`game.rs`, on `noolith-script::player::PlayerGame`, which is what
+    Unreal's script engine kept in plain C++): a new game's actor with its condition and its
+    things, kept from level to level of the same game. Each frame it is told where the
+    player is and how it moves; its condition limits the walk and the sprint, and death
+    sinks the view. The weapon in hand fires, reloads and changes its fire mode by the
+    game's own default keys (`keys.rs` gives Bevy's keys as X-Ray's): its sounds play, its
+    recoil turns the view, its zoom narrows it. Until the scripts run (stage 6) there is no
+    engine to hand the game to, so only the weapon's keys do anything, and the inventory,
+    the HUD and the menu a death brings up come with the games' UI (stage 7).
+  - Checked by CI: a game of one rifle is played without a window (`game/tests.rs`): the
+    slot's key takes it out, the trigger fires it at its rate, the zoom narrows the view.
+  - Still to come: the hands and the weapon drawn, bullets hitting things, items lying in
+    the level, and the health of people and monsters (with them, stage 6).
   - **Try:** walk round a level: stairs, slopes, doorways, jumping onto and off things,
     crouching under them. F2 flies, F3 flies through walls. L switches the torch: try it
-    indoors and at night, with and without path tracing.
+    indoors and at night, with and without path tracing. `2` or `3` takes out the pistol
+    or the rifle, if the game starts you with one: fire, aim and reload it by ear.
 - **Stage 5, the sound (19 and 20 November):** checked by the tests and the game's log on real levels, not yet by ear.
   - In the core (`noolith-game::sound`): where a game sound's file is, the decoded sounds
     kept within 256 MB, a 3D sound's fade between X-Ray's minimum and maximum distances, and
@@ -306,6 +329,9 @@ Controls:
   flies through walls. (They stand in for Unreal's `noolith.Fly` and `noolith.Noclip` until
   the console is ported.)
 - `L` switches the torch.
+- The weapon's keys are the game's own defaults (`configs/default_controls.ltx`): `1` to `6`
+  take a slot's weapon out or put it away, the left mouse button fires, the right aims, `R`
+  reloads, `9` and `0` change the fire mode.
 
 `--raster` draws with Bevy's ordinary lighting and shadow maps in place of Solari. Use it on
 a GPU without ray tracing, or to compare the two.
@@ -316,7 +342,8 @@ the level's player start, or on the ground nearest the middle of a level that ha
 
 `--screenshot <file.png>` saves a screenshot of the level (or of the menu, with no level
 given) some seconds after it shows, once no shader is still compiling, and quits;
-`--torch` starts with the torch switched on, for the screenshots.
+`--torch` starts with the torch switched on, for the screenshots, and `--weapon <slot>`
+with a slot's weapon in hand (2 the pistol, 3 the rifle).
 
 `--character <model>[,<motion>]` puts a skinned model 3 m in front of the player start,
 playing a motion or its idle (Unreal's `noolith.SpawnCharacter`).

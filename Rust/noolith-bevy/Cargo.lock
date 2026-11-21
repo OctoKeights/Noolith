@@ -4179,8 +4179,10 @@ version = "0.1.0"
 dependencies = [
  "avian3d",
  "bevy",
+ "cc",
  "noolith-data",
  "noolith-game",
+ "noolith-script",
 ]
 
 [[package]]
@@ -4195,6 +4197,13 @@ dependencies = [
 
 [[package]]
 name = "noolith-game"
+version = "0.1.0"
+dependencies = [
+ "noolith-data",
+]
+
+[[package]]
+name = "noolith-script"
 version = "0.1.0"
 dependencies = [
  "noolith-data",
