@@ -23,7 +23,7 @@ use std::fs::File;
 use std::io::Read;
 use std::num::NonZero;
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use avian3d::prelude::{SpatialQuery, SpatialQueryFilter};
@@ -73,6 +73,8 @@ pub struct PlaySound {
     pub looped: bool,
     /// What it belongs to: it goes with that (an anomaly's hum).
     pub parent: Option<Entity>,
+    /// X-Ray's distances (m), if not the file's own.
+    pub distances: Option<(f32, f32)>,
 }
 
 impl PlaySound {
@@ -85,6 +87,7 @@ impl PlaySound {
             pitch: 1.0,
             looped: false,
             parent: None,
+            distances: None,
         }
     }
 }
@@ -221,9 +224,56 @@ impl Decodable for GameSound {
 /// The decoded sounds.
 #[derive(Resource, Default)]
 struct Sounds {
-    cache: SoundCache,
+    /// Shared with the scripts' host, which asks sounds' lengths.
+    cache: Arc<Mutex<SoundCache>>,
     /// The reverb every sound is played through.
     reverb: Arc<SharedReverb>,
+}
+
+impl Sounds {
+    fn load(&self, game: &Path, path: &str) -> Result<Option<Arc<DecodedSound>>, String> {
+        lock(&self.cache).load(game, path)
+    }
+}
+
+fn lock(cache: &Mutex<SoundCache>) -> std::sync::MutexGuard<'_, SoundCache> {
+    cache
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// The decoded sounds, as something off the ECS (the scripts' host) reads
+/// them.
+#[derive(Clone)]
+pub struct SoundFiles {
+    cache: Arc<Mutex<SoundCache>>,
+    game: std::path::PathBuf,
+}
+
+impl SoundFiles {
+    /// The game's decoded sounds, for the game being played.
+    pub fn of(world: &World, game: &Path) -> Option<SoundFiles> {
+        Some(SoundFiles {
+            cache: world.get_resource::<Sounds>()?.cache.clone(),
+            game: game.to_path_buf(),
+        })
+    }
+
+    /// A sound, decoded the first time; `None` if it isn't there.
+    pub fn get(&self, path: &str) -> Option<Arc<DecodedSound>> {
+        lock(&self.cache).load(&self.game, path).ok().flatten()
+    }
+}
+
+/// Changes a playing sound, by what it belongs to: where it is, its volume
+/// and pitch, and its distances.
+#[derive(Message, Clone, Debug)]
+pub struct RetuneSound {
+    pub owner: Entity,
+    pub at: Option<Vec3>,
+    pub volume: f32,
+    pub pitch: f32,
+    pub distances: Option<(f32, f32)>,
 }
 
 /// The level's static sounds (level.snd_static), and which are heard now.
@@ -291,6 +341,7 @@ impl Plugin for SoundPlugin {
     fn build(&self, app: &mut App) {
         app.add_audio_source::<GameSound>()
             .add_message::<PlaySound>()
+            .add_message::<RetuneSound>()
             .init_resource::<Sounds>()
             .init_resource::<LevelAmbient>()
             .add_systems(
@@ -314,6 +365,7 @@ impl Plugin for SoundPlugin {
                     listen,
                     play_sounds.after(footsteps),
                     stop_orphans,
+                    retune_sounds.after(play_sounds),
                     static_sounds,
                     ambient_sounds.before(play_sounds),
                     fade_sounds,
@@ -421,6 +473,8 @@ fn footsteps(
             looped: false,
 
             parent: None,
+
+            distances: None,
         });
     }
 }
@@ -431,13 +485,13 @@ fn play_sounds(
     mut asked: MessageReader<PlaySound>,
     choice: Res<LevelChoice>,
     shell: Res<Shell>,
-    mut sounds: ResMut<Sounds>,
+    sounds: Res<Sounds>,
     mut assets: ResMut<Assets<GameSound>>,
     listeners: Query<&GlobalTransform, With<SpatialListener>>,
 ) {
     let ears = listeners.iter().next().map(GlobalTransform::translation);
     for play in asked.read() {
-        let sound = match sounds.cache.load(&choice.game_dir, &play.sound) {
+        let sound = match sounds.load(&choice.game_dir, &play.sound) {
             Ok(Some(sound)) if !sound.samples.is_empty() => sound,
             Ok(_) => continue,
             Err(problem) => {
@@ -445,9 +499,11 @@ fn play_sounds(
                 continue;
             }
         };
-        let volume =
-            play.volume * sound.params.base_volume * shell.settings.get("noolith.SoundVolume");
-        let (min_distance, max_distance) = (sound.params.min_dist, sound.params.max_dist);
+        let unit = sound.params.base_volume * shell.settings.get("noolith.SoundVolume");
+        let volume = play.volume * unit;
+        let (min_distance, max_distance) = play
+            .distances
+            .unwrap_or((sound.params.min_dist, sound.params.max_dist));
         trace!(
             "Noolith: playing {} ({:.2} s, heard to {max_distance} m) at {volume}",
             play.sound,
@@ -488,7 +544,7 @@ fn play_sounds(
             ));
         }
         if let Some(owner) = play.parent {
-            playing.insert(SoundOf(owner));
+            playing.insert((SoundOf(owner), Unit(unit)));
         }
     }
 }
@@ -496,6 +552,55 @@ fn play_sounds(
 /// A sound that goes with what it belongs to.
 #[derive(Component)]
 struct SoundOf(Entity);
+
+/// How loud a sound that belongs to something is at a volume of 1: its file's
+/// own volume, by the Sound volume setting.
+#[derive(Component)]
+struct Unit(f32);
+
+/// A sound that belongs to something, as it is retuned.
+type Retuned<'a> = (
+    &'a SoundOf,
+    &'a Unit,
+    Option<&'a mut Transform>,
+    Option<&'a mut Fading>,
+    Option<&'a mut SpatialAudioSink>,
+    Option<&'a mut AudioSink>,
+);
+
+/// Retunes the sounds that belong to something (`RetuneSound`).
+fn retune_sounds(mut asked: MessageReader<RetuneSound>, mut playing: Query<Retuned>) {
+    for retune in asked.read() {
+        for (of, unit, mut place, fading, spatial, mut flat) in &mut playing {
+            if of.0 != retune.owner {
+                continue;
+            }
+            if let (Some(at), Some(place)) = (retune.at, place.as_deref_mut()) {
+                place.translation = at;
+            }
+            let volume = retune.volume * unit.0;
+            match fading {
+                Some(mut fading) => {
+                    fading.volume = volume;
+                    if let Some((min, max)) = retune.distances {
+                        (fading.min_distance, fading.max_distance) = (min, max);
+                    }
+                }
+                None => {
+                    if let Some(flat) = flat.as_deref_mut() {
+                        flat.set_volume(Volume::Linear(volume));
+                    }
+                }
+            }
+            if let Some(spatial) = spatial {
+                spatial.set_speed(retune.pitch);
+            }
+            if let Some(flat) = flat {
+                flat.set_speed(retune.pitch);
+            }
+        }
+    }
+}
 
 /// Stops the sounds whose owners have gone.
 fn stop_orphans(mut commands: Commands, sounds: Query<(Entity, &SoundOf)>, all: Query<()>) {
@@ -541,6 +646,8 @@ fn ambient_sounds(
             looped: false,
 
             parent: None,
+
+            distances: None,
         });
     }
 }
@@ -560,7 +667,7 @@ fn static_sounds(
     shell: Res<Shell>,
     environment: Option<Res<LevelEnvironment>>,
     statics: Option<ResMut<LevelStatics>>,
-    mut sounds: ResMut<Sounds>,
+    sounds: Res<Sounds>,
     mut assets: ResMut<Assets<GameSound>>,
     listeners: Query<&GlobalTransform, With<SpatialListener>>,
     heard: Query<(&StaticPlaying, &Fading, &GlobalTransform)>,
@@ -593,7 +700,7 @@ fn static_sounds(
     let game = &choice.game_dir;
     let is_playing = |index: usize| statics.playing[index].is_some();
     let length = |sound: &str| {
-        let sound = sounds.cache.load(game, sound).ok().flatten()?;
+        let sound = sounds.load(game, sound).ok().flatten()?;
         Some(sound.seconds())
     };
     let volume_setting =
@@ -618,7 +725,7 @@ fn static_sounds(
         if away > reach {
             continue;
         }
-        let sound = match sounds.cache.load(game, &wanted.sound) {
+        let sound = match sounds.load(game, &wanted.sound) {
             Ok(Some(sound)) if !sound.samples.is_empty() => sound,
             other => {
                 if let Err(problem) = other {

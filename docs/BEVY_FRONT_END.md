@@ -88,7 +88,7 @@ Lines are those of the Unreal files on `unreal-last`, headers included.
 | `NoolithCombat` | 512 | The health of people and monsters; bullets flown as traces; deaths | `noolith-game::bullets`, `bullets.rs` (the bullets, done); `noolith-game::health`, `people.rs` (the health and the deaths, done) | 4 |
 | `NoolithSound` | 936 | Decoded `.ogg` as 3D sounds; footsteps; reverb from `level.snd_env` or the space around | `noolith-game::sound`, `::reverb`, `sound.rs` (done; the reverb is Noolith's own, as Bevy's audio has none) | 5 |
 | `NoolithScripting`, `NoolithScriptEngine` (NoolithScript) | 2,790 | The script engine per game; a new game at level load; the actor's binder every frame; the weapon, hands and UI through the engine | `scripts.rs`, on `noolith-script` (LuaJIT in the build): the engine, the new game and the actor done; the UI with stage 7 | 6 |
-| `NoolithScriptEffects` | 389 | The scripts' `sound_object` and `particles_object` | `scripts` | 6 |
+| `NoolithScriptEffects` | 389 | The scripts' `sound_object` and `particles_object` | `noolith-game::script_sounds`, `script_effects.rs` (the sounds and the post-process effectors: done; the particles with stage 8) | 6 |
 | `NoolithPopulation`, `NoolithServerEntities` | 1,200 | The game's config and characters; A-Life objects online as models walking the level graph | `people.rs` (online, walking, the dead as corpses, their health: done) | 6 |
 | `NoolithAnomalies` | 881 | Zones with their particles, sounds, lights and blowouts | `anomalies.rs` (the zones, what they do to the player and to what else is in them, sounds, lights, the visual zones' models: done; particles with stage 8) | 6 |
 | `NoolithGameUi` | 1,544 | X-Ray's UI drawn from the core's draw list; mouse and keys; videos; saved games; the games' main menu, HUD, PDA, inventory | `game_ui` | 7 |
@@ -372,8 +372,19 @@ When the game no longer needs the comparisons with the C++, the C++ core goes (S
     model falls limp from the pose it was in; its health goes back to the simulation when
     it goes offline. On Zaton: five rifle bullets kill a stalker of the first squad that
     comes up, killed by the actor.
+  - The scripts' sounds and post-process effectors (`script_effects.rs`, the port of
+    `FNoolithScriptEffects`' sounds and of `SetScriptPostProcess`): a `sound_object`'s
+    parts (its delay, its tails one after another; a loop has none) and whether it still
+    plays are the core's (`noolith-game::script_sounds`), which the engine's host answers
+    from at once; each part plays as a game sound of its own, where it is unless its file
+    is stereo, and is retuned or stopped as the scripts ask. The sum of the effectors the
+    engine runs (`level.add_pp_effector`, the night vision) is X-Ray's combine over the
+    tone-mapped picture, a full-screen pass (`shaders/script_post.wesl`, Bevy's
+    `FullscreenMaterial`): double vision, grey, a colour's gain and offset, and noise.
+    Their blur and colour maps aren't drawn, and a deferred stop doesn't fade out. On
+    Zaton's start the PDA's new-objective chime plays.
   - Still to come: talking to them and searching the dead (stage 7), bullets hitting the
-    player (when the people shoot), and the scripts' sounds and particles. The people's
+    player (when the people shoot), and the scripts' particles (stage 8). The people's
     models are read on the main thread when they first come online (80 to 370 ms each), as
     Unreal's were: a hitch each time, to move to a thread.
   - Until the games' UI is drawn (stage 7), the keys don't go through it: the weapon's keys

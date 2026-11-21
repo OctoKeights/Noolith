@@ -270,6 +270,8 @@ fn pick_up(
             looped: false,
 
             parent: None,
+
+            distances: None,
         });
     }
 }

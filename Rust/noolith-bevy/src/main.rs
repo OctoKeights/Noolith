@@ -50,6 +50,7 @@ mod people;
 mod physics;
 mod player;
 mod scene;
+mod script_effects;
 mod scripts;
 mod shell;
 mod sky;
@@ -348,6 +349,7 @@ fn main() -> AppExit {
             ItemsPlugin,
             ScriptsPlugin,
             PeoplePlugin,
+            script_effects::ScriptEffectsPlugin,
             AnomaliesPlugin,
         ))
         .insert_resource(StartWeapon {

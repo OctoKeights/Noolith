@@ -29,7 +29,7 @@ use std::time::Instant;
 use bevy::prelude::*;
 
 use noolith_script::alife::ALifeSwitch;
-use noolith_script::engine::{Engine, FrameInfo, Host, LogLevel};
+use noolith_script::engine::{Engine, FrameInfo, Host, LogLevel, SoundPlay};
 use noolith_script::game_host::{GameClock, GameHost};
 use noolith_script::game_object::ObjectSpawn;
 
@@ -38,7 +38,9 @@ use crate::game::{Game, GameFrame};
 use crate::level::LevelPart;
 use crate::loading::LevelChoice;
 use crate::player::{Player, PlayerMoves};
+use crate::script_effects::SoundBoard;
 use crate::shell::Shell;
+use crate::sound::SoundFiles;
 use crate::{AppState, space};
 
 /// The actor's object id, as X-Ray's actor always has.
@@ -58,6 +60,8 @@ pub struct Front {
     asked_weather: RefCell<Vec<(String, bool)>>,
     /// `level.disable_input()` and `enable_input()`.
     input_enabled: Cell<Option<bool>>,
+    /// The scripts' sounds.
+    sounds: SoundBoard,
 }
 
 /// The front end as the engine's host sees it.
@@ -104,6 +108,21 @@ impl Host for BevyFront {
     fn set_input_enabled(&self, enabled: bool) {
         self.0.input_enabled.set(Some(enabled));
     }
+    fn start_sound(&self, play: &SoundPlay) -> u32 {
+        self.0.sounds.start(play)
+    }
+    fn update_sound(&self, handle: u32, now: &SoundPlay) {
+        self.0.sounds.update(handle, now);
+    }
+    fn stop_sound(&self, handle: u32, _deferred: bool) {
+        self.0.sounds.stop(handle);
+    }
+    fn sound_playing(&self, handle: u32) -> bool {
+        self.0.sounds.playing(handle)
+    }
+    fn sound_length(&self, name: &str) -> u32 {
+        self.0.sounds.length_ms(name)
+    }
 }
 
 /// The game's scripts running in the level being played. The engine is of
@@ -119,6 +138,13 @@ pub struct Scripts {
     /// Its people and monsters coming onto the level and leaving it, in
     /// order, not yet done.
     pub switches: VecDeque<ALifeSwitch>,
+}
+
+impl Scripts {
+    /// The scripts' sounds (script_effects.rs plays them).
+    pub fn sound_board(&self) -> &SoundBoard {
+        &self.front.sounds
+    }
 }
 
 /// Whether the player's controls are on: the scripts turn them off for
@@ -193,7 +219,13 @@ fn prepare(world: &mut World) -> Option<Scripts> {
     let started = Instant::now();
     let data_dir = choice.game_dir.to_string_lossy().replace('\\', "/");
     let clock = Rc::new(GameClock::default());
-    let front = Rc::new(Front::default());
+    let front = Rc::new(Front {
+        sounds: SoundBoard::new(clock.clone()),
+        ..Front::default()
+    });
+    front
+        .sounds
+        .set_files(SoundFiles::of(world, &choice.game_dir));
     let host = GameHost::new(BevyFront(front.clone()), &data_dir, clock.clone());
     let mut engine = Engine::new(Box::new(host), &data_dir);
     if !engine.start() {

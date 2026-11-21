@@ -59,6 +59,7 @@ pub mod physics;
 pub mod player;
 pub mod progress;
 pub mod reverb;
+pub mod script_sounds;
 pub mod settings;
 pub mod sound;
 pub mod spawn;

@@ -233,6 +233,8 @@ fn update_actor(
             looped: false,
 
             parent: None,
+
+            distances: None,
         });
     }
     if out.recoil_pitch != 0.0 || out.recoil_yaw != 0.0 {
