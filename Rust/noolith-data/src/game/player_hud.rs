@@ -193,7 +193,18 @@ pub struct PlayerHud {
     sprinting: bool,
     /// How far the hands have come up to aim, 0 to 1 (`m_fZoomRotationFactor`).
     aim: f32,
+    /// The way the hands lag behind the view's (`update_inertion`'s
+    /// `st_last_dir`), `None` until the first frame.
+    lagging: Option<[f32; 3]>,
 }
+
+/// `player_hud::update_inertion`'s defaults (`ORIGIN_OFFSET`, `TENDTO_SPEED`
+/// and `PITCH_OFFSET_D`): how far the hands are moved by how far their way
+/// lags the view's, how fast it catches up (a second), and how much nearer
+/// they come a radian of looking up.
+const INERTIA_OFFSET: f32 = -0.05;
+const INERTIA_CATCH_UP: f32 = 5.0;
+const PITCH_NEARER: f32 = 0.02;
 
 impl PlayerHud {
     /// Makes the hands. Their section is "actor_hud" in the games.
@@ -216,6 +227,7 @@ impl PlayerHud {
             moving: false,
             sprinting: false,
             aim: 0.0,
+            lagging: None,
         };
         if let Some(ini) = &hud.ini {
             if let Some(visual) = ini.read_string(actor_hud_section, "visual") {
@@ -450,6 +462,45 @@ impl PlayerHud {
         self.aim
     }
 
+    /// `player_hud::update_inertion`: the hands sway as the view turns. Their
+    /// way lags behind the view's (`view`, a unit vector, X-Ray's space) and
+    /// catches up over a fifth of a second, and they're moved by how far it
+    /// lags, against the turn; looking up brings them nearer, looking down
+    /// takes them further. Returns the move for this frame, in X-Ray's space.
+    ///
+    /// The lag starts at the view's way (X-Ray's starts at nothing, and the
+    /// hands come in from behind on the first frames).
+    pub fn sway(&mut self, view: [f32; 3], seconds: f32) -> [f32; 3] {
+        let sub = |a: [f32; 3], b: [f32; 3]| [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+        let dot = |a: [f32; 3], b: [f32; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+        let cross = |a: [f32; 3], b: [f32; 3]| {
+            [
+                a[1] * b[2] - a[2] * b[1],
+                a[2] * b[0] - a[0] * b[2],
+                a[0] * b[1] - a[1] * b[0],
+            ]
+        };
+        let mut last = self.lagging.unwrap_or(view);
+        let mut behind = sub(view, last);
+        // Never more than a right angle behind.
+        let length = dot(last, last).sqrt();
+        let last_way = if length > 1e-7 {
+            last.map(|v| v / length)
+        } else {
+            [0.0; 3]
+        };
+        if dot(last_way, view) < 1e-7 {
+            let across = cross(last, view);
+            last = cross(view, across);
+            behind = sub(view, last);
+        }
+        let catch_up = INERTIA_CATCH_UP * seconds;
+        self.lagging = Some([0, 1, 2].map(|i| last[i] + behind[i] * catch_up));
+        // `getP`: up is positive.
+        let pitch = view[1].clamp(-1.0, 1.0).asin();
+        [0, 1, 2].map(|i| behind[i] * INERTIA_OFFSET - view[i] * pitch * PITCH_NEARER)
+    }
+
     /// Returns how the hands are moved and turned now to aim, for the screen's
     /// shape: the item's aim offsets by how far they've come up (metres, and
     /// radians about x, y and z).
@@ -607,6 +658,48 @@ mod tests {
         assert!((hud.aim() - 0.6).abs() < 1e-6);
         hud.update_aim(1.0, false, 0.25);
         assert_eq!(hud.aim(), 0.0);
+    }
+
+    #[test]
+    fn the_hands_sway_behind_the_view() {
+        let mut hud = PlayerHud::new(None, "actor_hud");
+        let ahead = [0.0, 0.0, 1.0];
+        // Looking the same way: they stay.
+        assert_eq!(hud.sway(ahead, 0.02), [0.0; 3]);
+        assert_eq!(hud.sway(ahead, 0.02), [0.0; 3]);
+        // Turned to the right (x): their way lags to the left, and they're
+        // moved left, a twentieth of how far it lags.
+        let right = [0.6, 0.0, 0.8];
+        let first = hud.sway(right, 0.02);
+        assert!((first[0] + 0.03).abs() < 1e-6, "{first:?}");
+        assert!(first[0] < 0.0 && (first[2] - 0.01).abs() < 1e-6);
+        // They catch up: a tenth of the lag goes each fiftieth of a second.
+        let second = hud.sway(right, 0.02);
+        assert!((second[0] - first[0] * 0.9).abs() < 1e-6, "{second:?}");
+        for _ in 0..100 {
+            hud.sway(right, 0.02);
+        }
+        assert!(hud.sway(right, 0.02)[0].abs() < 1e-5);
+        // Looking 30 degrees up, settled: they're 1 cm nearer along the view.
+        let up = [0.0, 0.5, 0.75f32.sqrt()];
+        for _ in 0..200 {
+            hud.sway(up, 0.02);
+        }
+        let near = hud.sway(up, 0.02);
+        let along = near[1] * up[1] + near[2] * up[2];
+        assert!(
+            (along + 0.02 * std::f32::consts::FRAC_PI_6).abs() < 1e-4,
+            "{near:?}"
+        );
+        // Turned right round in a frame: no more than a right angle behind.
+        let back = [0.0, 0.0, -1.0];
+        let mut hud = PlayerHud::new(None, "actor_hud");
+        hud.sway(ahead, 0.02);
+        let swung = hud.sway(back, 0.02);
+        assert!(
+            swung.iter().all(|v| v.abs() <= 0.05 * 2f32.sqrt() + 1e-5),
+            "{swung:?}"
+        );
     }
 
     /// The C++ `TestPlayerHud`.
