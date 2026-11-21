@@ -363,6 +363,7 @@ impl Plugin for SoundPlugin {
                     wade.before(crate::player::PlayerMoves),
                     footsteps.after(crate::player::PlayerMoves),
                     listen,
+                    wake_and_sleep.before(play_sounds),
                     play_sounds.after(footsteps),
                     stop_orphans,
                     retune_sounds.after(play_sounds),
@@ -509,6 +510,14 @@ fn play_sounds(
             play.sound,
             sound.seconds()
         );
+        // A loop out of hearing waits until the listener comes to it.
+        if play.looped
+            && let (Some(at), Some(ears)) = (play.at, ears)
+            && at.distance(ears) > max_distance * SLEEPS_BEYOND
+        {
+            sleep(&mut commands, play.clone(), max_distance, unit);
+            continue;
+        }
         let fade = match (play.at, ears) {
             (Some(at), Some(ears)) => attenuation(at.distance(ears), min_distance, max_distance),
             _ => 1.0,
@@ -545,6 +554,83 @@ fn play_sounds(
         }
         if let Some(owner) = play.parent {
             playing.insert((SoundOf(owner), Unit(unit)));
+        }
+        if play.looped && play.at.is_some() {
+            playing.insert(Replay(play.clone()));
+        }
+    }
+}
+
+/// How far beyond its furthest distance a looped 3D sound goes on before it
+/// sleeps: a little, so that it isn't started and stopped at the edge.
+const SLEEPS_BEYOND: f32 = 1.1;
+
+/// A looped 3D sound out of hearing (an anomaly's hum, a script's loop):
+/// not played until the listener comes within its furthest distance, as the
+/// level's static sounds are. Every sound playing goes through the reverb
+/// sample by sample, and a level's hundreds of anomalies' hums at once were
+/// more than the audio could mix in time.
+#[derive(Component)]
+struct Asleep {
+    play: PlaySound,
+    max_distance: f32,
+}
+
+/// A looped 3D sound playing, as it was asked for: it sleeps again once out
+/// of hearing.
+#[derive(Component)]
+struct Replay(PlaySound);
+
+/// Puts a looped 3D sound to sleep where it is, belonging to what it did.
+fn sleep(commands: &mut Commands, play: PlaySound, max_distance: f32, unit: f32) {
+    let at = play.at.unwrap_or_default();
+    let owner = play.parent;
+    let mut asleep = commands.spawn((
+        Asleep { play, max_distance },
+        Transform::from_translation(at),
+        DespawnOnExit(AppState::Playing),
+    ));
+    if let Some(owner) = owner {
+        asleep.insert((SoundOf(owner), Unit(unit)));
+    }
+}
+
+/// The sleeping loops the listener has come to start; the playing ones it
+/// has left sleep.
+fn wake_and_sleep(
+    mut commands: Commands,
+    listeners: Query<&GlobalTransform, With<SpatialListener>>,
+    asleep: Query<(Entity, &Asleep, &Transform)>,
+    playing: Query<(Entity, &Replay, &Fading, &GlobalTransform, Option<&Unit>)>,
+    mut plays: MessageWriter<PlaySound>,
+) {
+    let Some(ears) = listeners.iter().next().map(GlobalTransform::translation) else {
+        return;
+    };
+    for (entity, asleep, at) in &asleep {
+        if at.translation.distance(ears) <= asleep.max_distance {
+            commands.entity(entity).despawn();
+            plays.write(PlaySound {
+                at: Some(at.translation),
+                ..asleep.play.clone()
+            });
+        }
+    }
+    for (entity, replay, fading, at, unit) in &playing {
+        let at = at.translation();
+        if at.distance(ears) > fading.max_distance * SLEEPS_BEYOND {
+            commands.entity(entity).despawn();
+            let play = PlaySound {
+                at: Some(at),
+                distances: Some((fading.min_distance, fading.max_distance)),
+                ..replay.0.clone()
+            };
+            sleep(
+                &mut commands,
+                play,
+                fading.max_distance,
+                unit.map_or(1.0, |unit| unit.0),
+            );
         }
     }
 }
