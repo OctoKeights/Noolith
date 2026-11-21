@@ -83,7 +83,7 @@ Lines are those of the Unreal files on `unreal-last`, headers included.
 | `NoolithSkeletal` | 1,557 | Skinned meshes from `.nmesh`; `.nanim` motions; X-Ray's blending, partitions, FX motions, root motion | `noolith-game::animation`, `models.rs` (done) | 3 |
 | `NoolithPhysics` | 894 | Bone physics from `physics.json`; physic objects, doors, hanging lamps | `noolith-game::physics`, `physics.rs`, on Avian (done but for breaking joints and the game materials' friction) | 3 |
 | `NoolithCharacter` | 897 | First-person walking, jumping, crouching, sprinting, flying, noclip; held until the level is built | `noolith-game::player`, `player.rs` (done; its hands with theirs) | 4 |
-| `NoolithPlayerHud` | 473 | The hands and the item in them, playing the core's motions | `hands.rs` (done; the shot's flame, smoke and shells with the particles, stage 8) | 4 |
+| `NoolithPlayerHud` | 473 | The hands and the item in them, playing the core's motions | `hands.rs` (done, the shot's flash of light too; its flame, smoke and shells with the particles, stage 8) | 4 |
 | `NoolithItems` | 388 | Items lying in the level, picked up and dropped | `items.rs` (the level's own, picked up: done; dropped and thrown-out ones with the UI and the anomalies, stages 7 and 6) | 4 |
 | `NoolithCombat` | 512 | The health of people and monsters; bullets flown as traces; deaths | `noolith-game::bullets`, `bullets.rs` (the bullets, done); the health and the deaths with the people, stage 6 | 4 |
 | `NoolithSound` | 936 | Decoded `.ogg` as 3D sounds; footsteps; reverb from `level.snd_env` or the space around | `noolith-game::sound`, `::reverb`, `sound.rs` (done; the reverb is Noolith's own, as Bevy's audio has none) | 5 |
@@ -256,7 +256,10 @@ When the game no longer needs the comparisons with the C++, the C++ core goes (S
     the scope, silencer and grenade launcher a weapon hasn't on are hidden
     (`WeaponParams::hud_addon_bones`), which Unreal's didn't do. They are drawn small and near the
     eye, so that they stay in front of a wall stood against, as X-Ray's own depth range for
-    them keeps them (`raster-wall` in CI). Aiming brings the hands
+    them keeps them (`raster-wall` in CI). A shot lights what's round the barrel's end for
+    the weapon's `light_time`, in its `light_color` out to its `light_range`, as X-Ray's
+    does (Unreal's faded it out over that time): a point light, or under Solari a glowing
+    ball. Aiming brings the hands
     up over the weapon's `zoom_rotate_time`, by the item's `aim_hud_offset_pos` and
     `aim_hud_offset_rot`, so that the sights come to the eye (`PlayerHud::aim_offset`):
     Unreal's stayed at the hip.
@@ -278,7 +281,7 @@ When the game no longer needs the comparisons with the C++, the C++ core goes (S
   - Still to come: the HUD's icon and tip for what can be picked up, and the items thrown
     out of the inventory (stage 7); the artefacts the anomalies throw out, bullets hitting
     the player, people and monsters, and their health (stage 6); the impacts' particles and
-    marks (stage 8). Of the hands: their sway, and the shot's flame, smoke, shells and flash.
+    marks (stage 8). Of the hands: their sway, and the shot's flame, smoke and shells (with the particles).
   - **Try:** walk round a level: stairs, slopes, doorways, jumping onto and off things,
     crouching under them. F2 flies, F3 flies through walls. L switches the torch: try it
     indoors and at night, with and without path tracing. `2` or `3` takes out the pistol

@@ -46,6 +46,16 @@ impl AnimatedModel {
     }
 }
 
+impl AnimatedModel {
+    /// The entity of a bone, by its name in any case, if the model has one.
+    pub fn joint(&self, name: &str) -> Option<Entity> {
+        let name = name.to_lowercase();
+        let names = &self.animator.skeleton().names;
+        let index = names.iter().position(|bone| *bone == name)?;
+        self.joints.get(index).copied()
+    }
+}
+
 /// The models' frame: what starts a motion comes before it.
 #[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Animates;

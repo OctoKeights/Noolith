@@ -119,6 +119,10 @@ impl Plugin for HandsPlugin {
                     .run_if(in_state(AppState::Playing)),
             )
             .add_systems(
+                Update,
+                flash.after(GameFrame).run_if(in_state(AppState::Playing)),
+            )
+            .add_systems(
                 PostUpdate,
                 follow_view
                     .after(follow_player)
@@ -585,6 +589,138 @@ fn sync_hands(
         if started.is_some() {
             hands.played = Some(serial);
         }
+    }
+}
+
+/// The shot's flash of light, for as long as it lasts (s).
+#[derive(Component)]
+struct Flash {
+    left: f32,
+}
+
+/// How far past the barrel's end the flash is (m), as Unreal had it.
+const FLASH_AHEAD: f32 = 0.2;
+/// Where the barrel's end is taken to be without the hands' model: this far
+/// ahead of the eye (m).
+const BARREL: f32 = 0.6;
+
+/// Where the barrel's end is in the level: the item's fire bone and point
+/// (X-Ray's metres in the bone's frame), seen where the hands are drawn, or
+/// in front of the eye. The hands are drawn small and near (`HANDS_NEAR`),
+/// so the point on screen is as far again from the eye.
+fn fire_point(
+    current: &HudItemDesc,
+    item: Option<&AnimatedModel>,
+    bones: &Query<&GlobalTransform>,
+    eye: &Transform,
+) -> Vec3 {
+    let on_model = item
+        .filter(|_| !current.fire_bone.is_empty())
+        .and_then(|item| item.joint(&current.fire_bone))
+        .and_then(|bone| bones.get(bone).ok())
+        .map(|bone| {
+            let [x, y, z] = current.fire_point;
+            bone.transform_point(space::position([z * 100.0, x * 100.0, y * 100.0]))
+        });
+    match on_model {
+        Some(drawn) => eye.translation + (drawn - eye.translation) / HANDS_NEAR,
+        None => eye.translation + *eye.forward() * BARREL,
+    }
+}
+
+/// The weapon's flash of light when it fires (`CShootingObject::Light_Start`
+/// and `UpdateLight`): its `light_color` out to its `light_range`, for its
+/// `light_time`, just past the barrel's end. A point light under Bevy's own
+/// lighting; under Solari, which has none, a glowing ball, traced and not
+/// drawn, as the lamps'.
+#[allow(clippy::too_many_arguments)]
+fn flash(
+    mut commands: Commands,
+    time: Res<Time>,
+    game: Option<NonSend<Game>>,
+    frame: Res<WeaponFrame>,
+    rendering: Res<Rendering>,
+    shell: Res<Shell>,
+    hands: Res<Hands>,
+    cameras: Query<&Transform, (With<Camera3d>, With<LevelPart>)>,
+    models: Query<&AnimatedModel>,
+    bones: Query<&GlobalTransform>,
+    mut flashes: Query<(Entity, &mut Flash)>,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+) {
+    for (entity, mut flash) in &mut flashes {
+        flash.left -= time.delta_secs();
+        if flash.left <= 0.0 {
+            commands.entity(entity).despawn();
+        }
+    }
+    let out = &frame.0;
+    let (Some(game), Some(eye)) = (game, cameras.iter().next()) else {
+        return;
+    };
+    if !(out.shot && out.light && out.light_time > 0.0 && out.light_range > 0.0) {
+        return;
+    }
+    let hud = game.player.hud().borrow();
+    let Some(current) = hud.current() else { return };
+    let item = hands.item.and_then(|item| models.get(item).ok());
+    let at = fire_point(current, item, &bones, eye) + *eye.forward() * FLASH_AHEAD;
+    trace!(
+        "Noolith: the shot's flash {} from the eye",
+        eye.rotation.inverse() * (at - eye.translation)
+    );
+    // One flash at a time: a new shot's takes the last one's place.
+    for (entity, _) in &flashes {
+        commands.entity(entity).despawn();
+    }
+    let brightest = out.light_color.into_iter().fold(0.0f32, f32::max);
+    if brightest <= 1e-4 {
+        return;
+    }
+    let [r, g, b] = out.light_color.map(|channel| channel / brightest);
+    let colour = Color::linear_rgb(r, g, b);
+    let lumens = crate::lamps::lumens_of(
+        brightest * shell.settings.get("noolith.LampIntensity"),
+        out.light_range,
+    );
+    trace!(
+        "Noolith: the flash: {lumens} lm, {} m, {:?}, {} s",
+        out.light_range, out.light_color, out.light_time
+    );
+    let flash = (
+        Flash {
+            left: out.light_time,
+        },
+        Transform::from_translation(at),
+        DespawnOnExit(AppState::Playing),
+    );
+    if rendering.raster {
+        commands.spawn((
+            PointLight {
+                color: colour,
+                intensity: lumens,
+                range: out.light_range,
+                radius: 0.0,
+                shadow_maps_enabled: false,
+                ..default()
+            },
+            flash,
+        ));
+    } else {
+        let size = (out.light_range * 0.02).clamp(0.05, 0.5);
+        let area = 4.0 * 3f32.sqrt() * size * size;
+        let glow = materials.add(StandardMaterial {
+            base_color: Color::BLACK,
+            emissive: (colour.to_linear() * (lumens / (std::f32::consts::PI * area)))
+                .with_alpha(1.0),
+            ..default()
+        });
+        commands.spawn((
+            bevy::solari::prelude::RaytracingMesh3d(meshes.add(crate::lamps::octahedron(size))),
+            MeshMaterial3d(glow),
+            flash,
+        ));
     }
 }
 
