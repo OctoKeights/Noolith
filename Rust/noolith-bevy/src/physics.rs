@@ -74,6 +74,7 @@ pub struct PhysicModel {
 }
 
 /// One object the physics moves, where it starts.
+#[derive(Clone)]
 pub struct PlacedPhysic {
     pub model: usize,
     pub transform: Transform,
@@ -257,26 +258,26 @@ fn body_kind(object: &PlacedPhysic, fixed: bool) -> RigidBody {
 }
 
 /// Spawns an object with its physics (`ANoolithPhysicObject::Setup`).
+/// Returns the entities it is made of that stand on their own, its first
+/// body first: what goes when the object does.
 pub fn spawn(
     commands: &mut Commands,
     model: &PhysicModel,
     object: &PlacedPhysic,
     drawing: &Drawing,
     light_assets: &mut LightAssets,
-) {
+) -> Vec<Entity> {
     match (&object.shell, &model.skeleton, drawing.bindposes) {
-        (Some(shell), Some(skeleton), Some(bindposes)) => {
-            spawn_shell(
-                commands,
-                model,
-                object,
-                shell,
-                skeleton,
-                bindposes,
-                drawing,
-                light_assets,
-            );
-        }
+        (Some(shell), Some(skeleton), Some(bindposes)) => spawn_shell(
+            commands,
+            model,
+            object,
+            shell,
+            skeleton,
+            bindposes,
+            drawing,
+            light_assets,
+        ),
         _ => spawn_box(commands, model, object, drawing, light_assets),
     }
 }
@@ -298,7 +299,7 @@ fn spawn_shell(
     bindposes: &Handle<SkinnedMeshInverseBindposes>,
     drawing: &Drawing,
     light_assets: &mut LightAssets,
-) {
+) -> Vec<Entity> {
     let bind = bind_pose(skeleton);
     let part = || (LevelPart, DespawnOnExit(AppState::Playing));
     // The bodies, each where its bone is in the bind pose.
@@ -371,6 +372,9 @@ fn spawn_shell(
         };
         spawn_lamp_lights(commands, lamp, &on_bone, drawing, light_assets);
     }
+    let mut made = bodies;
+    made.push(stays);
+    made
 }
 
 /// X-Ray's box shell: the model's bounding box, for a model without a
@@ -381,7 +385,7 @@ fn spawn_box(
     object: &PlacedPhysic,
     drawing: &Drawing,
     light_assets: &mut LightAssets,
-) {
+) -> Vec<Entity> {
     let (min, max) = model.bounds;
     let centre = space::position([0, 1, 2].map(|i| (min[i] + max[i]) / 2.0));
     let size =
@@ -418,6 +422,7 @@ fn spawn_box(
     if let Some(lamp) = &object.lamp {
         spawn_lamp_lights(commands, lamp, &|_| body, drawing, light_assets);
     }
+    vec![body]
 }
 
 /// A hanging lamp's lights, on its light bones (`AddLamp`): its main light,

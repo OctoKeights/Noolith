@@ -150,6 +150,16 @@ pub struct PlacedModel {
     pub motion: String,
 }
 
+/// One of the level's own items, lying where level.spawn has it: the object
+/// the physics moves, and what it is to the game.
+pub struct PlacedItem {
+    pub physic: PlacedPhysic,
+    /// "medkit", "wpn_pm", "ammo_9x18_fmj".
+    pub section: String,
+    /// "zaton:1234": once taken, it stays taken.
+    pub spawn_key: String,
+}
+
 /// A level, read and converted to Bevy's space.
 pub struct LevelScene {
     pub name: String,
@@ -163,6 +173,8 @@ pub struct LevelScene {
     /// The models the physics moves, and each object of them.
     pub physic_models: Vec<PhysicModel>,
     pub physic: Vec<PlacedPhysic>,
+    /// The items lying about, of the same models.
+    pub items: Vec<PlacedItem>,
     /// The way the sunlight goes, downwards.
     pub sun: Vec3,
     /// Its lights (the sun and the lamps), as level.json has them.
@@ -197,6 +209,7 @@ impl LevelScene {
             animated: Vec::new(),
             physic_models: Vec::new(),
             physic: Vec::new(),
+            items: Vec::new(),
             sun: Vec3::NEG_Y,
             lights: Vec::new(),
             grass: None,
@@ -711,9 +724,9 @@ fn sun_direction(unreal: Option<[f32; 3]>) -> Vec3 {
 /// of its level.spawn (`noolith_game::spawn`), and its collision cells and
 /// the props' boxes as the physics' colliders (`noolith_game::collision`).
 ///
-/// Props are drawn where they stand. The items, physic objects and hanging
-/// lamps among them stay there too until the items and physics are ported;
-/// the anomalies come with theirs (stage 6).
+/// Props are drawn where they stand; the physic objects, the hanging lamps
+/// and the items lying about are the physics'. The anomalies come with
+/// theirs (stage 6).
 ///
 /// Skinned props with motions are the scene's animated models, playing their
 /// idle. `character` is a model and a motion the command line asked for, put
@@ -865,7 +878,25 @@ pub fn load(
         let library = PhysicsLibrary::read(root);
         let mut models: HashMap<(&str, bool), usize> = HashMap::new();
         let mut shells: HashMap<(usize, String), Option<Arc<Shell>>> = HashMap::new();
-        for physic in &spawn.physic {
+        // The items lying about are moved by the physics too (X-Ray's
+        // `CPhysicItem`): they sleep until touched.
+        let moved = spawn
+            .physic
+            .iter()
+            .map(|physic| (physic.clone(), None))
+            .chain(spawn.items.iter().map(|item| {
+                let physic = spawn::PhysicSpawn {
+                    model: item.model.clone(),
+                    transform: item.transform,
+                    settings: item.settings.clone(),
+                    awake: false,
+                    simulate: true,
+                    lamp: None,
+                };
+                (physic, Some(item))
+            }))
+            .collect::<Vec<_>>();
+        for (physic, item) in &moved {
             let bones = library
                 .as_ref()
                 .and_then(|library| library.find(&physic.model));
@@ -903,7 +934,7 @@ pub fn load(
                     .clone()
             });
             builder.scene.props += 1;
-            builder.scene.physic.push(PlacedPhysic {
+            let placed = PlacedPhysic {
                 model,
                 transform: space::instance(&physic.transform),
                 shell,
@@ -911,7 +942,15 @@ pub fn load(
                 awake: physic.awake,
                 simulate: physic.simulate,
                 lamp: physic.lamp.clone(),
-            });
+            };
+            match item {
+                Some(item) => builder.scene.items.push(PlacedItem {
+                    physic: placed,
+                    section: item.section.clone(),
+                    spawn_key: item.spawn_key.clone(),
+                }),
+                None => builder.scene.physic.push(placed),
+            }
         }
         progress("props", groups, groups);
     }

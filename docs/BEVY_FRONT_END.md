@@ -84,7 +84,7 @@ Lines are those of the Unreal files on `unreal-last`, headers included.
 | `NoolithPhysics` | 894 | Bone physics from `physics.json`; physic objects, doors, hanging lamps | `noolith-game::physics`, `physics.rs`, on Avian (done but for breaking joints and the game materials' friction) | 3 |
 | `NoolithCharacter` | 897 | First-person walking, jumping, crouching, sprinting, flying, noclip; held until the level is built | `noolith-game::player`, `player.rs` (done; its hands with theirs) | 4 |
 | `NoolithPlayerHud` | 473 | The hands and the item in them, playing the core's motions | `hands.rs` (done; the shot's flame, smoke and shells with the particles, stage 8) | 4 |
-| `NoolithItems` | 388 | Items lying in the level, picked up and dropped | `items` | 4 |
+| `NoolithItems` | 388 | Items lying in the level, picked up and dropped | `items.rs` (the level's own, picked up: done; dropped and thrown-out ones with the UI and the anomalies, stages 7 and 6) | 4 |
 | `NoolithCombat` | 512 | The health of people and monsters; bullets flown as traces; deaths | `noolith-game::bullets`, `bullets.rs` (the bullets, done); the health and the deaths with the people, stage 6 | 4 |
 | `NoolithSound` | 936 | Decoded `.ogg` as 3D sounds; footsteps; reverb from `level.snd_env` or the space around | `noolith-game::sound`, `::reverb`, `sound.rs` (done; the reverb is Noolith's own, as Bevy's audio has none) | 5 |
 | `NoolithScripting`, `NoolithScriptEngine` (NoolithScript) | 2,790 | The script engine per game; a new game at level load; the actor's binder every frame; the weapon, hands and UI through the engine | `scripts`, on `noolith-script` (LuaJIT in the build) | 6 |
@@ -263,9 +263,17 @@ When the game no longer needs the comparisons with the C++, the C++ core goes (S
     it through by its game material; a loose thing is pushed; the impact sounds as the pair
     of the bullet's material and the surface's has it. Checked by CI in a small world of
     colliders without a window, and by a screenshot with the trigger held (`raster-fire`).
-  - Still to come: items lying in the level; bullets hitting the player, people and
-    monsters, and their health (with them, stage 6); the impacts' particles and marks
-    (stage 8). Of the hands: their sway, the weapon brought
+  - The items lying in the level (`items.rs`): the level's own (`noolith-game::spawn`
+    sorts them out with their sections and a key each), unless taken before, are objects
+    the physics moves, asleep until touched. The game's world of items
+    (`noolith_data::game::world`) is told where they are, says which one the player could
+    pick up (within 2 m, near the view's line, nothing in the way), and the use key (`F`)
+    takes it into the player's things, with the inventory's sound. Checked by CI without a
+    window (`items/tests.rs`), and the test level has a box of ammunition lying in it.
+  - Still to come: the HUD's icon and tip for what can be picked up, and the items thrown
+    out of the inventory (stage 7); the artefacts the anomalies throw out, bullets hitting
+    the player, people and monsters, and their health (stage 6); the impacts' particles and
+    marks (stage 8). Of the hands: their sway, the weapon brought
     to the eye when aiming, their being drawn over the level (they go into a wall stood
     against), and the shot's flame, smoke, shells and flash.
   - **Try:** walk round a level: stairs, slopes, doorways, jumping onto and off things,
@@ -354,7 +362,7 @@ Controls:
 - `L` switches the torch.
 - The weapon's keys are the game's own defaults (`configs/default_controls.ltx`): `1` to `6`
   take a slot's weapon out or put it away, the left mouse button fires, the right aims, `R`
-  reloads, `9` and `0` change the fire mode.
+  reloads, `9` and `0` change the fire mode. `F` picks up the item you look at.
 
 `--raster` draws with Bevy's ordinary lighting and shadow maps in place of Solari. Use it on
 a GPU without ray tracing, or to compare the two.

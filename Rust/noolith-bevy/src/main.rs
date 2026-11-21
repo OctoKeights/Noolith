@@ -37,6 +37,7 @@ mod game;
 mod game_menu;
 mod grass;
 mod hands;
+mod items;
 mod keys;
 mod lamps;
 mod level;
@@ -77,6 +78,7 @@ use game::{GamePlugin, StartWeapon};
 use game_menu::GameMenuPlugin;
 use grass::GrassPlugin;
 use hands::HandsPlugin;
+use items::ItemsPlugin;
 use lamps::LampsPlugin;
 use level::{LevelPlugin, PathTracing, Rendering, StartCamera};
 use loading::{LevelChoice, LoadingPlugin, StartCharacter};
@@ -329,7 +331,7 @@ fn main() -> AppExit {
         ))
         .add_plugins((TorchPlugin, SoundPlugin, ModelsPlugin, PhysicObjectsPlugin))
         .insert_resource(StartTorch(options.torch))
-        .add_plugins((GamePlugin, HandsPlugin, BulletsPlugin))
+        .add_plugins((GamePlugin, HandsPlugin, BulletsPlugin, ItemsPlugin))
         .insert_resource(StartWeapon {
             slot: options.weapon,
             fire: options.fire,

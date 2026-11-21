@@ -15,7 +15,8 @@
 //! objects) and a skinned post, whose idle motion bends it at its middle. The
 //! game's configs give the player a gun (slot 3) with made-up hands to hold
 //! it: a sleeve with the gun at its end, turned a little to the left so the
-//! gun's side shows, and without the silencer its model has. It is
+//! gun's side shows, and without the silencer its model has. A box of its
+//! ammunition lies in front of the player, to be picked up. It is
 //! in the converter's space, as the converter writes levels: centimetres, X
 //! forward, Y right, Z up, and triangles clockwise seen from their front. The
 //! terrain's shader is in a shaders.xr of its own, holding only X-Ray's
@@ -409,8 +410,20 @@ fn cell() -> Mesh {
 /// A brick crate of 80 cm, standing on its middle, a model of its own
 /// (`meshes/dynamics/test/test_crate`) for the level's props.
 fn crate_model() -> Mesh {
+    box_model(40.0, 80.0, "textures/test/bricks")
+}
+
+/// A box of ammunition, 30 cm across and 45 high (to show over the grass),
+/// of metal
+/// (`meshes/dynamics/test/test_ammo_box`): an item lying in the level.
+fn ammo_box_model() -> Mesh {
+    box_model(15.0, 45.0, "textures/test/metal")
+}
+
+/// A box standing on the middle of its base: half its side, its height (cm)
+/// and its texture.
+fn box_model(h: f32, top: f32, texture: &str) -> Mesh {
     let mut mesh = Mesh::default();
-    let (h, top) = (40.0, 80.0);
     let faces = [
         (
             [[-h, -h, top], [h, -h, top], [h, h, top], [-h, h, top]],
@@ -437,11 +450,7 @@ fn crate_model() -> Mesh {
         quad(&mut mesh, corners, normal, 0.4);
     }
     section(&mut mesh, 0, 0);
-    mesh.materials = vec![material(
-        "default",
-        "textures/test/bricks",
-        BlendMode::Opaque,
-    )];
+    mesh.materials = vec![material("default", texture, BlendMode::Opaque)];
     compute_tangents(&mut mesh);
     mesh
 }
@@ -691,6 +700,7 @@ const PLAYER_CONFIGS: &str = concat!(
     "[bullet_manager]\ngravity_const = 9.81\nair_resistance_k = 1\nmin_bullet_speed = 3\n",
     "collision_energy_min = 0.8\ncollision_energy_max = 0.6\nhit_probability_max_dist = 3\n",
     "[test_ammo]\nclass = AMMO_S\ninv_grid_x = 0\nbox_size = 60\nk_dist = 1\nk_disp = 1\n",
+    "visual = dynamics\\test\\test_ammo_box\nph_mass = 1\n",
     "k_hit = 1\nk_impulse = 1\nk_ap = 0.45\nimpair = 1\nbuck_shot = 1\n",
     "[test_gun]\nclass = WP_AK74\ninv_grid_x = 0\nslot = 2\nhud = test_gun_hud\n",
     "hit_power = 0.3\nhit_impulse = 100\nfire_distance = 200\nbullet_speed = 550\n",
@@ -769,7 +779,8 @@ fn spawn_packet(
 }
 
 /// level.spawn: the player, 2 m behind the middle looking at the box, three
-/// crates to its left, one of them turned, and the skinned post to its right.
+/// crates to its left, one of them turned, the skinned post to its right, and
+/// a box of ammunition lying between the player and the post.
 fn level_spawn() -> Vec<u8> {
     [
         chunk(0, &spawn_packet(0, "actor", [0.0, 0.0, -2.0], [0.0; 3], "")),
@@ -811,6 +822,16 @@ fn level_spawn() -> Vec<u8> {
                 [2.5, 0.0, 3.0],
                 [0.0; 3],
                 "dynamics\\test\\test_post",
+            ),
+        ),
+        chunk(
+            5,
+            &spawn_packet(
+                5,
+                "test_ammo",
+                [1.2, 0.0, 2.5],
+                [0.0, 0.4, 0.0],
+                "dynamics\\test\\test_ammo_box",
             ),
         ),
     ]
@@ -1262,6 +1283,10 @@ fn main() {
         &game.join("meshes/dynamics/test/test_crate.nmesh"),
         &write_nmesh(&crate_model()),
     );
+    write(
+        &game.join("meshes/dynamics/test/test_ammo_box.nmesh"),
+        &write_nmesh(&ammo_box_model()),
+    );
     // The skinned post, its motions, and the indexes that say it has them.
     write(
         &game.join("meshes/dynamics/test/test_post.nmesh"),
@@ -1290,7 +1315,8 @@ fn main() {
         &game.join("models.json"),
         format!(
             "{{\"format\": \"noolith-models\", \"models\": {{\n  \
-             \"meshes/dynamics/test/test_crate\": {{\"skinned\": false}},\n{}\n}}}}\n",
+             \"meshes/dynamics/test/test_crate\": {{\"skinned\": false}},\n  \
+             \"meshes/dynamics/test/test_ammo_box\": {{\"skinned\": false}},\n{}\n}}}}\n",
             models.join(",\n")
         )
         .as_bytes(),

@@ -38,15 +38,17 @@ use noolith_game::lamps::LampSettings;
 use noolith_game::materials::ShininessSettings;
 
 use crate::environment::{LevelEnvironment, SkyCubes, Sun};
+use crate::game::Game;
 use crate::game_menu::GameMenu;
 use crate::grass::LevelGrass;
+use crate::items;
 use crate::lamps;
 use crate::loading::LevelChoice;
 use crate::materials::{self, DrawSettings, Drawn, MaterialAssets, Raster};
 use crate::models;
 use crate::physics::{self, PhysicModel, PlacedPhysic};
 use crate::player::LevelStart;
-use crate::scene::{LevelScene, Look, ModelScene, Piece, PlacedModel};
+use crate::scene::{LevelScene, Look, ModelScene, Piece, PlacedItem, PlacedModel};
 use crate::shell::Shell;
 use crate::{AppState, ui};
 
@@ -102,6 +104,8 @@ struct LevelData {
     physic_models: Vec<PhysicModel>,
     physic_bindposes: Vec<Option<Handle<SkinnedMeshInverseBindposes>>>,
     physic: Vec<PlacedPhysic>,
+    /// The items lying about.
+    items: Vec<PlacedItem>,
     lights: Vec<LevelLight>,
     sun: Vec3,
     min: Vec3,
@@ -292,6 +296,7 @@ fn take_level(
         physic_models: scene.physic_models,
         physic_bindposes,
         physic: scene.physic,
+        items: scene.items,
         lights: scene.lights,
         sun: scene.sun,
         min: scene.min,
@@ -322,6 +327,7 @@ fn spawn_level(
     mut material_assets: MaterialAssets,
     mut media: ResMut<Assets<ScatteringMedium>>,
     environment: Option<Res<LevelEnvironment>>,
+    game: Option<NonSend<Game>>,
     #[cfg(feature = "dlss")] dlss: Option<Res<DlssRayReconstructionSupported>>,
 ) {
     let cubes = environment.and_then(|environment| environment.cubes.clone());
@@ -397,7 +403,17 @@ fn spawn_level(
             &data.bindposes[placed.model],
         );
     }
-    for object in &data.physic {
+    // What the physics moves, and the items lying about that the player
+    // hasn't taken (the game's world knows which: items.rs).
+    let lying = data.items.iter().filter_map(|item| {
+        let id = game
+            .as_deref()
+            .and_then(|game| items::register(game, item))?;
+        Some((&item.physic, Some(id)))
+    });
+    let moved = data.physic.iter().map(|object| (object, None)).chain(lying);
+    let mut placed = 0;
+    for (object, item) in moved {
         let drawing = physics::Drawing {
             meshes: &data.meshes,
             looks: &looks,
@@ -410,13 +426,15 @@ fn spawn_level(
             meshes: &mut mesh_assets,
             materials: &mut material_assets.standard,
         };
-        physics::spawn(
-            &mut commands,
-            &data.physic_models[object.model],
-            object,
-            &drawing,
-            &mut light_assets,
-        );
+        let model = &data.physic_models[object.model];
+        let parts = physics::spawn(&mut commands, model, object, &drawing, &mut light_assets);
+        if let Some(id) = item {
+            items::mark(&mut commands, parts, id, model);
+            placed += 1;
+        }
+    }
+    if !data.items.is_empty() {
+        debug!("Noolith: {placed} items lying about");
     }
     if let Some(grass) = grass.as_mut() {
         grass.redraw(&mut commands, &mut material_assets.standard, raster);
