@@ -23,6 +23,11 @@
 //! - [`spawn`]: the player start and the props of `level.spawn`.
 //! - [`collision`]: the collision cells and the props' boxes, for the physics.
 //!
+//! Stage 3, models and animation:
+//!
+//! - [`animation`]: the animation sets, X-Ray's blending of the motions
+//!   playing on a skeleton, and which sets a model plays.
+//!
 //! Stage 4, the player:
 //!
 //! - [`player`]: walking, sprinting, crouching, jumping and flying, the view,
@@ -38,6 +43,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod animation;
 pub mod collision;
 pub mod environment;
 pub mod games;
