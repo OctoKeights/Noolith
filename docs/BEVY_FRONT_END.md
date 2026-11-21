@@ -198,8 +198,11 @@ When the game no longer needs the comparisons with the C++, the C++ core goes (S
   - Checked by CI: the test level has a skinned post whose idle bends it at its middle, and
     its crates are physic objects; boxes falling, sleeping and a door's leaf on its hinge
     are run by Avian without a window (`physics.rs`'s tests).
-  - Still to come: the player pushing things (a door doesn't open when walked into yet: the
-    player is stopped by it), joints that break, the game materials' friction and bounce, and
+  - The player pushes what it walks into (`noolith-game::player::push`): a door swings, a
+    box slides. X-Ray's actor is a body of 80 kg among the others, so the body moves off at
+    the speed the two would share. (Unreal's character pushed with its engine's fixed
+    forces, never tried there: they would throw a 10 kg box off at 12 m/s.)
+  - Still to come: joints that break, the game materials' friction and bounce, and
     a spot lamp's cone under Solari (its light is a glowing ball there).
   - **Try:** `--character actorsstalker_neutralstalker_neutral_1` puts a stalker in front
     of the player start, in his idle; add `,norm_walk_fwd_0` (or another motion's name)

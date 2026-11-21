@@ -212,3 +212,28 @@ fn crouches_and_flies() {
         "{above}"
     );
 }
+
+#[test]
+fn pushes_what_the_physics_moves() {
+    use avian3d::prelude::Mass;
+    let mut app = level((Vec3::new(-5.0, 0.0, 5.0), 0.0));
+    // A box of 10 kg, 2 m ahead.
+    let pushed = app
+        .world_mut()
+        .spawn((
+            RigidBody::Dynamic,
+            Collider::cuboid(0.4, 0.4, 0.4),
+            Mass(10.0),
+            Transform::from_xyz(-5.0, 0.2, 3.0),
+        ))
+        .id();
+    play(&mut app, FORWARD, 2.0);
+    let (_, at) = player(&mut app);
+    let boxed = app.world().get::<Transform>(pushed).unwrap().translation;
+    // The player has walked on, and the box has been shoved along (and
+    // aside) at about its pace: moved, but not flung.
+    assert!(at.z < 2.2, "{at}");
+    let shoved = boxed.distance(Vec3::new(-5.0, 0.2, 3.0));
+    assert!(shoved > 1.0 && shoved < 6.0, "{boxed}");
+    assert!(boxed.y < 0.5, "{boxed}");
+}

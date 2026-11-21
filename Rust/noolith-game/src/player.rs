@@ -193,6 +193,24 @@ pub fn walkable(floor: V3) -> bool {
     floor[1] >= WALKABLE_FLOOR_Y
 }
 
+/// The actor's mass (kg): X-Ray's `ph_mass`.
+pub const ACTOR_MASS: f32 = 80.0;
+
+/// How hard the player pushes a body the physics moves, when it walks into
+/// it: the impulse (N s) to give the body along the way into it.
+///
+/// X-Ray's actor is a body among the others, of 80 kg, and what it walks
+/// into moves off as two bodies meeting do. Unreal's character pushed with
+/// its engine's fixed forces instead (`ApplyImpactPhysicsForces`: 5 N s to
+/// start a body, then 7500 N), which were never tried there and would throw
+/// a 10 kg box off at 12 m/s. So this is X-Ray's: the body is brought to
+/// the speed the two would share, the player's speed into it by the actor's
+/// part of their mass, if it isn't already moving away as fast.
+pub fn push(player_speed_into: f32, body_speed_away: f32, body_mass: f32) -> f32 {
+    let shared = player_speed_into.max(0.0) * ACTOR_MASS / (ACTOR_MASS + body_mass.max(0.0));
+    (body_mass * (shared - body_speed_away)).max(0.0)
+}
+
 /// The vertical field of view (radians) of a horizontal one in degrees, at
 /// the screen's width over its height: Unreal's field of view was across.
 pub fn vertical_fov(horizontal_degrees: f32, aspect: f32) -> f32 {
@@ -936,6 +954,21 @@ mod tests {
         // Deep mud stops it in a step.
         player.wade(0.0, DT);
         assert_eq!(player.velocity[2], 0.0);
+    }
+
+    #[test]
+    fn what_is_walked_into_moves_off_with_the_player() {
+        // A box of 10 kg at rest, walked into at 3 m/s: off at 3 x 80/90.
+        let impulse = push(3.0, 0.0, 10.0);
+        assert!((impulse / 10.0 - 3.0 * 80.0 / 90.0).abs() < 1e-5);
+        // Something as heavy as the actor: at half the pace.
+        assert!((push(3.0, 0.0, 80.0) / 80.0 - 1.5).abs() < 1e-5);
+        // Already moving away as fast, or the player not moving into it:
+        // nothing more.
+        assert_eq!(push(3.0, 2.7, 10.0), 0.0);
+        assert_eq!(push(-1.0, 0.0, 10.0), 0.0);
+        // Coming back at the player, it is turned round.
+        assert!(push(3.0, -1.0, 10.0) > impulse);
     }
 
     #[test]

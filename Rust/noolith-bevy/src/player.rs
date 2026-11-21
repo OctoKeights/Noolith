@@ -23,9 +23,11 @@
 //! Still to come: the torch and the hands (with theirs), footsteps' sounds
 //! and wading (with the sound, which brings the surface underfoot).
 
+use std::cell::RefCell;
+
 use avian3d::prelude::{
-    Collider, MoveAndSlide, MoveAndSlideConfig, MoveAndSlideHitResponse, ShapeCastConfig,
-    SpatialQueryFilter,
+    Collider, ComputedMass, Forces, MoveAndSlide, MoveAndSlideConfig, MoveAndSlideHitResponse,
+    ReadRigidBodyForces, RigidBody, ShapeCastConfig, SpatialQueryFilter, WriteRigidBodyForces,
 };
 use bevy::input::mouse::AccumulatedMouseMotion;
 use bevy::prelude::*;
@@ -316,6 +318,9 @@ fn move_player(
     capsules: Res<Capsules>,
     move_and_slide: MoveAndSlide,
     mut players: Query<(&mut Player, &mut Transform)>,
+    kinds: Query<&RigidBody>,
+    masses: Query<&ComputedMass>,
+    mut bodies: Query<Forces>,
 ) {
     let Ok((mut player, mut transform)) = players.single_mut() else {
         return;
@@ -357,6 +362,7 @@ fn move_player(
         transform.translation = at;
         return;
     }
+    let touched: RefCell<Vec<(Entity, Vec3, Vec3, Vec3)>> = RefCell::new(Vec::new());
     let config = MoveAndSlideConfig::default();
     let skin = config.skin_width;
     let slide = |from: Vec3, velocity: Vec3, config: &MoveAndSlideConfig| {
@@ -369,8 +375,30 @@ fn move_player(
                 .min(std::time::Duration::from_secs_f32(LONGEST_FRAME)),
             config,
             &filter,
-            |_| MoveAndSlideHitResponse::Accept,
+            |hit| {
+                touched
+                    .borrow_mut()
+                    .push((hit.entity, hit.point, **hit.normal, velocity));
+                MoveAndSlideHitResponse::Accept
+            },
         )
+    };
+    // What the player walks into is pushed, if the physics moves it: a door
+    // swings, a box slides (`noolith_game::player::push`).
+    let mut push_touched = || {
+        let mut pushed: Vec<Entity> = Vec::new();
+        for (entity, point, normal, velocity) in touched.borrow_mut().drain(..) {
+            let moves = kinds.get(entity) == Ok(&RigidBody::Dynamic);
+            if !moves || pushed.contains(&entity) {
+                continue;
+            }
+            pushed.push(entity);
+            if let (Ok(mut body), Ok(mass)) = (bodies.get_mut(entity), masses.get(entity)) {
+                let away = body.linear_velocity().dot(-normal);
+                let impulse = rules::push(velocity.dot(-normal), away, mass.value());
+                body.apply_linear_impulse_at_point(-normal * impulse, point);
+            }
+        }
     };
     let xray = |v: Vec3| space::xray_direction(v.to_array()).to_array();
 
@@ -388,6 +416,7 @@ fn move_player(
         let blocked = out.projected_velocity - velocity;
         player.stepped = player.rules.moved(xray(blocked), landed, feet(at), dt);
         transform.translation = at;
+        push_touched();
         return;
     }
 
@@ -442,6 +471,7 @@ fn move_player(
     let blocked = flat(to - at) / dt - flat(level);
     player.stepped = player.rules.moved(xray(blocked), on_ground, feet(to), dt);
     transform.translation = to;
+    push_touched();
 }
 
 /// The level's camera, with what the player sets of it.
