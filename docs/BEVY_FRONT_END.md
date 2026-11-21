@@ -170,6 +170,14 @@ When the game no longer needs the comparisons with the C++, the C++ core goes (S
       the games' levels), moved by the Exposure setting (Unreal's
       `noolith.Exposure`), and ACES tonemapping, which Unreal's filmic tonemapper follows.
       With Eye adaptation off the exposure is fixed;
+    - the picture's finish (`picture.rs`), settings of the Bevy front end's own, as a
+      post-processing injector such as ReShade gives a game: Bloom (Bevy's natural bloom,
+      0.1 by default), Sharpening (AMD's contrast adaptive sharpening, 0.3 by default, which
+      takes back some of what DLSS or the temporal anti-aliasing soften), Saturation (Bevy's
+      colour grading) and Contrast, a pass of our own over the tone-mapped picture about the
+      screen's middle grey (`shaders/contrast.wesl`): Bevy's grading takes contrast about
+      0.5 of the light before tone mapping, far above most of a level's, and even 1.1
+      crushed Zaton's shadows to black;
     - Noolith's settings over the level (Escape), with Path tracing among them: the level is
       drawn again as they change, from where the camera is;
     - the props of `level.spawn` where they stand, and the camera at its player start, at

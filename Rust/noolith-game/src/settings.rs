@@ -69,10 +69,18 @@ const fn toggle(label: &'static str, name: &'static str, default: bool) -> Setti
 /// `noolith.Exposure` console variable was, which its page didn't show. Its
 /// 0 is X-Ray's own brightness (the front end's exposure.rs), not Unreal's,
 /// whose default was -0.5.
+///
+/// Then the picture's finish, the Bevy front end's too (picture.rs): bloom,
+/// sharpening, and the colour grading's saturation and contrast, as a
+/// post-processing injector such as ReShade gives a game.
 pub const SETTINGS: &[Setting] = &[
     toggle("Path tracing (Solari)", "noolith.PathTracing", true),
     toggle("Eye adaptation", "noolith.EyeAdaptation", true),
     slider("Exposure (stops)", "noolith.Exposure", -3.0, 3.0, 0.0),
+    slider("Bloom", "noolith.Bloom", 0.0, 0.5, 0.1),
+    slider("Sharpening", "noolith.Sharpening", 0.0, 1.0, 0.3),
+    slider("Saturation", "noolith.Saturation", 0.0, 2.0, 1.0),
+    slider("Contrast", "noolith.Contrast", 0.5, 1.5, 1.0),
     slider("Field of view", "noolith.FOV", 60.0, 110.0, 75.0),
     slider(
         "Mouse sensitivity",
@@ -416,7 +424,8 @@ mod tests {
         let text = settings.to_text();
         assert!(text.starts_with(
             "[Noolith]\nnoolith.PathTracing=1.0\nnoolith.EyeAdaptation=1.0\n\
-             noolith.Exposure=0.0\nnoolith.FOV=75.0\n"
+             noolith.Exposure=0.0\nnoolith.Bloom=0.1\nnoolith.Sharpening=0.3\n\
+             noolith.Saturation=1.0\nnoolith.Contrast=1.0\nnoolith.FOV=75.0\n"
         ));
         assert!(text.contains("noolith.GrassDensity=0.45\n"));
         assert!(text.contains("noolith.Clouds=0.0\n"));

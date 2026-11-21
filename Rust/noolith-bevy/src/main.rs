@@ -48,6 +48,7 @@ mod menu;
 mod models;
 mod people;
 mod physics;
+mod picture;
 mod player;
 mod scene;
 mod script_effects;
@@ -340,7 +341,13 @@ fn main() -> AppExit {
             ExposurePlugin,
             TestRunPlugin,
         ))
-        .add_plugins((TorchPlugin, SoundPlugin, ModelsPlugin, PhysicObjectsPlugin))
+        .add_plugins((
+            TorchPlugin,
+            SoundPlugin,
+            ModelsPlugin,
+            PhysicObjectsPlugin,
+            picture::PicturePlugin,
+        ))
         .insert_resource(StartTorch(options.torch))
         .add_plugins((
             GamePlugin,
