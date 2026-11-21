@@ -203,12 +203,17 @@ fn play_motion(
             if hands.play(chosen) {
                 length = hands.motion_length(chosen).unwrap_or(0.0);
             }
-            // The item's own motion of the name, or its idle.
+            // The item's own motion where the hud line names one, else its
+            // motion of the hands' name, or else its idle.
+            let own = hud.item_motion();
+            let item_motion = if own.is_empty() { chosen.as_str() } else { own };
             if let Some(item) = item
-                && !item.play(chosen)
+                && !item.play(item_motion)
             {
                 item.play("idle");
+                trace!("Noolith: the item has no {item_motion}: its idle");
             }
+            trace!("Noolith: the hands play {chosen}, the item {item_motion}");
         }
         (None, Some(item)) => {
             if item.play(chosen) {

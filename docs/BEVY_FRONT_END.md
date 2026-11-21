@@ -252,7 +252,12 @@ When the game no longer needs the comparisons with the C++, the C++ core goes (S
     with X-Ray's own field of view for them (0.45 of the view's, which is what puts a
     weapon where the games have it: Unreal's were small and far), they play from their own
     animation sets alone (Unreal's looked a motion up in the item's first, which moves none
-    of their bones), and the item plays its "idle" under a motion it hasn't. The bones of
+    of their bones), and the item plays its own motion where the hud line names one after
+    the hands' (`anm_idle_empty = pm_idle, pm_opened`), or else its "idle" under a motion
+    it hasn't. With the magazine empty a weapon plays its sections' `_empty` motions and
+    its last round `anm_shot_l` (the pistols' slide stays back), and a magazine fired out
+    is reloaded (`switch2_Empty`'s `TryReload`), which neither Unreal's front end nor the
+    C++ did. The bones of
     the scope, silencer and grenade launcher a weapon hasn't on are hidden
     (`WeaponParams::hud_addon_bones`), which Unreal's didn't do. They are drawn small and near the
     eye, so that they stay in front of a wall stood against, as X-Ray's own depth range for

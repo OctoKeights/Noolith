@@ -175,6 +175,26 @@ fn the_keys_work_the_weapon() {
 }
 
 #[test]
+fn a_magazine_fired_out_is_reloaded() {
+    let (mut app, folder) = playing("reload");
+    app.world_mut()
+        .resource_mut::<ButtonInput<KeyCode>>()
+        .press(KeyCode::Digit3);
+    frames(&mut app, 10);
+    // The trigger held for four seconds: the 30 rounds go in three, then the
+    // rifle is reloaded from the boxes and fires on.
+    press(&mut app, MouseButton::Left);
+    let (shots, _) = frames(&mut app, 240);
+    assert!(shots > 30, "{shots} shots");
+    let actor = app.world().non_send::<Game>().player.actor_for(None);
+    assert!(
+        actor.borrow().inventory.ammo_count("ammo_545") < 60,
+        "a magazine's rounds came out of the boxes"
+    );
+    let _ = std::fs::remove_dir_all(folder);
+}
+
+#[test]
 fn the_actor_is_kept_between_the_games_levels() {
     let (mut app, folder) = playing("levels");
     let before = Rc::as_ptr(&app.world().non_send::<Game>().player);
