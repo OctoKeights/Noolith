@@ -402,6 +402,13 @@ impl PlayerGame {
             ready,
             self.weapon_time.get(),
         );
+        // `CWeaponMagazined::switch2_Empty`: a magazine that runs out while
+        // firing is reloaded, if there's ammo for it (`TryReload`). A click on
+        // one already empty only clicks. Unreal's front end left it to the
+        // player.
+        if frame.magazine_empty && frame.want_reload {
+            actor.borrow_mut().start_reload();
+        }
         let mut params: Option<Rc<WeaponParams>> = actor.borrow().weapon.params().cloned();
         let add_sound = |out: &mut WeaponFrameOut,
                          params: &Option<Rc<WeaponParams>>,
