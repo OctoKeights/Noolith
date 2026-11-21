@@ -48,11 +48,14 @@
   and of its `bc7e.ispc`, from https://github.com/OctoKeights/rustbcx, held to one commit the
   same way; a change to it goes into that repository, where it has to pass
   `compare/compare.sh` against the originals (the C++ library; for `bc7e`, the strict ISPC
-  build, which needs the ISPC compiler), then `rev` moves on here. `ogg-rs` and `theora-rs`
-  (working names) are the ports of libogg and of libtheora's decoder, which the videos need;
-  they are in `Rust/` until they move to repositories of their own, and a change to either
-  has to pass its `compare/compare.sh` against the C library (checkouts of xiph/ogg and
-  xiph/theora) and then `parity.sh`'s `video`.
+  build, which needs the ISPC compiler), then `rev` moves on here. `theora_nrp` is the port of
+  libtheora's decoder, which the videos need, from https://github.com/OctoKeights/theora_nrp,
+  held to one commit by `rev` the same way; `ogg_nrp`, the port of libogg under it, from
+  https://github.com/OctoKeights/ogg_nrp, is taken from the same place theora_nrp takes it
+  (no `rev`, so that the two are one crate; Cargo.lock holds it at one commit). A change to
+  either goes into its repository, where it has to pass its `compare/compare.sh` against the C
+  library (checkouts of xiph/ogg and xiph/theora); then `rev` (or the lock) moves on here, and
+  `parity.sh`'s `video` runs on the test videos in `Rust/test-videos`.
 - The C++ core (`Converter/`) is the reference the Rust is compared with: fixes only there. It
   stays until the game no longer needs the comparisons (Sam's call).
 

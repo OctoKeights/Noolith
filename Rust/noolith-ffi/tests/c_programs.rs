@@ -759,7 +759,7 @@ fn video_direct(file: &Path, alpha: Option<&Path>) -> String {
     out + "done\n"
 }
 
-/// Videos through the interface are the data crate's: theora-rs's test videos
+/// Videos through the interface are the data crate's: theora_nrp's test videos
 /// (each alone, each with itself as its alpha, and with one of another size), a
 /// file that isn't one, and the games' .ogm files under `NOOLITH_FFI_GAMES`.
 #[test]
@@ -768,7 +768,7 @@ fn videos_through_the_interface_are_the_rusts() {
         return;
     };
     let here = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let data = here.join("../theora-rs/tests/data");
+    let data = here.join("../test-videos");
     let mut videos: Vec<PathBuf> = std::fs::read_dir(&data)
         .unwrap()
         .flatten()
@@ -781,7 +781,7 @@ fn videos_through_the_interface_are_the_rusts() {
         videos.iter().map(|v| (v.clone(), None)).collect();
     runs.extend(videos.iter().map(|v| (v.clone(), Some(v.clone()))));
     runs.push((moving.clone(), Some(data.join("p444.ogv"))));
-    runs.push((data.join("make.sh"), None));
+    runs.push((data.join("README.md"), None));
     if let Ok(games) = std::env::var("NOOLITH_FFI_GAMES") {
         for game in games.split(':').filter(|g| !g.is_empty()) {
             let mut stack = vec![PathBuf::from(game)];

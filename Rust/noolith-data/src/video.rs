@@ -8,14 +8,14 @@
 //! "<name>#alpha.ogm" next to a video carries its alpha, as brightness.
 //!
 //! The C++ decodes with libogg and libtheora, two third-party C libraries. This
-//! decodes with `ogg-rs` and `theora-rs`, the ports of those to Rust, which
+//! decodes with `ogg_nrp` and `theora_nrp`, the ports of those to Rust, which
 //! give the same pictures. So where the C++ has a build without them in which
 //! no video opens, the Rust always has a decoder.
 
 use crate::cpp::{f64_to_i32, f64_to_u32};
-use ogg_rs::{Packet, StreamState, SyncState};
+use ogg_nrp::{Packet, StreamState, SyncState};
 use std::fmt;
-use theora_rs::{Comment, DecCtx, Info, PixelFmt, SetupInfo, decode_headerin};
+use theora_nrp::{Comment, DecCtx, Info, PixelFmt, SetupInfo, decode_headerin};
 
 /// Why a video could not be opened. The messages are the C++'s.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -22,8 +22,6 @@ on:
       - "Rust/noolith-data/**"
       - "Rust/noolith-game/**"
       - "Rust/noolith-script/**"
-      - "Rust/ogg-rs/**"
-      - "Rust/theora-rs/**"
       - ".github/workflows/bevy.yml"
   pull_request:
     paths:
@@ -31,8 +29,6 @@ on:
       - "Rust/noolith-data/**"
       - "Rust/noolith-game/**"
       - "Rust/noolith-script/**"
-      - "Rust/ogg-rs/**"
-      - "Rust/theora-rs/**"
       - ".github/workflows/bevy.yml"
 
 permissions:

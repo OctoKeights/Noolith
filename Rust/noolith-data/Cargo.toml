@@ -15,10 +15,12 @@ rustbcx = { git = "https://github.com/OctoKeights/rustbcx", rev = "26b8f56df2852
 # Held to one commit: move `rev` on to take a newer one, and run parity.sh's `sounds` after.
 rustb-vorbis = { git = "https://github.com/OctoKeights/rustb-vorbis", rev = "9255de92212a41e810561f83828e80e047fde06a" }
 
-# The games' videos: the ports of the C++'s libogg and libtheora, in this workspace until they
-# move to repositories of their own (working names). Run parity.sh's `video` after a change.
-ogg-rs = { path = "../ogg-rs" }
-theora-rs = { path = "../theora-rs" }
+# The games' videos: the port of the C++'s libtheora decoder, Sam's own crate, from its repository.
+# Held to one commit: move `rev` on to take a newer one, and run parity.sh's `video` after.
+theora_nrp = { git = "https://github.com/OctoKeights/theora_nrp", rev = "f68a00734573ff2a52d5b3afa48abc229d55ae30" }
+# Its packets' container, the port of libogg: from the same place theora_nrp takes it, so that
+# the two are one crate and a packet passes between them. Cargo.lock holds it at one commit.
+ogg_nrp = { git = "https://github.com/OctoKeights/ogg_nrp" }
 
 [lints.rust]
 # Set by hand (RUSTFLAGS="--cfg noolith_check_windows" cargo check) to have the Windows-only

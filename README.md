@@ -68,7 +68,7 @@ More in [docs/BEVY_FRONT_END.md](docs/BEVY_FRONT_END.md), with the command line.
 | `Rust/noolith-data` | The core: X-Ray's formats, configs and game rules, the converter's steps, the UI's windows |
 | `Rust/noolith-script` | The script engine: LuaJIT running the games' scripts as X-Ray does, with the A-Life simulation |
 | `Rust/noolith-converter` | The converter program (`NoolithConverter`) |
-| `Rust/ogg-rs`, `Rust/theora-rs` | The ports of libogg and libtheora's decoder, for the games' videos |
+| `Rust/test-videos` | The test videos of [theora_nrp](https://github.com/OctoKeights/theora_nrp) (the port of libtheora's decoder, for the games' videos), for the checks of the videos |
 | `Rust/noolith-parity`, `Rust/parity.sh`, `Rust/parity-lua.sh` | The checks of the Rust against the C++ |
 | `Rust/noolith-ffi` | The C interface Unreal was to use; its logic is moving into the core, then it goes |
 | `Converter` | The C++ core, kept as the reference the Rust is compared with: `NoolithData`, the C++ converter and tests, the script harness, the C++ script engine (`ScriptCore`) |

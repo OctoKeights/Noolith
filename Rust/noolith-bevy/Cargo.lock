@@ -4189,10 +4189,10 @@ dependencies = [
 name = "noolith-data"
 version = "0.1.0"
 dependencies = [
- "ogg-rs",
+ "ogg_nrp",
  "rustb-vorbis",
  "rustbcx",
- "theora-rs",
+ "theora_nrp",
 ]
 
 [[package]]
@@ -4713,8 +4713,9 @@ dependencies = [
 ]
 
 [[package]]
-name = "ogg-rs"
+name = "ogg_nrp"
 version = "0.1.0"
+source = "git+https://github.com/OctoKeights/ogg_nrp#8d485d2c84827875ac5e26760f50a13556504cc2"
 
 [[package]]
 name = "once_cell"
@@ -5799,10 +5800,11 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "55937e1799185b12863d447f42597ed69d9928686b8d88a1df17376a097d8369"
 
 [[package]]
-name = "theora-rs"
+name = "theora_nrp"
 version = "0.1.0"
+source = "git+https://github.com/OctoKeights/theora_nrp?rev=f68a00734573ff2a52d5b3afa48abc229d55ae30#f68a00734573ff2a52d5b3afa48abc229d55ae30"
 dependencies = [
- "ogg-rs",
+ "ogg_nrp",
 ]
 
 [[package]]

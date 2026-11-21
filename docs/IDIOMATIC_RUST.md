@@ -11,8 +11,9 @@ Rust Book, the Rust API Guidelines and RFC 430), as Noolith's rules below adapt 
 ## What stays fixed
 
 - **What the code produces.** Every change still has to pass `cargo test`, `Rust/parity.sh` on
-  all four games (no difference from the C++), and, for `ogg-rs` and `theora-rs`, their
-  `compare/compare.sh` against the C libraries and parity.sh's `video`.
+  all four games (no difference from the C++), and, for `ogg_nrp` and `theora_nrp`, their
+  `compare/compare.sh` against the C libraries (in their own repositories) and parity.sh's
+  `video`.
 - **`noolith.h`.** The C interface Unreal links against does not change, so Unreal's C++
   needs no change and no new build. The Rust APIs between the crates may change freely, with
   the crates that use them changed in the same commit.
@@ -67,7 +68,8 @@ Straight through, crate by crate, starting where the others depend:
    animations, levels, details, AI graphs, spawns, particles, weather, sounds, materials,
    light animations, video), the converter, the game rules (`game/`) and the UI (`ui/`).
 2. `noolith-script`, then `noolith-ffi`, `noolith-converter` and `noolith-parity`.
-3. `ogg-rs` and `theora-rs`, which go to repositories of their own.
+3. `ogg_nrp` and `theora_nrp`, which went to repositories of their own (22 November 2026),
+   as the other _nrp crates did, with their pedantic lints and documentation.
 
 Each module, or small group of modules, is one commit: rewritten, its users updated, the tests
 and Clippy clean, and the parity dumps that cover it unchanged; the full parity check runs at
@@ -87,8 +89,7 @@ module named in it.
 | `noolith-ffi` | |
 | `noolith-converter` | |
 | `noolith-parity` | |
-| `ogg-rs` | |
-| `theora-rs` | |
+| `ogg_nrp`, `theora_nrp` | Moved to their own repositories (22 Nov 2026): clippy's pedantic group and every public item documented there, their APIs still libogg's and libtheora's |
 
 Notes for the next session:
 

@@ -13,10 +13,10 @@ dependencies = [
 name = "noolith-data"
 version = "0.1.0"
 dependencies = [
- "ogg-rs",
+ "ogg_nrp",
  "rustb-vorbis",
  "rustbcx",
- "theora-rs",
+ "theora_nrp",
 ]
 
 [[package]]
@@ -49,8 +49,9 @@ dependencies = [
 ]
 
 [[package]]
-name = "ogg-rs"
+name = "ogg_nrp"
 version = "0.1.0"
+source = "git+https://github.com/OctoKeights/ogg_nrp#8d485d2c84827875ac5e26760f50a13556504cc2"
 
 [[package]]
 name = "rustb-vorbis"
@@ -63,8 +64,9 @@ version = "0.3.0"
 source = "git+https://github.com/OctoKeights/rustbcx?rev=26b8f56df28522d552ed757bb0df24d4f11c44f7#26b8f56df28522d552ed757bb0df24d4f11c44f7"
 
 [[package]]
-name = "theora-rs"
+name = "theora_nrp"
 version = "0.1.0"
+source = "git+https://github.com/OctoKeights/theora_nrp?rev=f68a00734573ff2a52d5b3afa48abc229d55ae30#f68a00734573ff2a52d5b3afa48abc229d55ae30"
 dependencies = [
- "ogg-rs",
+ "ogg_nrp",
 ]

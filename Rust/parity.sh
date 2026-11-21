@@ -40,7 +40,7 @@
 #             player for every group and effect, commands, a made-up piece of level and rays)
 #   video     every video (.ogm): what it is and its picture through a play, at times out of
 #             order, held at its end and with an alpha, whole and damaged in six ways; and the
-#             same for the test videos of Rust/theora-rs (every pixel format, and streams no
+#             same for the test videos in Rust/test-videos (every pixel format, and streams no
 #             game has). Left out when the C++ was built without libtheora
 #   ppe       every post-process effector (.ppe): its curves at times before, through and past
 #             its length, whether it loads cut short at made-up places, and effectors playing
@@ -319,14 +319,14 @@ run gct -iname 'level.gct'
 run gamegraph -iname 'game.graph' -o -iname 'all.spawn'
 run particles -iname 'particles.xr'
 run particlesgpu -iname 'particles.xr'
-if "$cpp" video "$here/theora-rs/tests/data/tiny.ogv" 2>/dev/null | grep -q 'no Theora decoder'; then
+if "$cpp" video "$here/test-videos/tiny.ogv" 2>/dev/null | grep -q 'no Theora decoder'; then
     echo "video: left out (the C++ was built without libtheora)"
 else
     run video -iname '*.ogm'
-    # The decoder's own test videos, which are in the repository.
-    find "$here/theora-rs/tests/data" -type f -iname '*.ogv' | sort > "$tmp/list"
+    # The decoder's own test videos (theora_nrp's), which are in the repository.
+    find "$here/test-videos" -type f -iname '*.ogv' | sort > "$tmp/list"
     total=0
-    compare video "$here/theora-rs/tests/data"
+    compare video "$here/test-videos"
 fi
 run ppe -iname '*.ppe'
 run dds -iname '*.dds'
