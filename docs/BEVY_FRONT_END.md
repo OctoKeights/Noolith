@@ -34,6 +34,11 @@ by Solari, Bevy's real-time path tracer.
   - Only `noolith-bevy` knows Bevy's space, and it converts in `space.rs` alone.
 - **Crates:** `noolith-bevy` may use Bevy's ecosystem (crates.io). Each crate added is named
   in this plan with the reason. `noolith-data` keeps its rule: no third-party crates.
+  - Bevy itself, without its default features (22 November): only the ones the game uses
+    are listed in `Cargo.toml`, each group with why. Its defaults brought 2D drawing, glTF,
+    scenes, gamepads, Bevy's own animation, its sound decoders (Noolith decodes its own),
+    the clipboard, system information, Wayland and WebGL's OpenGL backend: 81 crates of the
+    lock's 641. A feature the game comes to need is added there.
   - `avian3d` (https://github.com/avianphysics/avian), the physics (Sam's choice over Rapier,
     19 November): its bodies and colliders are Bevy components, it is released with Bevy, and
     it has the move-and-slide a walking player needs. The level's collision so far.

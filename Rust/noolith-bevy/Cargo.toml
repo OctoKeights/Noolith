@@ -16,8 +16,46 @@ publish = false
 exclude = ["patched"]
 
 [dependencies]
-# Bevy's default features, with Solari's raytraced lighting.
-bevy = { version = "0.20", features = ["bevy_solari"] }
+# Bevy without its default features, which bring 2D drawing, glTF, scenes, gamepads, Bevy's
+# own animation, sound decoders, Wayland and more that Noolith doesn't use: only what it does.
+bevy = { version = "0.20", default-features = false, features = [
+    # The app, its window, keyboard and mouse: on Windows, and on Linux under X11 (CI's
+    # screenshots), with its states, logs and assets on several threads.
+    "std",
+    "async_executor",
+    "multi_threaded",
+    "bevy_asset",
+    "bevy_log",
+    "bevy_state",
+    "reflect_auto_register",
+    "bevy_winit",
+    "x11",
+    # Drawing the levels: Bevy's renderer, its lighting and Solari's path tracing, the
+    # post-processing (eye adaptation, bloom, sharpening) and the tone mapping's tables.
+    "bevy_render",
+    "bevy_core_pipeline",
+    "bevy_pbr",
+    "bevy_solari",
+    "bevy_post_process",
+    "bevy_anti_alias",
+    "tonemapping_luts",
+    "zstd_rust",
+    # Curves, for the eye adaptation's compensation.
+    "bevy_curve",
+    # Noolith's menu and settings: Bevy's UI, its widgets picked by the pointer, and text in
+    # Bevy's default font.
+    "bevy_ui",
+    "bevy_ui_render",
+    "bevy_ui_widgets",
+    "bevy_input_focus",
+    "bevy_picking",
+    "ui_picking",
+    "default_font",
+    # Sound: Bevy's audio playing the samples Noolith decodes itself (rustb-vorbis).
+    "bevy_audio",
+    # Screenshots (--screenshot), saved as PNG.
+    "png",
+] }
 noolith-data = { path = "../noolith-data" }
 noolith-game = { path = "../noolith-game" }
 # The games' script engine, which holds the player's game (the actor, the inventory, the
