@@ -59,6 +59,15 @@ impl AnimatedModel {
         let index = names.iter().position(|bone| *bone == name)?;
         self.joints.get(index).copied()
     }
+
+    /// Its bones' names (lower case) and entities.
+    pub fn bones(&self) -> impl Iterator<Item = (&str, Entity)> {
+        let names = &self.animator.skeleton().names;
+        names
+            .iter()
+            .map(String::as_str)
+            .zip(self.joints.iter().copied())
+    }
 }
 
 /// The models' frame: what starts a motion comes before it.

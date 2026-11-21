@@ -19,19 +19,30 @@
 //! pose (theirs is a still pose, X-Ray's ragdoll taking over). A model
 //! without bone physics plays its death motion still.
 //!
-//! Still to come: their health, which bullets take and their deaths go to
-//! the simulation from (`UNoolithHealthComponent`), and talking to them and
-//! searching the dead (with the games' UI, stage 7).
+//! Their health is X-Ray's condition from their section
+//! (`noolith_game::health`, Unreal's `UNoolithHealthComponent`), starting
+//! from what the simulation has. A living one has a body for bullets to meet
+//! (Unreal's hit capsule round its model, here a kinematic one, which stands
+//! in the player's way too); a hit on it goes to its health on the bone
+//! nearest the hit, its wounds bleed on the game's clock, and when it dies
+//! its death goes to the simulation (and its scripts' `on_death`) and its
+//! model falls limp from the pose it was in. Its health goes back to the
+//! simulation when it goes offline.
+//!
+//! Still to come: talking to them and searching the dead (with the games'
+//! UI, stage 7).
 
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use avian3d::prelude::{SpatialQuery, SpatialQueryFilter};
+use avian3d::prelude::{Collider, RigidBody, SpatialQuery, SpatialQueryFilter};
 use bevy::prelude::*;
 
+use noolith_data::game::combat::Hit;
 use noolith_data::ini::Ini;
-use noolith_game::animation::{Animator, model_key};
-use noolith_game::physics::{PhysicsLibrary, Shell, ShellSettings};
+use noolith_game::animation::{Animator, Key, model_key};
+use noolith_game::health::Health;
+use noolith_game::physics::{PhysicsLibrary, Shell, ShellSettings, posed};
 use noolith_script::alife::ALifeSwitch;
 
 use crate::game::Game;
@@ -65,33 +76,132 @@ struct Online {
     movement: u8,
 }
 
+/// One who has just died: where its model was, and its pose (each bone in
+/// the model), for its corpse to fall from.
+struct Dying {
+    id: u16,
+    place: Transform,
+    pose: Vec<Key>,
+}
+
 /// The people and monsters online on the level.
 #[derive(Resource, Default)]
 struct People {
     online: HashMap<u16, Online>,
+    /// The ones who have died this frame, whose corpses are to be made.
+    dying: Vec<Dying>,
     /// What their models are drawn with: made again when it changes.
     drawn_with: Option<DrawSettings>,
     /// The game's bone physics, read the first time a corpse wants it.
     physics: Option<Option<std::sync::Arc<PhysicsLibrary>>>,
 }
 
+/// Their health. X-Ray's conditions hold `Rc`s: kept on the main thread.
+#[derive(Default)]
+struct Healths(HashMap<u16, Health>);
+
+/// What a body bullets meet is: someone, and their body's material to a
+/// bullet. On a living one's model, which walks, and on a corpse's bodies.
+#[derive(Component, Clone, Copy, Debug)]
+pub struct Flesh {
+    pub id: u16,
+    pub material: &'static str,
+}
+
+/// A hit someone took (a bullet's).
+#[derive(Message, Clone, Debug)]
+pub struct Hurt {
+    pub id: u16,
+    pub hit: Hit,
+}
+
 pub struct PeoplePlugin;
 
 impl Plugin for PeoplePlugin {
     fn build(&self, app: &mut App) {
+        app.world_mut().insert_non_send(Healths::default());
         app.init_resource::<People>()
+            .add_message::<Hurt>()
             .add_systems(
                 Update,
-                (come_and_go, walk)
+                (take_hits, come_and_go, walk)
                     .chain()
                     .after(ScriptsFrame)
                     .before(Animates)
                     .run_if(in_state(AppState::Playing)),
             )
-            .add_systems(OnExit(AppState::Playing), |mut people: ResMut<People>| {
-                // Their models go with the level.
-                *people = People::default();
-            });
+            .add_systems(
+                OnExit(AppState::Playing),
+                |mut people: ResMut<People>, mut healths: NonSendMut<Healths>| {
+                    // Their models go with the level.
+                    *people = People::default();
+                    healths.0.clear();
+                },
+            );
+    }
+}
+
+/// A living one's body for bullets (Unreal's `EnableHitBody`): round its
+/// model's bounds in its rest pose, as tall as it is and as wide as a body.
+fn hit_body((min, max): ([f32; 3], [f32; 3])) -> (Collider, Transform) {
+    // The converter's space: cm, z up.
+    let half = |axis: usize| (max[axis] - min[axis]) / 2.0 / 100.0;
+    let height = half(2).max(0.4);
+    let radius = half(0).min(half(1)).clamp(0.2, 0.6);
+    let centre = space::position([0.0, 0.0, (min[2] + max[2]) / 2.0]);
+    (
+        Collider::capsule(radius, 2.0 * (height.max(radius) - radius)),
+        Transform::from_translation(centre),
+    )
+}
+
+/// The hits taken and the wounds bled this frame: who dies of them has its
+/// death go to the simulation, and its model is to fall limp.
+fn take_hits(
+    mut commands: Commands,
+    time: Res<Time>,
+    mut hurts: MessageReader<Hurt>,
+    mut healths: NonSendMut<Healths>,
+    scripts: Option<NonSend<Scripts>>,
+    mut people: ResMut<People>,
+    models: Query<(&AnimatedModel, &GlobalTransform)>,
+) {
+    let mut died = Vec::new();
+    for hurt in hurts.read() {
+        if let Some(health) = healths.0.get_mut(&hurt.id)
+            && health.apply_hit(&hurt.hit)
+        {
+            died.push(hurt.id);
+        }
+    }
+    let dt = time.delta_secs();
+    for (&id, health) in &mut healths.0 {
+        if health.update(dt) {
+            died.push(id);
+        }
+    }
+    for id in died {
+        let killer = healths.0.get(&id).map_or(0xFFFF, Health::killer);
+        debug!("Noolith: {id} died (killer {killer})");
+        if let Some(scripts) = &scripts {
+            scripts.engine.alife_died(id, killer);
+        }
+        let Some(online) = people.online.get_mut(&id) else {
+            continue;
+        };
+        online.switch.alive = false;
+        let Some(walker) = online.walker.take() else {
+            continue;
+        };
+        if let Ok((model, place)) = models.get(walker) {
+            let animator = &model.animator;
+            let pose = posed(animator.skeleton(), &animator.pose());
+            let place = place.compute_transform();
+            for part in online.parts.drain(..) {
+                commands.entity(part).try_despawn();
+            }
+            people.dying.push(Dying { id, place, pose });
+        }
     }
 }
 
@@ -114,6 +224,7 @@ struct Making<'a, 'w> {
     system: Option<Rc<Ini>>,
     query: &'a SpatialQuery<'a, 'a>,
     assets: &'a mut ModelAssets<'w>,
+    healths: &'a mut HashMap<u16, Health>,
 }
 
 /// The people and monsters coming online and going offline
@@ -131,9 +242,11 @@ fn come_and_go(
     mut library: ResMut<RuntimeModels>,
     mut assets: ModelAssets,
     query: SpatialQuery,
+    mut healths: NonSendMut<Healths>,
 ) {
     let Some(mut scripts) = scripts else { return };
     let people = &mut *people;
+    let healths = &mut healths.0;
     let settings = level::draw_settings(&shell, *rendering);
     if people.drawn_with != Some(settings) {
         // Drawn another way now: their models are made again (the level's
@@ -155,7 +268,26 @@ fn come_and_go(
         system: game.map(|game| game.player.system_ini().clone()),
         query: &query,
         assets: &mut assets,
+        healths,
     };
+    // The ones who have just died fall limp.
+    for dying in std::mem::take(&mut people.dying) {
+        let Some(online) = people.online.get_mut(&dying.id) else {
+            continue;
+        };
+        let physics = people
+            .physics
+            .get_or_insert_with(|| PhysicsLibrary::read(&choice.game_dir).map(std::sync::Arc::new));
+        let (parts, _) = make(
+            &mut commands,
+            &online.switch,
+            Some(&dying),
+            &mut making,
+            &mut library,
+            physics.as_deref(),
+        );
+        online.parts = parts;
+    }
     let mut made = 0;
     while let Some(switch) = scripts.switches.front() {
         if switch.online && made >= MADE_A_FRAME {
@@ -167,6 +299,13 @@ fn come_and_go(
                 for part in online.parts {
                     commands.entity(part).try_despawn();
                 }
+            }
+            // Its health goes back to the simulation.
+            if let Some(health) = making.healths.remove(&switch.id)
+                && !health.dead()
+                && let Some(alife) = scripts.engine.alife()
+            {
+                alife.set_health(switch.id, health.condition.health);
             }
             continue;
         }
@@ -184,6 +323,7 @@ fn come_and_go(
         let (parts, walker) = make(
             &mut commands,
             &switch,
+            None,
             &mut making,
             &mut library,
             physics.as_deref(),
@@ -200,12 +340,14 @@ fn come_and_go(
     }
 }
 
-/// A person's or monster's model where it comes online: standing, or a
-/// corpse falling limp. Returns what it's made of, and the model that walks
-/// if it lives; nothing if it has no model with motions.
+/// A person's or monster's model where it comes online, or where it has just
+/// died: standing, or a corpse falling limp. Returns what it's made of, and
+/// the model that walks if it lives; nothing if it has no model with
+/// motions.
 fn make(
     commands: &mut Commands,
     switch: &ALifeSwitch,
+    dying: Option<&Dying>,
     making: &mut Making,
     library: &mut RuntimeModels,
     physics: Option<&PhysicsLibrary>,
@@ -229,28 +371,66 @@ fn make(
         );
         return (Vec::new(), None);
     };
-    // On the floor under the spot.
-    let mut at = space::xray_direction(switch.position);
-    if let Some(hit) = making.query.cast_ray(
-        at + Vec3::Y * FLOOR_ABOVE,
-        Dir3::NEG_Y,
-        FLOOR_ABOVE + FLOOR_BELOW,
-        true,
-        &SpatialQueryFilter::default(),
-    ) {
-        at.y += FLOOR_ABOVE - hit.distance;
-    }
-    let place = placed(at, switch.heading);
+    // Its health, from what the simulation has; one made again keeps its
+    // own.
+    let material = making.system.as_deref().and_then(|system| {
+        let health = match making.healths.entry(switch.id) {
+            std::collections::hash_map::Entry::Occupied(health) => health.into_mut(),
+            std::collections::hash_map::Entry::Vacant(entry) => {
+                let mut health = Health::load(system, &switch.section)?;
+                if switch.alive {
+                    health.condition.health = switch.health.clamp(0.001, 1.0);
+                } else {
+                    health.set_dead();
+                }
+                entry.insert(health)
+            }
+        };
+        Some(health.body_material)
+    });
+    let flesh = material.map(|material| Flesh {
+        id: switch.id,
+        material,
+    });
+    let place = match dying {
+        Some(dying) => dying.place,
+        None => {
+            // On the floor under the spot.
+            let mut at = space::xray_direction(switch.position);
+            if let Some(hit) = making.query.cast_ray(
+                at + Vec3::Y * FLOOR_ABOVE,
+                Dir3::NEG_Y,
+                FLOOR_ABOVE + FLOOR_BELOW,
+                true,
+                &SpatialQueryFilter::default(),
+            ) {
+                at.y += FLOOR_ABOVE - hit.distance;
+            }
+            placed(at, switch.heading)
+        }
+    };
     trace!(
         "Noolith: {} online at {:?}{}",
         switch.name,
         switch.position,
         if switch.alive { "" } else { ", dead" }
     );
-    if !switch.alive
-        && let Some(parts) = corpse(commands, switch, &model, place, making, physics)
-    {
-        return (parts, None);
+    if !switch.alive {
+        let pose = dying.map(|dying| dying.pose.clone());
+        if let Some(parts) = corpse(commands, switch, &model, place, pose, making, physics) {
+            if dying.is_some() {
+                debug!(
+                    "Noolith: {} falls limp at {}",
+                    switch.name, place.translation
+                );
+            }
+            if let Some(flesh) = flesh {
+                for &part in &parts {
+                    commands.entity(part).insert(flesh);
+                }
+            }
+            return (parts, None);
+        }
     }
     let mut animator = Animator::new(model.scene.skeleton.clone(), model.scene.sets.clone());
     if switch.alive || !animator.play_death() {
@@ -274,6 +454,21 @@ fn make(
         Name::new(switch.name.clone()),
         DespawnOnExit(AppState::Playing),
     ));
+    if let Some(flesh) = flesh {
+        // A body for bullets: a living one's stands up, a dead one's lies.
+        let (body, mut at) = hit_body(model.scene.bounds);
+        let body = if switch.alive {
+            body
+        } else {
+            let radius = body.shape_scaled().as_capsule().map_or(0.3, |c| c.radius);
+            at.translation = Vec3::Y * radius;
+            Collider::sphere(radius)
+        };
+        commands
+            .entity(entity)
+            .insert((flesh, RigidBody::Kinematic))
+            .with_child((body, at));
+    }
     (vec![entity], switch.alive.then_some(entity))
 }
 
@@ -285,6 +480,7 @@ fn corpse(
     switch: &ALifeSwitch,
     model: &RuntimeModel,
     place: Transform,
+    pose: Option<Vec<Key>>,
     making: &mut Making,
     physics: Option<&PhysicsLibrary>,
 ) -> Option<Vec<Entity>> {
@@ -330,6 +526,7 @@ fn corpse(
         awake: true,
         simulate: true,
         lamp: None,
+        pose,
     };
     let physic_model = PhysicModel {
         parts: model.scene.parts.clone(),

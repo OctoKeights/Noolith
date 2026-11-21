@@ -51,6 +51,7 @@ pub mod collision;
 pub mod environment;
 pub mod games;
 pub mod grass;
+pub mod health;
 pub mod installs;
 pub mod lamps;
 pub mod materials;

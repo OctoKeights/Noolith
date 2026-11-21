@@ -87,6 +87,9 @@ pub struct PlacedPhysic {
     /// The physics moves it (else it only stands in the way).
     pub simulate: bool,
     pub lamp: Option<Box<HangingLampState>>,
+    /// Where its bones are in the model to start with (a dead one's pose as
+    /// it fell); else the bind pose.
+    pub pose: Option<Vec<Key>>,
 }
 
 /// What a model is drawn with here.
@@ -300,7 +303,7 @@ fn spawn_shell(
     drawing: &Drawing,
     light_assets: &mut LightAssets,
 ) -> Vec<Entity> {
-    let bind = bind_pose(skeleton);
+    let bind = object.pose.clone().unwrap_or_else(|| bind_pose(skeleton));
     let part = || (LevelPart, DespawnOnExit(AppState::Playing));
     // The bodies, each where its bone is in the bind pose.
     let bodies: Vec<Entity> = shell
@@ -658,6 +661,7 @@ mod moving {
             awake,
             simulate: true,
             lamp: None,
+            pose: None,
         }
     }
 

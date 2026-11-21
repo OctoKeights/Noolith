@@ -950,6 +950,7 @@ pub fn load(
                 awake: physic.awake,
                 simulate: physic.simulate,
                 lamp: physic.lamp.clone(),
+                pose: None,
             };
             match item {
                 Some(item) => builder.scene.items.push(PlacedItem {

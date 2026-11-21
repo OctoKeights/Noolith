@@ -17,9 +17,11 @@ use avian3d::prelude::{
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 
-use noolith_game::bullets::{Flights, Met, Tracer};
+use noolith_game::bullets::{Creature, Flights, Met, Tracer};
 
 use crate::game::{Game, GameFrame, WeaponFrame};
+use crate::models::AnimatedModel;
+use crate::people::{Flesh, Hurt};
 use crate::sound::{LevelSurfaces, PlaySound};
 use crate::{AppState, space};
 
@@ -62,12 +64,31 @@ struct Rays<'w, 's> {
     query: SpatialQuery<'w, 's>,
     colliders: Query<'w, 's, &'static ColliderOf>,
     kinds: Query<'w, 's, &'static RigidBody>,
+    flesh: Query<'w, 's, &'static Flesh>,
+    models: Query<'w, 's, &'static AnimatedModel>,
+    places: Query<'w, 's, &'static GlobalTransform>,
 }
 
 impl Rays<'_, '_> {
     /// The body a collider is of.
     fn body(&self, collider: Entity) -> Entity {
         self.colliders.get(collider).map_or(collider, |of| of.body)
+    }
+
+    /// The bone of someone's model nearest a point (`BoneAt`), or "" for the
+    /// whole body.
+    fn bone_at(&self, body: Entity, point: Vec3) -> String {
+        let Ok(model) = self.models.get(body) else {
+            return String::new();
+        };
+        model
+            .bones()
+            .filter_map(|(name, joint)| {
+                let at = self.places.get(joint).ok()?.translation();
+                Some((name, at.distance_squared(point)))
+            })
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+            .map_or_else(String::new, |(name, _)| name.to_string())
     }
 }
 
@@ -85,13 +106,19 @@ impl Tracer for Rays<'_, '_> {
             .query
             .cast_ray(from, direction, stretch, true, &filter)?;
         let body = self.body(hit.entity);
+        let point = from + *direction * hit.distance;
+        let creature = self.flesh.get(body).ok().map(|flesh| Creature {
+            material: flesh.material,
+            bone: self.bone_at(body, point),
+        });
         Some(Met {
-            point: space::xray_position(from + *direction * hit.distance),
+            point: space::xray_position(point),
             normal: space::xray_position(hit.normal),
             body: body.to_bits(),
             // The level's collision stands still; a prop's box does too, and
             // has no triangle of the level's near it.
             level: self.kinds.get(body) == Ok(&RigidBody::Static),
+            creature,
         })
     }
 }
@@ -105,6 +132,7 @@ fn fly(
     mut rays: Rays,
     mut bodies: Query<Forces>,
     mut sounds: MessageWriter<PlaySound>,
+    mut hurts: MessageWriter<Hurt>,
 ) {
     if bullets.0.is_empty() {
         return;
@@ -120,6 +148,19 @@ fn fly(
         {
             let push = space::xray_direction(hit.direction) * hit.impulse;
             body.apply_linear_impulse_at_point(push, point);
+        }
+        if let Some(hurt) = hit.hit.clone()
+            && let Some(body) = Entity::try_from_bits(hit.body)
+            && let Ok(flesh) = rays.flesh.get(body)
+        {
+            debug!(
+                "Noolith: a bullet hit {} on {:?}: {}",
+                flesh.id, hurt.bone, hurt.power
+            );
+            hurts.write(Hurt {
+                id: flesh.id,
+                hit: hurt,
+            });
         }
         if let Some(sound) = &hit.sound {
             sounds.write(PlaySound::at(sound, point));
@@ -153,6 +194,7 @@ mod tests {
             .insert_resource(avian3d::prelude::Gravity(Vec3::ZERO))
             .init_resource::<WeaponFrame>()
             .add_message::<PlaySound>()
+            .add_message::<Hurt>()
             .init_resource::<Bullets>()
             .add_systems(Update, (fire, fly).chain());
         let wall = app
@@ -232,5 +274,40 @@ mod tests {
             (-0.25..=-0.05).contains(&speed.z) && speed.x.abs() < 0.05,
             "{speed:?}"
         );
+    }
+
+    /// The hits that reached people.
+    #[derive(Resource, Default)]
+    struct Taken(Vec<Hurt>);
+
+    #[test]
+    fn a_bullet_into_someone_goes_to_their_health() {
+        let (mut app, _, _) = world();
+        app.init_resource::<Taken>().add_systems(
+            Update,
+            (|mut hurts: MessageReader<Hurt>, mut taken: ResMut<Taken>| {
+                taken.0.extend(hurts.read().cloned());
+            })
+            .after(fly),
+        );
+        // Someone 5 m ahead, a metre to the left.
+        app.world_mut().spawn((
+            RigidBody::Kinematic,
+            Collider::capsule(0.3, 1.2),
+            Transform::from_xyz(-1.0, 1.0, -5.0),
+            Flesh {
+                id: 42,
+                material: noolith_game::health::HUMAN,
+            },
+        ));
+        for _ in 0..3 {
+            app.update();
+        }
+        shoot(&mut app, -1.0);
+        let taken = &app.world().resource::<Taken>().0;
+        assert_eq!(taken.len(), 1, "{taken:?}");
+        assert_eq!(taken[0].id, 42);
+        assert!(taken[0].hit.power > 0.0);
+        assert!(taken[0].hit.bone.is_empty(), "no bones to be nearest");
     }
 }

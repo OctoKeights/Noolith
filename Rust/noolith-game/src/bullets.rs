@@ -11,11 +11,14 @@
 //!
 //! Positions and directions are X-Ray's (metres, Y up).
 //!
-//! Still to come, with the people of the levels (stage 6 of
+//! Something alive that a bullet meets is hit as its body's material has it,
+//! on the bone nearest the hit, and the bullet goes through it once at most.
+//!
+//! Still to come, with the people of the levels shooting (stage 6 of
 //! docs/BEVY_FRONT_END.md): bullets meeting the player, by the difficulty's
-//! hit probability, and anything alive, by the bone nearest the hit.
+//! hit probability.
 
-use noolith_data::game::combat::random_int;
+use noolith_data::game::combat::{Hit, random_int};
 use noolith_data::game::weapon::{BallisticsConfig, Bullet, Shot};
 use noolith_data::game_materials::GameMaterialLibrary;
 
@@ -39,7 +42,7 @@ const PAST: f32 = 0.02;
 const BULLET_MATERIAL: &str = "objects\\bullet";
 
 /// What a stretch of a bullet's flight met.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Met {
     pub point: V3,
     /// The surface's normal there.
@@ -49,6 +52,18 @@ pub struct Met {
     /// Whether it is the level's own collision, whose triangles have game
     /// materials. Anything else is an ordinary hard surface.
     pub level: bool,
+    /// Something alive, if it is one.
+    pub creature: Option<Creature>,
+}
+
+/// Something alive that a bullet met.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Creature {
+    /// The game material its body is to a bullet
+    /// (`crate::health::Health::body_material`).
+    pub material: &'static str,
+    /// The bone nearest the hit (lower case), or "" for the whole body.
+    pub bone: String,
 }
 
 /// The front end's physics, as the bullets see it.
@@ -72,6 +87,8 @@ pub struct Struck {
     /// The impact's particles and sound, where the materials have them.
     pub particles: Option<String>,
     pub sound: Option<String>,
+    /// What it does to something alive: the hit its health takes.
+    pub hit: Option<Hit>,
 }
 
 struct Flight {
@@ -212,18 +229,32 @@ fn fly(
         let Some(met) = tracer.trace(start, to, &flight.ignored) else {
             break;
         };
-        // The level's own collision: the triangle's game material.
-        let surface = surfaces
-            .as_deref_mut()
-            .filter(|_| met.level)
-            .and_then(|surfaces| surfaces.find_material_at(converted(met.point), SURFACE_TOLERANCE))
-            .and_then(|hit| hit.material);
+        let surface = match &met.creature {
+            // Something alive: its body's material.
+            Some(creature) => surfaces
+                .as_deref()
+                .and_then(Surfaces::library)
+                .and_then(|library| library.index_of(creature.material)),
+            // The level's own collision: the triangle's game material.
+            None if met.level => surfaces
+                .as_deref_mut()
+                .and_then(|surfaces| {
+                    surfaces.find_material_at(converted(met.point), SURFACE_TOLERANCE)
+                })
+                .and_then(|hit| hit.material),
+            None => None,
+        };
         let material = surface.and_then(|index| surfaces.as_deref()?.material(index));
         let hit = flight.bullet.hit_surface(&met.point, &met.normal, material);
         let (particles, sound) = match surfaces.as_deref().and_then(Surfaces::library) {
             Some(library) if !hit.passed => impact(library, bullet_material, surface),
             _ => (None, None),
         };
+        let creature_hit = met.creature.as_ref().map(|creature| {
+            // Through a body once.
+            flight.ignored.push(met.body);
+            flight.bullet.make_hit(&hit, &creature.bone)
+        });
         struck.push(Struck {
             body: met.body,
             point: met.point,
@@ -233,6 +264,7 @@ fn fly(
             impulse: hit.impulse.max(0.0) * IMPULSE_SCALE * 0.01,
             particles,
             sound,
+            hit: creature_hit,
         });
         if !hit.passed {
             break;
@@ -266,6 +298,7 @@ mod tests {
                 normal: [0.0, 0.0, -1.0],
                 body: 7,
                 level: true,
+                creature: None,
             })
         }
     }
@@ -312,6 +345,53 @@ mod tests {
         assert!(hit.impulse > 0.5 && hit.impulse <= 2.0, "{}", hit.impulse);
         // No game materials: nothing to play.
         assert!(hit.particles.is_none() && hit.sound.is_none());
+    }
+
+    /// Someone standing across z at a distance.
+    struct Someone(Wall);
+
+    impl Tracer for Someone {
+        fn trace(&mut self, from: V3, to: V3, ignored: &[u64]) -> Option<Met> {
+            let met = self.0.trace(from, to, ignored)?;
+            Some(Met {
+                level: false,
+                creature: Some(Creature {
+                    material: crate::health::HUMAN,
+                    bone: "bip01_head".into(),
+                }),
+                ..met
+            })
+        }
+    }
+
+    #[test]
+    fn a_bullet_hits_someone_on_the_bone_it_meets() {
+        let mut flights = Flights::default();
+        let mut fired = shot();
+        fired.who = 0;
+        flights.fire(&[fired], &BallisticsConfig::default(), None);
+        let mut someone = Someone(Wall {
+            z: 20.0,
+            asked: Vec::new(),
+        });
+        let mut struck = Vec::new();
+        for _ in 0..30 {
+            struck.extend(flights.step(1.0 / 60.0, &mut someone, None));
+        }
+        let first = struck.first().expect("they were struck");
+        let hit = first.hit.as_ref().expect("a hit for their health");
+        assert_eq!(hit.bone, "bip01_head");
+        assert_eq!(hit.who, 0, "the shooter's");
+        assert!(hit.power > 0.0);
+        assert!(
+            someone
+                .0
+                .asked
+                .iter()
+                .skip_while(|ignored| ignored.is_empty())
+                .all(|ignored| ignored == &[7]),
+            "not met again"
+        );
     }
 
     #[test]

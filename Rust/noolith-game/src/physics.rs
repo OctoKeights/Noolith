@@ -160,8 +160,15 @@ pub fn relative(key: &Key, frame: &Key) -> Key {
 /// Each bone's place in the model in its bind pose (the skeleton lists
 /// parents before children).
 pub fn bind_pose(skeleton: &Skeleton) -> Vec<Key> {
+    posed(skeleton, &skeleton.rest)
+}
+
+/// Each bone's place in the model in a pose of each bone in its parent
+/// (`Animator::pose`); bones the pose hasn't, in their rest.
+pub fn posed(skeleton: &Skeleton, pose: &[Key]) -> Vec<Key> {
     let mut placed: Vec<Key> = Vec::with_capacity(skeleton.len());
     for (index, rest) in skeleton.rest.iter().enumerate() {
+        let rest = pose.get(index).unwrap_or(rest);
         placed.push(match skeleton.parents[index] {
             Some(parent) => compose(rest, &placed[parent]),
             None => *rest,

@@ -85,11 +85,11 @@ Lines are those of the Unreal files on `unreal-last`, headers included.
 | `NoolithCharacter` | 897 | First-person walking, jumping, crouching, sprinting, flying, noclip; held until the level is built | `noolith-game::player`, `player.rs` (done; its hands with theirs) | 4 |
 | `NoolithPlayerHud` | 473 | The hands and the item in them, playing the core's motions | `hands.rs` (done, the shot's flash of light too; its flame, smoke and shells with the particles, stage 8) | 4 |
 | `NoolithItems` | 388 | Items lying in the level, picked up and dropped | `items.rs` (the level's own, picked up: done; dropped and thrown-out ones with the UI and the anomalies, stages 7 and 6) | 4 |
-| `NoolithCombat` | 512 | The health of people and monsters; bullets flown as traces; deaths | `noolith-game::bullets`, `bullets.rs` (the bullets, done); the health and the deaths with the people, stage 6 | 4 |
+| `NoolithCombat` | 512 | The health of people and monsters; bullets flown as traces; deaths | `noolith-game::bullets`, `bullets.rs` (the bullets, done); `noolith-game::health`, `people.rs` (the health and the deaths, done) | 4 |
 | `NoolithSound` | 936 | Decoded `.ogg` as 3D sounds; footsteps; reverb from `level.snd_env` or the space around | `noolith-game::sound`, `::reverb`, `sound.rs` (done; the reverb is Noolith's own, as Bevy's audio has none) | 5 |
 | `NoolithScripting`, `NoolithScriptEngine` (NoolithScript) | 2,790 | The script engine per game; a new game at level load; the actor's binder every frame; the weapon, hands and UI through the engine | `scripts.rs`, on `noolith-script` (LuaJIT in the build): the engine, the new game and the actor done; the UI with stage 7 | 6 |
 | `NoolithScriptEffects` | 389 | The scripts' `sound_object` and `particles_object` | `scripts` | 6 |
-| `NoolithPopulation`, `NoolithServerEntities` | 1,200 | The game's config and characters; A-Life objects online as models walking the level graph | `people.rs` (online, walking, the dead as corpses: done; their health to come) | 6 |
+| `NoolithPopulation`, `NoolithServerEntities` | 1,200 | The game's config and characters; A-Life objects online as models walking the level graph | `people.rs` (online, walking, the dead as corpses, their health: done) | 6 |
 | `NoolithAnomalies` | 881 | Zones with their particles, sounds, lights and blowouts | `anomalies.rs` (the zones, their hits on the player, sounds and lights: done; the rest to come) | 6 |
 | `NoolithGameUi` | 1,544 | X-Ray's UI drawn from the core's draw list; mouse and keys; videos; saved games; the games' main menu, HUD, PDA, inventory | `game_ui` | 7 |
 | `NoolithParticles`, `NoolithGpuParticles`, `NoolithParticles.usf` | 3,629 | `particles.xr` effects simulated on the GPU (or the CPU) and drawn as sprites | `particles`: the core's CPU simulation first, then a compute shader | 8 |
@@ -350,8 +350,19 @@ When the game no longer needs the comparisons with the C++, the C++ core goes (S
     them: their particles (stage 8), the loose objects and creatures in them, the lifts
     and no-gravity zones, the artefacts thrown out, the visual zones' models, the
     blowout's wind and the camera's effector.
-  - Still to come: their health and bullets hitting them, talking to them and searching
-    the dead (stage 7), and the scripts' sounds and particles. The people's
+  - Their health (`noolith-game::health`, the port of `UNoolithHealthComponent`): X-Ray's
+    condition from each one's section, starting at the health the simulation has for it,
+    its wounds bleeding on the game's clock. A living one has a body for the bullets, a
+    capsule round its model as Unreal's was (kinematic here, so it stands in the player's
+    way too). A bullet meeting it is hit as its body's material has it (a stalker's
+    `creatures\human`, a monster's `creatures\medium`), on the bone of its model nearest
+    the hit, and goes through it once at most. When one dies its death goes to the
+    simulation (and the scripts' `on_death`), with who hit it last as the killer, and its
+    model falls limp from the pose it was in; its health goes back to the simulation when
+    it goes offline. On Zaton: five rifle bullets kill a stalker of the first squad that
+    comes up, killed by the actor.
+  - Still to come: talking to them and searching the dead (stage 7), bullets hitting the
+    player (when the people shoot), and the scripts' sounds and particles. The people's
     models are read on the main thread when they first come online (80 to 370 ms each), as
     Unreal's were: a hitch each time, to move to a thread.
   - Until the games' UI is drawn (stage 7), the keys don't go through it: the weapon's keys

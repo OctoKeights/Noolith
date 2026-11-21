@@ -436,6 +436,8 @@ pub struct ALifeSwitch {
     /// Its torso's yaw in radians.
     pub heading: f32,
     pub alive: bool,
+    /// Its health in the simulation (0 to 1; 0 or less for dead).
+    pub health: f32,
     /// True for a person (a trader too), false for a monster.
     pub stalker: bool,
     pub squad: u16,
@@ -1974,6 +1976,18 @@ impl ALife {
         }
     }
 
+    /// One on the level was hurt, or healed: its health goes back to the
+    /// simulation, as X-Ray's online object writes its `fHealth` to its server
+    /// one. The dead stay dead (`died` is how one dies).
+    pub fn set_health(&self, id: u16, health: f32) {
+        if let Some(creature) = self.object(id) {
+            let mut c = creature.borrow_mut();
+            if c.kind.is(Kind::Creature) && c.health > 0.0 {
+                c.health = health.clamp(0.001, 1.0);
+            }
+        }
+    }
+
     /// `CALifeSimulatorBase::on_death`: a creature died on the level (`killer` is
     /// 0xFFFF for none). Its `on_death` runs (the scripts' `se_stalker:on_death`,
     /// so its smart terrain and squad hear of it), then it leaves its squad.
@@ -2482,6 +2496,7 @@ impl Core {
             position: [o.position.x, o.position.y, o.position.z],
             heading: o.torso.x,
             alive: o.health > 0.0,
+            health: o.health,
             stalker: o.kind.is_trader(),
             squad: 0xFFFF,
             squad_index: 0,
