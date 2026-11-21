@@ -13,7 +13,7 @@
 //! noolith-bevy ... --screenshot <file.png> [--screenshot-after <seconds>]
 //! noolith-bevy ... --camera <x,y,z,yaw,pitch>
 //! noolith-bevy ... --torch
-//! noolith-bevy ... --weapon <slot> [--fire]
+//! noolith-bevy ... --weapon <slot> [--fire] [--aim]
 //! noolith-bevy ... --character <model>[,<motion>]
 //! ```
 //!
@@ -105,6 +105,7 @@ const USAGE: &str = "usage: noolith-bevy [--raster] [--data <folder>] [<game> <l
   --weapon <slot>               start with the weapon of a slot in hand (1 the knife, 2 the
                                 pistol, 3 the rifle, to 6)
   --fire                        hold its trigger from the start
+  --aim                         aim it from the start
   --character <model>[,<motion>] put a model 3 m in front of the player start, playing a
                                 motion or its idle (actors/stalker_neutral/stalker_neutral_1)
   --screenshot <file.png>       save a screenshot of the level (or the menu), then quit
@@ -139,6 +140,8 @@ struct Options {
     weapon: Option<i32>,
     /// Its trigger is held from the start.
     fire: bool,
+    /// It is aimed from the start.
+    aim: bool,
     /// A model to put in front of the player start, and the motion it plays.
     character: Option<(String, String)>,
     /// The seconds to time the level's frames for.
@@ -156,6 +159,7 @@ fn options(args: impl IntoIterator<Item = String>) -> Result<Option<Options>, St
             "--raster" => options.raster = true,
             "--torch" => options.torch = true,
             "--fire" => options.fire = true,
+            "--aim" => options.aim = true,
             "--weapon" => {
                 let slot = args.next().ok_or("--weapon needs a slot")?;
                 let slot = slot
@@ -335,6 +339,7 @@ fn main() -> AppExit {
         .insert_resource(StartWeapon {
             slot: options.weapon,
             fire: options.fire,
+            aim: options.aim,
         })
         .insert_resource(StartCharacter(options.character.clone()));
     if let Some(screenshot) = options.screenshot.clone() {

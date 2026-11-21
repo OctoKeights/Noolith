@@ -52,6 +52,8 @@ pub struct WeaponFrame(pub WeaponFrameOut);
 pub struct StartWeapon {
     pub slot: Option<i32>,
     pub fire: bool,
+    /// It is aimed from the start.
+    pub aim: bool,
 }
 
 /// The game's frame: what must come before it or after it.
@@ -127,13 +129,16 @@ fn poll_keys(
     if menu.open || test.is_some() {
         if menu.open && menu.is_changed() {
             game.player.release_weapon(None);
-        } else if !menu.open && start.fire {
-            // The command line holds the trigger (a weapon taken in hand
-            // lets go of it, so it is held again each frame).
-            game.player
-                .actor_for(None)
-                .borrow_mut()
-                .weapon_key("wpn_fire", true);
+        } else if !menu.open {
+            // The command line holds the trigger or aims (a weapon taken in
+            // hand lets go of both, so they are held again each frame).
+            let actor = game.player.actor_for(None);
+            if start.fire {
+                actor.borrow_mut().weapon_key("wpn_fire", true);
+            }
+            if start.aim {
+                actor.borrow_mut().weapon_key("wpn_zoom", true);
+            }
         }
         return;
     }

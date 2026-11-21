@@ -254,7 +254,10 @@ When the game no longer needs the comparisons with the C++, the C++ core goes (S
     animation sets alone (Unreal's looked a motion up in the item's first, which moves none
     of their bones), and the item plays its "idle" under a motion it hasn't. The bones of
     the scope, silencer and grenade launcher a weapon hasn't on are hidden
-    (`WeaponParams::hud_addon_bones`), which Unreal's didn't do.
+    (`WeaponParams::hud_addon_bones`), which Unreal's didn't do. Aiming brings the hands
+    up over the weapon's `zoom_rotate_time`, by the item's `aim_hud_offset_pos` and
+    `aim_hud_offset_rot`, so that the sights come to the eye (`PlayerHud::aim_offset`):
+    Unreal's stayed at the hip.
   - Checked by CI: the test game has a made-up gun and hands, in its screenshots
     (`raster-gun`, `solari-gun`).
   - The bullets (`noolith-game::bullets`, `bullets.rs`): each shot flies as X-Ray's bullet
@@ -273,14 +276,14 @@ When the game no longer needs the comparisons with the C++, the C++ core goes (S
   - Still to come: the HUD's icon and tip for what can be picked up, and the items thrown
     out of the inventory (stage 7); the artefacts the anomalies throw out, bullets hitting
     the player, people and monsters, and their health (stage 6); the impacts' particles and
-    marks (stage 8). Of the hands: their sway, the weapon brought
-    to the eye when aiming, their being drawn over the level (they go into a wall stood
+    marks (stage 8). Of the hands: their sway, their being drawn over the level (they go into a wall stood
     against), and the shot's flame, smoke, shells and flash.
   - **Try:** walk round a level: stairs, slopes, doorways, jumping onto and off things,
     crouching under them. F2 flies, F3 flies through walls. L switches the torch: try it
     indoors and at night, with and without path tracing. `2` or `3` takes out the pistol
     or the rifle (Call of Pripyat starts you with both): it should sit as it does in the
-    game, come up and go down, kick when fired and be reloaded with `R`.
+    game, come up and go down, kick when fired and be reloaded with `R`; the right mouse
+    button should bring its sights to the middle of the view.
 - **Stage 5, the sound (19 and 20 November):** checked by the tests and the game's log on real levels, not yet by ear.
   - In the core (`noolith-game::sound`): where a game sound's file is, the decoded sounds
     kept within 256 MB, a 3D sound's fade between X-Ray's minimum and maximum distances, and
@@ -374,7 +377,8 @@ the level's player start, or on the ground nearest the middle of a level that ha
 `--screenshot <file.png>` saves a screenshot of the level (or of the menu, with no level
 given) some seconds after it shows, once no shader is still compiling, and quits;
 `--torch` starts with the torch switched on, for the screenshots, and `--weapon <slot>`
-with a slot's weapon in hand (2 the pistol, 3 the rifle); `--fire` holds its trigger.
+with a slot's weapon in hand (2 the pistol, 3 the rifle); `--fire` holds its trigger
+and `--aim` aims it.
 
 `--character <model>[,<motion>]` puts a skinned model 3 m in front of the player start,
 playing a motion or its idle (Unreal's `noolith.SpawnCharacter`).

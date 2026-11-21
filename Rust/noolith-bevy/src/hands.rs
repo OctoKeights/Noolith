@@ -28,8 +28,8 @@
 //! they are drawn as X-Ray's are (see `follow_view`).
 //!
 //! Still to come: the muzzle's flame, smoke and shells (with the particles,
-//! stage 8), the hands' sway, the weapon brought to the eye when aiming, and
-//! the hands drawn over the level (they go into a wall stood against).
+//! stage 8), the hands' sway, and the hands drawn over the level (they go
+//! into a wall stood against).
 
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -40,7 +40,7 @@ use bevy::prelude::*;
 
 use noolith_data::game::player_hud::{HudItemDesc, HudMeasures, PlayerHud};
 use noolith_data::game::weapon::WeaponParams;
-use noolith_data::level_spawn::xray_angles_to_unreal;
+use noolith_data::level_spawn::{xray_angles_to_unreal, xray_rotations_to_unreal};
 use noolith_game::animation::{Animator, Skeleton};
 use noolith_game::player as rules;
 use noolith_script::player::PlayerGame;
@@ -393,6 +393,15 @@ fn sync_hands(
         })
         .unwrap_or(true);
     let (in_view, on_anchor) = placing(&hud.measures(wide), current.monolithic);
+    // Aiming brings the hands up, so that the sights come to the eye
+    // (`CWeapon::UpdateHudAdditonal`: the view, then the move to aim, then
+    // the hands' own place).
+    let in_view = if current.monolithic {
+        in_view
+    } else {
+        let (position, rotation) = hud.aim_offset(wide);
+        space::instance(&xray_rotations_to_unreal(&rotation, &position)) * in_view
+    };
 
     if hands.loaded.as_deref() != Some(current.section.as_str()) {
         hands.hide(&mut commands);
@@ -522,12 +531,16 @@ fn sync_hands(
         }
         return;
     }
+    // Where they are now: the hands move as they come up to aim, and both
+    // are placed anew when the screen's shape changes.
+    let root = hands.hands.or(hands.item);
+    if let Some(mut place) = root.and_then(|root| placed.get_mut(root).ok())
+        && *place != in_view
+    {
+        *place = in_view;
+    }
     if wide != hands.wide {
         hands.wide = wide;
-        let root = hands.hands.or(hands.item);
-        if let Some(mut place) = root.and_then(|root| placed.get_mut(root).ok()) {
-            *place = in_view;
-        }
         if let Some(mut place) = hands
             .item
             .filter(|_| hands.hands.is_some())
@@ -627,6 +640,7 @@ mod tests {
             hands_orientation: [0.0; 3],
             item_position: [0.0, 0.2, 0.0],
             item_orientation: [0.0; 3],
+            ..HudMeasures::default()
         };
         let (in_view, on_anchor) = placing(&measures, false);
         assert!((in_view.translation - Vec3::new(0.1, 0.0, 0.0)).length() < 1e-5);
