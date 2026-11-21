@@ -50,7 +50,7 @@ use crate::level::{self, LevelPart, Rendering};
 use crate::loading::LevelChoice;
 use crate::materials::{self, DrawSettings, Drawn, MaterialAssets};
 use crate::models::{self, AnimatedModel, Animates};
-use crate::player::follow_player;
+use crate::player::{Player, follow_player};
 use crate::scene::{self, Look, ModelScene};
 use crate::shell::Shell;
 use crate::{AppState, space};
@@ -319,6 +319,17 @@ fn hidden_bones(
     Some(hidden)
 }
 
+/// A move in X-Ray's space along the axes of a view looking `view`'s way
+/// (X-Ray's camera: i to the right, level; j up; k ahead), as Bevy's view
+/// has them: x right, y up, ahead along -z.
+fn view_axes(view: [f32; 3], offset: [f32; 3]) -> Vec3 {
+    let ahead = Vec3::from_array(view);
+    let right = Vec3::Y.cross(ahead).try_normalize().unwrap_or(Vec3::X);
+    let up = ahead.cross(right);
+    let offset = Vec3::from_array(offset);
+    Vec3::new(offset.dot(right), offset.dot(up), -offset.dot(ahead))
+}
+
 /// How a model of the hands' is put on: where from its parent, whether its
 /// root bone is held there, and the bones of it that aren't shown.
 struct Placed<'a> {
@@ -369,7 +380,8 @@ fn sync_hands(
     mut assets: HandAssets,
     cameras: Query<&Projection, (With<Camera3d>, With<LevelPart>)>,
     mut animated: Query<&mut AnimatedModel>,
-    mut placed: Query<&mut Transform>,
+    mut placed: Query<&mut Transform, Without<Player>>,
+    (time, players): (Res<Time>, Query<&Player>),
 ) {
     let Some(game) = game else { return };
     let hands = &mut *hands;
@@ -411,6 +423,15 @@ fn sync_hands(
     } else {
         let (position, rotation) = hud.aim_offset(wide);
         space::instance(&xray_rotations_to_unreal(&rotation, &position)) * in_view
+    };
+    // Before both, the sway: the view's place moved as the hands lag behind
+    // its turns (`update_inertion`), along the view's own axes.
+    let in_view = match players.single() {
+        Ok(player) => {
+            let sway = hud.sway(player.rules.view(), time.delta_secs());
+            Transform::from_translation(view_axes(player.rules.view(), sway)) * in_view
+        }
+        Err(_) => in_view,
     };
 
     if hands.loaded.as_deref() != Some(current.section.as_str()) {
@@ -796,6 +817,19 @@ mod tests {
         let (in_view, on_anchor) = placing(&measures, true);
         assert!((in_view.translation - Vec3::new(0.0, 0.2, 0.0)).length() < 1e-5);
         assert_eq!(on_anchor, Transform::IDENTITY);
+    }
+
+    #[test]
+    fn a_sway_is_along_the_views_axes() {
+        // Looking along X-Ray's z: its x is the view's right, z ahead.
+        let local = view_axes([0.0, 0.0, 1.0], [0.1, 0.2, 0.3]);
+        assert!((local - Vec3::new(0.1, 0.2, -0.3)).length() < 1e-6);
+        // Looking along X-Ray's x: its -z is the view's right.
+        let local = view_axes([1.0, 0.0, 0.0], [0.0, 0.0, -0.1]);
+        assert!(
+            (local - Vec3::new(0.1, 0.0, 0.0)).length() < 1e-6,
+            "{local}"
+        );
     }
 
     #[test]
