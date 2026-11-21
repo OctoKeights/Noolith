@@ -34,6 +34,8 @@
 //!   and when a footstep falls;
 //! - [`torch`]: the player's torch as the game defines it, its beam lagging
 //!   the view.
+//! - [`bullets`]: the bullets in flight, what each meets and what it does
+//!   there.
 //!
 //! Stage 5, the sound:
 //!
@@ -44,6 +46,7 @@
 #![forbid(unsafe_code)]
 
 pub mod animation;
+pub mod bullets;
 pub mod collision;
 pub mod environment;
 pub mod games;
