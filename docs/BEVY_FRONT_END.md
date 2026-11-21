@@ -87,9 +87,9 @@ Lines are those of the Unreal files on `unreal-last`, headers included.
 | `NoolithItems` | 388 | Items lying in the level, picked up and dropped | `items.rs` (the level's own, picked up: done; dropped and thrown-out ones with the UI and the anomalies, stages 7 and 6) | 4 |
 | `NoolithCombat` | 512 | The health of people and monsters; bullets flown as traces; deaths | `noolith-game::bullets`, `bullets.rs` (the bullets, done); the health and the deaths with the people, stage 6 | 4 |
 | `NoolithSound` | 936 | Decoded `.ogg` as 3D sounds; footsteps; reverb from `level.snd_env` or the space around | `noolith-game::sound`, `::reverb`, `sound.rs` (done; the reverb is Noolith's own, as Bevy's audio has none) | 5 |
-| `NoolithScripting`, `NoolithScriptEngine` (NoolithScript) | 2,790 | The script engine per game; a new game at level load; the actor's binder every frame; the weapon, hands and UI through the engine | `scripts`, on `noolith-script` (LuaJIT in the build) | 6 |
+| `NoolithScripting`, `NoolithScriptEngine` (NoolithScript) | 2,790 | The script engine per game; a new game at level load; the actor's binder every frame; the weapon, hands and UI through the engine | `scripts.rs`, on `noolith-script` (LuaJIT in the build): the engine, the new game and the actor done; the UI with stage 7 | 6 |
 | `NoolithScriptEffects` | 389 | The scripts' `sound_object` and `particles_object` | `scripts` | 6 |
-| `NoolithPopulation`, `NoolithServerEntities` | 1,200 | The game's config and characters; A-Life objects online as models walking the level graph | `population` | 6 |
+| `NoolithPopulation`, `NoolithServerEntities` | 1,200 | The game's config and characters; A-Life objects online as models walking the level graph | `people.rs` (online, walking, the dead as corpses: done; their health to come) | 6 |
 | `NoolithAnomalies` | 881 | Zones with their particles, sounds, lights and blowouts | `anomalies` | 6 |
 | `NoolithGameUi` | 1,544 | X-Ray's UI drawn from the core's draw list; mouse and keys; videos; saved games; the games' main menu, HUD, PDA, inventory | `game_ui` | 7 |
 | `NoolithParticles`, `NoolithGpuParticles`, `NoolithParticles.usf` | 3,629 | `particles.xr` effects simulated on the GPU (or the CPU) and drawn as sprites | `particles`: the core's CPU simulation first, then a compute shader | 8 |
@@ -331,6 +331,19 @@ When the game no longer needs the comparisons with the C++, the C++ core goes (S
     the files with the configs kept once read, the scripts' clock, the game's time from
     alife.ltx's start date and the films' lengths, which `noolith-ffi`'s host did. What the
     front end shows and plays it asks of the front end's own host.
+  - A-Life's people and monsters (`people.rs`): each that comes online round the player is
+    its model, a few a frame, put on the floor where it comes online and then where the
+    simulation walks it, walking, running or standing. A dead one is X-Ray's corpse, its
+    model limp on its bones' physics; Unreal played a death motion on it, the first by name,
+    which left stalkers standing and monsters in their bind pose. The core's `play_death`
+    now tries a stalker's `norm_death_*`, then `stand_die_*`, then `death_*`, for those
+    killed later. The models read while the level is played (the hands', the people's) are
+    one library (`models::RuntimeModels`). On Zaton's start: the corpses of the story's
+    scenes at once, and the squads walking near within a minute.
+  - Still to come: their health and bullets hitting them, talking to them and searching
+    the dead (stage 7), the anomalies, and the scripts' sounds and particles. The people's
+    models are read on the main thread when they first come online (80 to 370 ms each), as
+    Unreal's were: a hitch each time, to move to a thread.
   - Until the games' UI is drawn (stage 7), the keys don't go through it: the weapon's keys
     reach the actor by the game's default bindings, and the inventory, PDA and the rest
     don't open (they'd take the keys, unseen).

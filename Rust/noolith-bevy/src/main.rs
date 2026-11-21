@@ -45,6 +45,7 @@ mod loading;
 mod materials;
 mod menu;
 mod models;
+mod people;
 mod physics;
 mod player;
 mod scene;
@@ -86,6 +87,7 @@ use loading::{LevelChoice, LoadingPlugin, StartCharacter};
 use materials::MaterialsPlugin;
 use menu::MenuPlugin;
 use models::ModelsPlugin;
+use people::PeoplePlugin;
 use physics::PhysicObjectsPlugin;
 use player::PlayerPlugin;
 use scripts::ScriptsPlugin;
@@ -343,6 +345,7 @@ fn main() -> AppExit {
             BulletsPlugin,
             ItemsPlugin,
             ScriptsPlugin,
+            PeoplePlugin,
         ))
         .insert_resource(StartWeapon {
             slot: options.weapon,

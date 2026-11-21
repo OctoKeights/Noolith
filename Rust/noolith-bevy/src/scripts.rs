@@ -43,6 +43,8 @@ use crate::{AppState, space};
 
 /// The actor's object id, as X-Ray's actor always has.
 const ACTOR: u16 = 0;
+/// How often the debug log has what A-Life holds (ms of the scripts' clock).
+const ALIFE_REPORT: u32 = 30_000;
 
 /// What the host asks of the front end, and what the scripts asked for.
 #[derive(Default)]
@@ -108,15 +110,15 @@ impl Host for BevyFront {
 /// one thread, so only the main thread's systems have it.
 pub struct Scripts {
     pub engine: Engine,
-    clock: Rc<GameClock>,
+    pub clock: Rc<GameClock>,
     front: Rc<Front>,
     /// The actor's object has been brought onto the level.
     actor: bool,
     /// The game has A-Life, and it's on: the people and monsters are its.
-    alife: bool,
+    pub alife: bool,
     /// Its people and monsters coming onto the level and leaving it, in
     /// order, not yet done.
-    switches: VecDeque<ALifeSwitch>,
+    pub switches: VecDeque<ALifeSwitch>,
 }
 
 /// Whether the player's controls are on: the scripts turn them off for
@@ -370,6 +372,12 @@ fn run_scripts(
     // and monsters coming and going are noted, to be done a few a frame.
     if scripts.alife {
         scripts.engine.update_alife(scripts.clock.delta_ms());
+        // What the simulation holds, now and then, for the debug log
+        // (`noolith.ALifeReport`).
+        let now = scripts.clock.now();
+        if now / ALIFE_REPORT != now.saturating_sub(scripts.clock.delta_ms()) / ALIFE_REPORT {
+            debug!("Noolith: A-Life: {}", scripts.engine.describe_alife());
+        }
         let switches: Vec<ALifeSwitch> = scripts
             .engine
             .alife_switches

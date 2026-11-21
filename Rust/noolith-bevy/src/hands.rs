@@ -31,11 +31,8 @@
 //! Still to come: the muzzle's flame, smoke and shells (with the particles,
 //! stage 8), and the hands' sway.
 
-use std::collections::HashMap;
 use std::rc::Rc;
-use std::sync::Arc;
 
-use bevy::mesh::skinning::SkinnedMeshInverseBindposes;
 use bevy::prelude::*;
 
 use noolith_data::game::player_hud::{HudItemDesc, HudMeasures, PlayerHud};
@@ -48,10 +45,11 @@ use noolith_script::player::PlayerGame;
 use crate::game::{Game, GameFrame, WeaponFrame};
 use crate::level::{self, LevelPart, Rendering};
 use crate::loading::LevelChoice;
-use crate::materials::{self, DrawSettings, Drawn, MaterialAssets};
-use crate::models::{self, AnimatedModel, Animates};
+use crate::materials::{DrawSettings, MaterialAssets};
+use crate::models::{
+    self, AnimatedModel, Animates, ModelAssets, Placing, RuntimeModel, RuntimeModels,
+};
 use crate::player::{Player, follow_player};
-use crate::scene::{self, Look, ModelScene};
 use crate::shell::Shell;
 use crate::{AppState, space};
 
@@ -65,21 +63,9 @@ const WIDE_SCREEN: f32 = 1.4;
 /// eye), which a wall can't come into.
 pub const HANDS_NEAR: f32 = 0.2;
 
-/// A model of the hands or of an item, read and given to Bevy.
-struct HandModel {
-    scene: ModelScene,
-    meshes: Vec<Handle<Mesh>>,
-    images: Vec<Handle<Image>>,
-    looks: Vec<Look>,
-    bindposes: Handle<SkinnedMeshInverseBindposes>,
-}
-
 /// What is in the player's hands on screen.
 #[derive(Resource, Default)]
 struct Hands {
-    /// The models read so far, by the name the configs give them; `None` for
-    /// one that couldn't be read.
-    models: HashMap<String, Option<Arc<HandModel>>>,
     /// The hud section of the item whose models are on.
     loaded: Option<String>,
     /// Whether they could be put on.
@@ -229,61 +215,7 @@ fn play_motion(
 }
 
 /// The assets the hands' models become.
-#[derive(bevy::ecs::system::SystemParam)]
-struct HandAssets<'w> {
-    meshes: ResMut<'w, Assets<Mesh>>,
-    images: ResMut<'w, Assets<Image>>,
-    bindposes: ResMut<'w, Assets<SkinnedMeshInverseBindposes>>,
-    materials: MaterialAssets<'w>,
-}
-
 impl Hands {
-    /// A model by the name the configs give it, read the first time.
-    fn model(
-        &mut self,
-        choice: &LevelChoice,
-        name: &str,
-        assets: &mut HandAssets,
-    ) -> Option<Arc<HandModel>> {
-        if let Some(known) = self.models.get(name) {
-            return known.clone();
-        }
-        let started = std::time::Instant::now();
-        let model = match scene::load_model(&choice.game_dir, name) {
-            Ok(loaded) => {
-                for problem in &loaded.problems {
-                    warn!("Noolith: {problem}");
-                }
-                let bindposes = models::inverse_bindposes(&loaded.model.skeleton);
-                Some(Arc::new(HandModel {
-                    meshes: loaded
-                        .meshes
-                        .into_iter()
-                        .map(|mesh| assets.meshes.add(mesh))
-                        .collect(),
-                    images: loaded
-                        .images
-                        .into_iter()
-                        .map(|image| assets.images.add(image))
-                        .collect(),
-                    looks: loaded.looks,
-                    bindposes: assets.bindposes.add(bindposes),
-                    scene: loaded.model,
-                }))
-            }
-            Err(problem) => {
-                warn!("Noolith: hud model {name}: {problem}");
-                None
-            }
-        };
-        debug!(
-            "Noolith: hud model {name} read in {:.0} ms",
-            started.elapsed().as_secs_f32() * 1000.0
-        );
-        self.models.insert(name.to_owned(), model.clone());
-        model
-    }
-
     /// Takes the models off (`Hide`).
     fn hide(&mut self, commands: &mut Commands) {
         if let Some(view) = self.view.take() {
@@ -335,40 +267,26 @@ fn view_axes(view: [f32; 3], offset: [f32; 3]) -> Vec3 {
     Vec3::new(offset.dot(right), offset.dot(up), -offset.dot(ahead))
 }
 
-/// How a model of the hands' is put on: where from its parent, whether its
-/// root bone is held there, and the bones of it that aren't shown.
-struct Placed<'a> {
-    place: Transform,
-    hold_root: bool,
-    hidden: &'a [usize],
-}
-
-/// Spawns a model of the hands' with its animator, already in its motion.
-/// Returns it and its bones.
+/// Spawns a model of the hands' with its animator, already in its motion,
+/// casting no shadow (nor did Unreal's). Returns it and its bones.
+#[allow(clippy::too_many_arguments)]
 fn spawn_model(
     commands: &mut Commands,
-    model: &HandModel,
+    model: &RuntimeModel,
     animator: Animator,
-    placed: Placed,
+    place: Transform,
+    hold_root: bool,
+    hidden: &[usize],
     settings: &DrawSettings,
     materials: &mut MaterialAssets,
 ) -> (Entity, Vec<Entity>) {
-    let looks: Vec<Drawn> = model
-        .looks
-        .iter()
-        .map(|look| materials::draw(look, &model.images, settings, materials))
-        .collect();
-    let entity = commands.spawn((placed.place, Visibility::default())).id();
-    let drawing = models::Drawing {
-        meshes: &model.meshes,
-        looks: &looks,
-        bindposes: &model.bindposes,
+    let placing = Placing {
+        place,
         shadows: false,
-        hold_root: placed.hold_root,
-        hidden: placed.hidden,
+        hold_root,
+        hidden,
     };
-    let joints = models::build(commands, entity, &model.scene, animator, &drawing);
-    (entity, joints)
+    models::spawn_runtime(commands, model, animator, placing, settings, materials)
 }
 
 /// A frame of the hands (`Sync`): what the game's hud holds is shown, its
@@ -382,7 +300,8 @@ fn sync_hands(
     shell: Res<Shell>,
     rendering: Res<Rendering>,
     mut hands: ResMut<Hands>,
-    mut assets: HandAssets,
+    mut assets: ModelAssets,
+    mut library: ResMut<RuntimeModels>,
     cameras: Query<&Projection, (With<Camera3d>, With<LevelPart>)>,
     mut animated: Query<&mut AnimatedModel>,
     mut placed: Query<&mut Transform, Without<Player>>,
@@ -444,7 +363,8 @@ fn sync_hands(
         hands.loaded = Some(current.section.clone());
         hands.wide = wide;
         // The item's model, and the hands' unless they are part of it.
-        let item = hands.model(&choice, &current.visual, &mut assets);
+        let game_dir = &choice.game_dir;
+        let item = library.get(game_dir, &current.visual, "hud model", &mut assets);
         let arms = if current.monolithic {
             None
         } else if hud.hands_visual().is_empty() {
@@ -452,7 +372,7 @@ fn sync_hands(
             None
         } else {
             let name = hud.hands_visual().to_owned();
-            hands.model(&choice, &name, &mut assets)
+            library.get(game_dir, &name, "hands model", &mut assets)
         };
         let Some(item) = item.filter(|_| current.monolithic || arms.is_some()) else {
             // The models couldn't be read: the motions still run their course
@@ -461,7 +381,7 @@ fn sync_hands(
             hud.set_motion_length(0.0);
             return;
         };
-        let animator = |model: &HandModel| {
+        let animator = |model: &RuntimeModel| {
             Animator::new(model.scene.skeleton.clone(), model.scene.sets.clone())
         };
         let mut item_animator = animator(&item);
@@ -512,11 +432,9 @@ fn sync_hands(
                     &mut commands,
                     &arms,
                     arms_animator,
-                    Placed {
-                        place: in_view,
-                        hold_root: false,
-                        hidden: &[],
-                    },
+                    in_view,
+                    false,
+                    &[],
                     &settings,
                     materials,
                 );
@@ -525,11 +443,9 @@ fn sync_hands(
                     &mut commands,
                     &item,
                     item_animator,
-                    Placed {
-                        place: on_anchor,
-                        hold_root: true,
-                        hidden: &hands.hidden,
-                    },
+                    on_anchor,
+                    true,
+                    &hands.hidden,
                     &settings,
                     materials,
                 );
@@ -545,11 +461,9 @@ fn sync_hands(
                     &mut commands,
                     &item,
                     item_animator,
-                    Placed {
-                        place: in_view,
-                        hold_root: false,
-                        hidden: &hands.hidden,
-                    },
+                    in_view,
+                    false,
+                    &hands.hidden,
                     &settings,
                     materials,
                 );

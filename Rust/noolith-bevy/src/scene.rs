@@ -139,6 +139,8 @@ pub struct ModelScene {
     pub parts: Vec<(usize, usize)>,
     pub skeleton: Arc<Skeleton>,
     pub sets: Vec<Arc<AnimSet>>,
+    /// Its bounds in its own space (cm), for X-Ray's box round it.
+    pub bounds: ([f32; 3], [f32; 3]),
 }
 
 /// One animated model of the scene, where it stands, and the motion it
@@ -628,6 +630,7 @@ impl Builder<'_> {
             parts: parts.pieces,
             skeleton: Arc::new(Skeleton::of(&parts.bones)),
             sets,
+            bounds: parts.bounds.unwrap_or_default(),
         })
     }
 }

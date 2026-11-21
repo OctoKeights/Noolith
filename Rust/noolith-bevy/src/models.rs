@@ -14,14 +14,19 @@
 //! meshes that keep their shape), so an animated model is drawn and lit but
 //! casts no shadow under it; under Bevy's own lighting it does.
 
+use std::collections::HashMap;
+use std::path::Path;
+use std::sync::Arc;
+
+use bevy::ecs::system::SystemParam;
 use bevy::light::NotShadowCaster;
 use bevy::mesh::skinning::{SkinnedMesh, SkinnedMeshInverseBindposes};
 use bevy::prelude::*;
 use noolith_game::animation::{Animator, Key, Skeleton};
 
 use crate::level::LevelPart;
-use crate::materials::{Drawn, Raster};
-use crate::scene::{ModelScene, PlacedModel};
+use crate::materials::{DrawSettings, Drawn, MaterialAssets, Raster};
+use crate::scene::{self, Look, ModelScene, PlacedModel};
 use crate::{AppState, space};
 
 /// An animated model: what it plays, its bones in the skeleton's order, and
@@ -64,11 +69,130 @@ pub struct ModelsPlugin;
 
 impl Plugin for ModelsPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(
-            Update,
-            animate.in_set(Animates).run_if(in_state(AppState::Playing)),
-        );
+        app.init_resource::<RuntimeModels>()
+            .add_systems(
+                Update,
+                animate.in_set(Animates).run_if(in_state(AppState::Playing)),
+            )
+            .add_systems(
+                OnExit(AppState::Playing),
+                |mut models: ResMut<RuntimeModels>| models.0.clear(),
+            );
     }
+}
+
+/// A skinned model read while the level is played (the hands and what's in
+/// them, the people and monsters coming online), given to Bevy.
+pub struct RuntimeModel {
+    pub scene: ModelScene,
+    pub meshes: Vec<Handle<Mesh>>,
+    pub images: Vec<Handle<Image>>,
+    pub looks: Vec<Look>,
+    pub bindposes: Handle<SkinnedMeshInverseBindposes>,
+}
+
+/// The models read while the level is played, by the name the game gives
+/// them; `None` for one that couldn't be read. They go with the level.
+#[derive(Resource, Default)]
+pub struct RuntimeModels(HashMap<String, Option<Arc<RuntimeModel>>>);
+
+/// The assets a model read while the level is played becomes.
+#[derive(SystemParam)]
+pub struct ModelAssets<'w> {
+    pub meshes: ResMut<'w, Assets<Mesh>>,
+    images: ResMut<'w, Assets<Image>>,
+    bindposes: ResMut<'w, Assets<SkinnedMeshInverseBindposes>>,
+    pub materials: MaterialAssets<'w>,
+}
+
+impl RuntimeModels {
+    /// A converted game's model by the name the game gives it
+    /// ("actors\\stalker_neutral\\stalker_neutral_1"), read the first time
+    /// (`UNoolithSkeletalSubsystem::LoadSkeletalMesh` and `LoadAnimSets`). A
+    /// model that can't be read is said once (as `what`).
+    pub fn get(
+        &mut self,
+        game_dir: &Path,
+        name: &str,
+        what: &str,
+        assets: &mut ModelAssets,
+    ) -> Option<Arc<RuntimeModel>> {
+        if let Some(known) = self.0.get(name) {
+            return known.clone();
+        }
+        let started = std::time::Instant::now();
+        let model = match scene::load_model(game_dir, name) {
+            Ok(loaded) => {
+                for problem in &loaded.problems {
+                    warn!("Noolith: {problem}");
+                }
+                let bindposes = inverse_bindposes(&loaded.model.skeleton);
+                Some(Arc::new(RuntimeModel {
+                    meshes: loaded
+                        .meshes
+                        .into_iter()
+                        .map(|mesh| assets.meshes.add(mesh))
+                        .collect(),
+                    images: loaded
+                        .images
+                        .into_iter()
+                        .map(|image| assets.images.add(image))
+                        .collect(),
+                    looks: loaded.looks,
+                    bindposes: assets.bindposes.add(bindposes),
+                    scene: loaded.model,
+                }))
+            }
+            Err(problem) => {
+                warn!("Noolith: {what} {name}: {problem}");
+                None
+            }
+        };
+        debug!(
+            "Noolith: {what} {name} read in {:.0} ms",
+            started.elapsed().as_secs_f32() * 1000.0
+        );
+        self.0.insert(name.to_owned(), model.clone());
+        model
+    }
+}
+
+/// How a model read while the level is played is put on: where, whether it
+/// casts shadows, whether its root bone is held there, and the bones of it
+/// that aren't shown (see [`Drawing`]).
+pub struct Placing<'a> {
+    pub place: Transform,
+    pub shadows: bool,
+    pub hold_root: bool,
+    pub hidden: &'a [usize],
+}
+
+/// Spawns a model read while the level is played, with its animator, its
+/// looks drawn as the level's are now. Returns it and its bones.
+pub fn spawn_runtime(
+    commands: &mut Commands,
+    model: &RuntimeModel,
+    animator: Animator,
+    placing: Placing,
+    settings: &DrawSettings,
+    materials: &mut MaterialAssets,
+) -> (Entity, Vec<Entity>) {
+    let looks: Vec<Drawn> = model
+        .looks
+        .iter()
+        .map(|look| crate::materials::draw(look, &model.images, settings, materials))
+        .collect();
+    let entity = commands.spawn((placing.place, Visibility::default())).id();
+    let drawing = Drawing {
+        meshes: &model.meshes,
+        looks: &looks,
+        bindposes: &model.bindposes,
+        shadows: placing.shadows,
+        hold_root: placing.hold_root,
+        hidden: placing.hidden,
+    };
+    let joints = build(commands, entity, &model.scene, animator, &drawing);
+    (entity, joints)
 }
 
 /// A bone's transform in its parent, in Bevy's space.
