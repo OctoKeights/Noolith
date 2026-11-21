@@ -44,6 +44,7 @@ use crate::lamps;
 use crate::loading::LevelChoice;
 use crate::materials::{self, DrawSettings, Drawn, MaterialAssets, Raster};
 use crate::models;
+use crate::physics::{self, PhysicModel, PlacedPhysic};
 use crate::player::LevelStart;
 use crate::scene::{LevelScene, Look, ModelScene, Piece, PlacedModel};
 use crate::shell::Shell;
@@ -96,6 +97,11 @@ struct LevelData {
     models: Vec<ModelScene>,
     bindposes: Vec<Handle<SkinnedMeshInverseBindposes>>,
     animated: Vec<PlacedModel>,
+    /// The models the physics moves, their bind poses (for those with a
+    /// skeleton), and each object of them.
+    physic_models: Vec<PhysicModel>,
+    physic_bindposes: Vec<Option<Handle<SkinnedMeshInverseBindposes>>>,
+    physic: Vec<PlacedPhysic>,
     lights: Vec<LevelLight>,
     sun: Vec3,
     min: Vec3,
@@ -260,6 +266,14 @@ fn take_level(
         .iter()
         .map(|model| bindpose_assets.add(models::inverse_bindposes(&model.skeleton)))
         .collect();
+    let physic_bindposes = scene
+        .physic_models
+        .iter()
+        .map(|model| {
+            let skeleton = model.skeleton.as_ref()?;
+            Some(bindpose_assets.add(models::inverse_bindposes(skeleton)))
+        })
+        .collect();
     commands.insert_resource(LevelData {
         images,
         meshes,
@@ -268,6 +282,9 @@ fn take_level(
         models: scene.models,
         bindposes,
         animated: scene.animated,
+        physic_models: scene.physic_models,
+        physic_bindposes,
+        physic: scene.physic,
         lights: scene.lights,
         sun: scene.sun,
         min: scene.min,
@@ -371,6 +388,27 @@ fn spawn_level(
             &data.meshes,
             &looks,
             &data.bindposes[placed.model],
+        );
+    }
+    for object in &data.physic {
+        let drawing = physics::Drawing {
+            meshes: &data.meshes,
+            looks: &looks,
+            bindposes: data.physic_bindposes[object.model].as_ref(),
+            raster,
+            lamp_intensity: shell.settings.get("noolith.LampIntensity"),
+            lamp_shadows: shell.settings.is_on("noolith.LampShadows"),
+        };
+        let mut light_assets = physics::LightAssets {
+            meshes: &mut mesh_assets,
+            materials: &mut material_assets.standard,
+        };
+        physics::spawn(
+            &mut commands,
+            &data.physic_models[object.model],
+            object,
+            &drawing,
+            &mut light_assets,
         );
     }
     if let Some(grass) = grass.as_mut() {

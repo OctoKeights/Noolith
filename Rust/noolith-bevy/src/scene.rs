@@ -24,11 +24,13 @@ use noolith_game::animation::{AnimSet, AnimSets, ModelIndex, Skeleton, model_key
 use noolith_game::collision::{self, CollisionCell};
 use noolith_game::grass::Grass;
 use noolith_game::materials::{self, Surface, TerrainShaders, TextureIndex};
+use noolith_game::physics::{PhysicsLibrary, Shell};
 use noolith_game::spawn;
 use noolith_game::surfaces::Surfaces;
 use noolith_game::surfaces::read_library;
 
 use crate::grass::GrassScene;
+use crate::physics::{PhysicModel, PlacedPhysic};
 use crate::{space, textures};
 
 /// How a look blends, from the material's blend mode and flags.
@@ -158,6 +160,9 @@ pub struct LevelScene {
     /// The skinned models with motions, and each one placed.
     pub models: Vec<ModelScene>,
     pub animated: Vec<PlacedModel>,
+    /// The models the physics moves, and each object of them.
+    pub physic_models: Vec<PhysicModel>,
+    pub physic: Vec<PlacedPhysic>,
     /// The way the sunlight goes, downwards.
     pub sun: Vec3,
     /// Its lights (the sun and the lamps), as level.json has them.
@@ -663,6 +668,8 @@ pub fn load(
             pieces: Vec::new(),
             models: Vec::new(),
             animated: Vec::new(),
+            physic_models: Vec::new(),
+            physic: Vec::new(),
             sun: sun_direction(sun),
             lights: manifest.lights.clone(),
             grass: None,
@@ -766,23 +773,59 @@ pub fn load(
                 }
             }
         }
-        // What the physics moves (boxes, doors, hanging lamps) stands where
-        // it is until it does: a model's mesh is read once.
-        let mut standing: HashMap<&str, Vec<(usize, usize)>> = HashMap::new();
+        // What the physics moves: boxes, barrels, doors, hanging lamps. A
+        // model with bone physics (or of X-Ray's box type) is read with its
+        // skeleton, once, and its shell built once for each way it's spawned.
+        let library = PhysicsLibrary::read(root);
+        let mut models: HashMap<(&str, bool), usize> = HashMap::new();
+        let mut shells: HashMap<(usize, String), Option<Arc<Shell>>> = HashMap::new();
         for physic in &spawn.physic {
-            if !standing.contains_key(physic.model.as_str()) {
-                let parts = builder.nmesh(root, &format!("{}.nmesh", physic.model));
-                standing.insert(&physic.model, parts.pieces);
+            let bones = library
+                .as_ref()
+                .and_then(|library| library.find(&physic.model));
+            let skinned = bones.is_some() || physic.settings.kind == 0;
+            let key = (physic.model.as_str(), skinned);
+            let model = match models.get(&key) {
+                Some(&model) => model,
+                None => {
+                    let parts = builder.nmesh_as(root, &format!("{}.nmesh", physic.model), skinned);
+                    builder.scene.physic_models.push(PhysicModel {
+                        skeleton: (!parts.bones.is_empty())
+                            .then(|| Arc::new(Skeleton::of(&parts.bones))),
+                        bounds: parts.bounds.unwrap_or_default(),
+                        parts: parts.pieces,
+                    });
+                    models.insert(key, builder.scene.physic_models.len() - 1);
+                    builder.scene.physic_models.len() - 1
+                }
+            };
+            let read = &builder.scene.physic_models[model];
+            if read.parts.is_empty() {
+                continue;
             }
-            let transform = space::instance(&physic.transform);
+            let settings = &physic.settings;
+            let shell = read.skeleton.as_ref().and_then(|skeleton| {
+                let how = format!(
+                    "{}|{}|{:?}",
+                    settings.kind, settings.mass, settings.fixed_bones
+                );
+                shells
+                    .entry((model, how))
+                    .or_insert_with(|| {
+                        Shell::of_model(skeleton, bones, settings, read.bounds).map(Arc::new)
+                    })
+                    .clone()
+            });
             builder.scene.props += 1;
-            for &(mesh, look) in &standing[physic.model.as_str()] {
-                builder.scene.pieces.push(Piece {
-                    mesh,
-                    look,
-                    transform,
-                });
-            }
+            builder.scene.physic.push(PlacedPhysic {
+                model,
+                transform: space::instance(&physic.transform),
+                shell,
+                mass: settings.mass,
+                awake: physic.awake,
+                simulate: physic.simulate,
+                lamp: physic.lamp.clone(),
+            });
         }
         progress("props", groups, groups);
     }

@@ -71,7 +71,7 @@ Lines are those of the Unreal files on `unreal-last`, headers included.
 | `NoolithEnvironment` | 986 | The day cycle and weather: sun, sky light, fog, the games' sky cube maps and clouds, ambient sounds | `noolith-game::environment`, `environment.rs`, `sky.rs`, `fog.rs`, `exposure.rs` (done but for the ambient sounds, which come with the sound) | 2, 5 |
 | `NoolithSurfaces` | 574 | The collision's game materials (what's underfoot); walk-through surfaces removed | `noolith-game::surfaces`, `::collision` (done) | 2, 4 |
 | `NoolithSkeletal` | 1,557 | Skinned meshes from `.nmesh`; `.nanim` motions; X-Ray's blending, partitions, FX motions, root motion | `noolith-game::animation`, `models.rs` (done) | 3 |
-| `NoolithPhysics` | 894 | Bone physics from `physics.json`; physic objects, doors, hanging lamps | `physics`, on Avian | 3 |
+| `NoolithPhysics` | 894 | Bone physics from `physics.json`; physic objects, doors, hanging lamps | `noolith-game::physics`, `physics.rs`, on Avian (done but for breaking joints and the game materials' friction) | 3 |
 | `NoolithCharacter` | 897 | First-person walking, jumping, crouching, sprinting, flying, noclip; held until the level is built | `noolith-game::player`, `player.rs` (done; its hands with theirs) | 4 |
 | `NoolithPlayerHud` | 473 | The hands and the item in them, playing the core's motions | `hud_models` | 4 |
 | `NoolithItems` | 388 | Items lying in the level, picked up and dropped | `items` | 4 |
@@ -188,8 +188,19 @@ When the game no longer needs the comparisons with the C++, the C++ core goes (S
     idle (people and monsters come with the simulation, stage 6).
   - Solari can't trace skinned meshes, so an animated model casts no shadow under it; it
     is drawn and lit. Under Bevy's own lighting it casts one.
-  - Checked by CI: the test level has a skinned post whose idle bends it at its middle.
-  - Still to come: bone physics, physic objects, doors and hanging lamps (`NoolithPhysics`).
+  - Physics (`noolith-game::physics`, `physics.rs`): the level's physic objects and hanging
+    lamps are rigid bodies in Avian. A skeleton model gets X-Ray's shell from the bones'
+    physics in physics.json: a body for each bone with a shape and a joint, hinges, balls and
+    sliders with their limits between them, and the spawn's fixed bones held still (a door's
+    frame, a lamp's hook). Its bones ride on the bodies, and its sections are skinned to
+    them. Other models get X-Ray's box round them. An object that isn't spawned active sleeps
+    until something touches it. A hanging lamp's lights are on its light bones.
+  - Checked by CI: the test level has a skinned post whose idle bends it at its middle, and
+    its crates are physic objects; boxes falling, sleeping and a door's leaf on its hinge
+    are run by Avian without a window (`physics.rs`'s tests).
+  - Still to come: the player pushing things (a door doesn't open when walked into yet: the
+    player is stopped by it), joints that break, the game materials' friction and bounce, and
+    a spot lamp's cone under Solari (its light is a glowing ball there).
   - **Try:** `--character actorsstalker_neutralstalker_neutral_1` puts a stalker in front
     of the player start, in his idle; add `,norm_walk_fwd_0` (or another motion's name)
     for a motion. Monsters are under `monsters`.

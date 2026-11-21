@@ -1,0 +1,779 @@
+//! The level's loose objects, moved by the physics: a box, a barrel, a door
+//! on its hinges, a lamp swinging on its chain (X-Ray's `CPhysicObject` and
+//! `CHangingLamp`). The Unreal part of NoolithPhysics.cpp, on the
+//! `unreal-last` branch: `ANoolithPhysicObject`, and what Unreal's physics
+//! asset was. X-Ray's shell (which bones are bodies, their shapes, joints and
+//! limits) is the core's (`noolith_game::physics`).
+//!
+//! A skeleton model with a shell gets a rigid body for each of the shell's
+//! bodies, with its shapes as one collider, and Avian's joints between them:
+//! a hinge where the joint turns about one axis, a ball where it turns about
+//! more, a slider, or a fixed joint. The model's bones are entities under
+//! the bodies they move with, and its sections are skinned to them
+//! (`models.rs` does the same under an animated model's bones). Other models,
+//! and a skeleton without a shell, get X-Ray's box round the model.
+//!
+//! A hanging lamp's lights are on its light bones, so they swing with it: a
+//! point or spot light under Bevy's own lighting, a glowing ball under Solari
+//! (as the level's lamps, `lamps.rs`).
+//!
+//! Not yet: joints that break, the game materials' friction and bounce, and
+//! a spot lamp's cone under Solari.
+
+use std::sync::Arc;
+
+use avian3d::prelude::{
+    Collider, FixedJoint, JointCollisionDisabled, JointDamping, Mass, PrismaticJoint,
+    RevoluteJoint, RigidBody, SleepBody, SphericalJoint,
+};
+use bevy::light::NotShadowCaster;
+use bevy::mesh::skinning::{SkinnedMesh, SkinnedMeshInverseBindposes};
+use bevy::prelude::*;
+use bevy::solari::prelude::RaytracingMesh3d;
+use noolith_game::animation::{Key, Skeleton};
+use noolith_game::physics::{
+    AxisMotion, BodyShape, HangingLampState, Shell, ShellJoint, bind_pose, lamp, relative,
+};
+
+use crate::lamps;
+use crate::level::LevelPart;
+use crate::materials::{Drawn, Raster};
+use crate::{AppState, space};
+
+/// An object that sleeps until it's touched (X-Ray's physic objects that
+/// aren't spawned active). Avian can only put a body to sleep once it has been
+/// through a step of the physics, so it is marked, and put to sleep after its
+/// first.
+#[derive(Component)]
+struct StartsAsleep;
+
+pub struct PhysicObjectsPlugin;
+
+impl Plugin for PhysicObjectsPlugin {
+    fn build(&self, app: &mut App) {
+        app.add_systems(FixedLast, put_to_sleep);
+    }
+}
+
+/// Puts the objects that start asleep to sleep, after their first step.
+fn put_to_sleep(mut commands: Commands, asleep: Query<Entity, With<StartsAsleep>>) {
+    for body in &asleep {
+        // (A body Avian won't put to sleep just stays awake.)
+        commands.queue_silenced(SleepBody(body));
+        commands.entity(body).remove::<StartsAsleep>();
+    }
+}
+
+/// A model the physics moves: a mesh and look for each section, and its
+/// skeleton if its sections are skinned.
+pub struct PhysicModel {
+    pub parts: Vec<(usize, usize)>,
+    pub skeleton: Option<Arc<Skeleton>>,
+    /// Its bounds in its own space (cm), for X-Ray's box.
+    pub bounds: ([f32; 3], [f32; 3]),
+}
+
+/// One object the physics moves, where it starts.
+pub struct PlacedPhysic {
+    pub model: usize,
+    pub transform: Transform,
+    /// X-Ray's shell of the model's skeleton; without one, a box round it.
+    pub shell: Option<Arc<Shell>>,
+    /// The box's mass (kg).
+    pub mass: f32,
+    /// It starts moving at once (else it sleeps until touched).
+    pub awake: bool,
+    /// The physics moves it (else it only stands in the way).
+    pub simulate: bool,
+    pub lamp: Option<Box<HangingLampState>>,
+}
+
+/// What a model is drawn with here.
+pub struct Drawing<'a> {
+    pub meshes: &'a [Handle<Mesh>],
+    pub looks: &'a [Drawn],
+    pub bindposes: Option<&'a Handle<SkinnedMeshInverseBindposes>>,
+    /// Bevy's own lighting, not Solari's.
+    pub raster: bool,
+    /// The player's Lamp brightness and Lamp shadows.
+    pub lamp_intensity: f32,
+    pub lamp_shadows: bool,
+}
+
+/// A transform of the converter's space in Bevy's.
+fn placed(key: &Key) -> Transform {
+    Transform {
+        translation: space::position(key.translation),
+        rotation: space::rotation(key.rotation),
+        scale: Vec3::ONE,
+    }
+}
+
+/// A box's half sizes along the converter's axes, along Bevy's (m).
+fn half_extents(half: [f32; 3]) -> Vec3 {
+    space::position(half).abs()
+}
+
+/// A body's shapes as one collider, in the body's frame.
+fn collider(shapes: &[BodyShape]) -> Collider {
+    let parts: Vec<(Vec3, Quat, Collider)> = shapes
+        .iter()
+        .map(|shape| match *shape {
+            BodyShape::Box { at, half } => {
+                let size = half_extents(half) * 2.0;
+                let at = placed(&at);
+                (
+                    at.translation,
+                    at.rotation,
+                    Collider::cuboid(size.x, size.y, size.z),
+                )
+            }
+            BodyShape::Sphere { centre, radius } => (
+                space::position(centre),
+                Quat::IDENTITY,
+                Collider::sphere(radius / 100.0),
+            ),
+            BodyShape::Cylinder {
+                centre,
+                direction,
+                half_height,
+                radius,
+            } => (
+                space::position(centre),
+                // Avian's cylinder stands along y.
+                Quat::from_rotation_arc(Vec3::Y, space::direction(direction).normalize()),
+                Collider::cylinder(radius / 100.0, half_height / 50.0),
+            ),
+        })
+        .collect();
+    Collider::compound(parts)
+}
+
+/// The joint's frames' twist axis, in Bevy's space: the converter's x.
+fn twist_axis() -> Vec3 {
+    space::direction([1.0, 0.0, 0.0])
+}
+
+/// Spawns Avian's joint for one of the shell's, between its two bodies.
+fn spawn_joint(commands: &mut Commands, joint: &ShellJoint, parent: Entity, child: Entity) {
+    let anchor = space::position(joint.parent_frame.translation);
+    let (basis1, basis2) = (
+        space::rotation(joint.parent_frame.rotation),
+        space::rotation(joint.frame),
+    );
+    let turning = joint
+        .angular
+        .iter()
+        .filter(|motion| **motion != AxisMotion::Locked)
+        .count();
+    let limit = |motion: AxisMotion| match motion {
+        AxisMotion::Locked => Some(0.01),
+        AxisMotion::Limited(half) => Some(half),
+        AxisMotion::Free => None,
+    };
+    let part = (
+        JointCollisionDisabled,
+        // X-Ray's joint friction holds the joint still with a torque; here
+        // it damps the joint's turning.
+        JointDamping {
+            linear: 0.0,
+            angular: joint.friction,
+        },
+        LevelPart,
+        DespawnOnExit(AppState::Playing),
+    );
+    if let Some(half) = joint.slide {
+        let slider = PrismaticJoint::new(parent, child)
+            .with_slider_axis(twist_axis())
+            .with_local_anchor1(anchor)
+            .with_local_basis1(basis1)
+            .with_local_basis2(basis2)
+            .with_limits(-half / 100.0, half / 100.0);
+        commands.spawn((slider, part));
+    } else if turning == 0 {
+        let fixed = FixedJoint::new(parent, child)
+            .with_local_anchor1(anchor)
+            .with_local_basis1(basis1)
+            .with_local_basis2(basis2);
+        commands.spawn((fixed, part));
+    } else if turning == 1 && joint.angular[0] != AxisMotion::Locked {
+        // A hinge about the frames' x.
+        let mut hinge = RevoluteJoint::new(parent, child)
+            .with_hinge_axis(twist_axis())
+            .with_local_anchor1(anchor)
+            .with_local_basis1(basis1)
+            .with_local_basis2(basis2);
+        if let Some(half) = limit(joint.angular[0]) {
+            hinge = hinge.with_angle_limits(-half, half);
+        }
+        commands.spawn((hinge, part));
+    } else {
+        // A ball: the twist by its own limit, the two swings by the wider of
+        // theirs (Avian's swing limit is a cone).
+        let mut ball = SphericalJoint::new(parent, child)
+            .with_twist_axis(twist_axis())
+            .with_local_anchor1(anchor)
+            .with_local_basis1(basis1)
+            .with_local_basis2(basis2);
+        if let Some(half) = limit(joint.angular[0]) {
+            ball = ball.with_twist_limits(-half, half);
+        }
+        let swing = [limit(joint.angular[1]), limit(joint.angular[2])];
+        if let [Some(a), Some(b)] = swing {
+            ball = ball.with_swing_limits(-a.max(b), a.max(b));
+        }
+        commands.spawn((ball, part));
+    }
+}
+
+/// A piece of a model, drawn with its look.
+fn spawn_part<'a>(
+    commands: &'a mut Commands,
+    drawing: &Drawing,
+    mesh: usize,
+    look: usize,
+) -> EntityCommands<'a> {
+    let drawn = &drawing.looks[look];
+    let mut part = commands.spawn((Mesh3d(drawing.meshes[mesh].clone()), Transform::IDENTITY));
+    match &drawn.raster {
+        Raster::Standard(material) => part.insert(MeshMaterial3d(material.clone())),
+        Raster::Surface(material) => part.insert(MeshMaterial3d(material.clone())),
+        Raster::Terrain(material) => part.insert(MeshMaterial3d(material.clone())),
+        Raster::Water(material) => part.insert(MeshMaterial3d(material.clone())),
+    };
+    if !drawn.casts_shadows {
+        part.insert(NotShadowCaster);
+    }
+    part
+}
+
+/// The kind of body an object's part is.
+fn body_kind(object: &PlacedPhysic, fixed: bool) -> RigidBody {
+    if fixed || !object.simulate {
+        RigidBody::Static
+    } else {
+        RigidBody::Dynamic
+    }
+}
+
+/// Spawns an object with its physics (`ANoolithPhysicObject::Setup`).
+pub fn spawn(
+    commands: &mut Commands,
+    model: &PhysicModel,
+    object: &PlacedPhysic,
+    drawing: &Drawing,
+    light_assets: &mut LightAssets,
+) {
+    match (&object.shell, &model.skeleton, drawing.bindposes) {
+        (Some(shell), Some(skeleton), Some(bindposes)) => {
+            spawn_shell(
+                commands,
+                model,
+                object,
+                shell,
+                skeleton,
+                bindposes,
+                drawing,
+                light_assets,
+            );
+        }
+        _ => spawn_box(commands, model, object, drawing, light_assets),
+    }
+}
+
+/// The meshes and materials a lamp's glowing ball is made of under Solari.
+pub struct LightAssets<'a> {
+    pub meshes: &'a mut Assets<Mesh>,
+    pub materials: &'a mut Assets<StandardMaterial>,
+}
+
+/// A skeleton model with X-Ray's shell.
+#[allow(clippy::too_many_arguments)]
+fn spawn_shell(
+    commands: &mut Commands,
+    model: &PhysicModel,
+    object: &PlacedPhysic,
+    shell: &Shell,
+    skeleton: &Skeleton,
+    bindposes: &Handle<SkinnedMeshInverseBindposes>,
+    drawing: &Drawing,
+    light_assets: &mut LightAssets,
+) {
+    let bind = bind_pose(skeleton);
+    let part = || (LevelPart, DespawnOnExit(AppState::Playing));
+    // The bodies, each where its bone is in the bind pose.
+    let bodies: Vec<Entity> = shell
+        .bodies
+        .iter()
+        .map(|body| {
+            let mut entity = commands.spawn((
+                body_kind(object, body.fixed),
+                collider(&body.shapes),
+                Mass(body.mass),
+                object.transform * placed(&bind[body.bone]),
+                Visibility::default(),
+                part(),
+            ));
+            if !object.awake && body_kind(object, body.fixed) == RigidBody::Dynamic {
+                entity.insert(StartsAsleep);
+            }
+            entity.id()
+        })
+        .collect();
+    for joint in &shell.joints {
+        spawn_joint(commands, joint, bodies[joint.parent], bodies[joint.body]);
+    }
+    // The bones: each under the body it moves with, where it is in that
+    // body's bone; one that moves with none stays where the object stood.
+    let stays = commands
+        .spawn((object.transform, Visibility::default(), part()))
+        .id();
+    let joints: Vec<Entity> = (0..skeleton.len())
+        .map(|bone| {
+            let (parent, local) = match shell.body_of_bone[bone] {
+                Some(body) => (
+                    bodies[body],
+                    relative(&bind[bone], &bind[shell.bodies[body].bone]),
+                ),
+                None => (stays, bind[bone]),
+            };
+            let entity = commands.spawn((placed(&local), Visibility::default())).id();
+            commands.entity(parent).add_child(entity);
+            entity
+        })
+        .collect();
+    // The sections, skinned to the bones. A skinned mesh is drawn where its
+    // bones are; it is put under the first body, where the model was, so that
+    // what's in view is judged from where it has got to.
+    let under = placed(&bind[shell.bodies[0].bone])
+        .compute_affine()
+        .inverse();
+    for &(mesh, look) in &model.parts {
+        let section = spawn_part(commands, drawing, mesh, look)
+            .insert((
+                Transform::from_matrix(Mat4::from(under)),
+                SkinnedMesh {
+                    inverse_bindposes: bindposes.clone(),
+                    joints: joints.clone(),
+                },
+            ))
+            .id();
+        commands.entity(bodies[0]).add_child(section);
+    }
+    if let Some(lamp) = &object.lamp {
+        let on_bone = |name: &str| {
+            let name = name.to_lowercase();
+            skeleton
+                .names
+                .iter()
+                .position(|bone| *bone == name)
+                .map_or(bodies[0], |bone| joints[bone])
+        };
+        spawn_lamp_lights(commands, lamp, &on_bone, drawing, light_assets);
+    }
+}
+
+/// X-Ray's box shell: the model's bounding box, for a model without a
+/// skeleton or without bone shapes (`SetupStatic`).
+fn spawn_box(
+    commands: &mut Commands,
+    model: &PhysicModel,
+    object: &PlacedPhysic,
+    drawing: &Drawing,
+    light_assets: &mut LightAssets,
+) {
+    let (min, max) = model.bounds;
+    let centre = space::position([0, 1, 2].map(|i| (min[i] + max[i]) / 2.0));
+    let size =
+        (half_extents([0, 1, 2].map(|i| (max[i] - min[i]) / 2.0)) * 2.0).max(Vec3::splat(0.01));
+    let mut body = commands.spawn((
+        body_kind(object, false),
+        Collider::compound(vec![(
+            centre,
+            Quat::IDENTITY,
+            Collider::cuboid(size.x, size.y, size.z),
+        )]),
+        Mass(if object.mass > 0.0 { object.mass } else { 10.0 }),
+        object.transform,
+        Visibility::default(),
+        LevelPart,
+        DespawnOnExit(AppState::Playing),
+    ));
+    if !object.awake && object.simulate {
+        body.insert(StartsAsleep);
+    }
+    let body = body.id();
+    for &(mesh, look) in &model.parts {
+        let drawn = &drawing.looks[look];
+        let traced = !drawing.raster && drawn.traces_itself();
+        let handle = drawing.meshes[mesh].clone();
+        let mut section = spawn_part(commands, drawing, mesh, look);
+        // Solari traces a piece that keeps its shape, wherever it moves to.
+        if traced {
+            section.insert(RaytracingMesh3d(handle));
+        }
+        let section = section.id();
+        commands.entity(body).add_child(section);
+    }
+    if let Some(lamp) = &object.lamp {
+        spawn_lamp_lights(commands, lamp, &|_| body, drawing, light_assets);
+    }
+}
+
+/// A hanging lamp's lights, on its light bones (`AddLamp`): its main light,
+/// a point or a spot, and its ambient point light if it has one. A broken
+/// lamp has none.
+fn spawn_lamp_lights(
+    commands: &mut Commands,
+    state: &HangingLampState,
+    on_bone: &dyn Fn(&str) -> Entity,
+    drawing: &Drawing,
+    light_assets: &mut LightAssets,
+) {
+    if state.health <= 0.0 {
+        return;
+    }
+    let colour = state.light_colour();
+    let mut light = |spot: bool, bone: &str, colour: [f32; 3], range: f32, shadows: bool| {
+        let brightest = colour[0].max(colour[1]).max(colour[2]);
+        if brightest <= 1e-4 || range <= 0.0 {
+            return;
+        }
+        let [r, g, b] = colour.map(|channel| channel / brightest);
+        let hue = Color::linear_rgb(r, g, b);
+        let lumens = lamps::lumens_of(brightest * drawing.lamp_intensity, range);
+        let shadows = shadows && drawing.lamp_shadows;
+        let entity = if !drawing.raster {
+            // Solari has no point or spot lights: a glowing ball, traced and
+            // not drawn, as the level's lamps.
+            let size = (range * 0.02).clamp(0.05, 0.5);
+            let area = 4.0 * 3f32.sqrt() * size * size;
+            let glow = light_assets.materials.add(StandardMaterial {
+                base_color: Color::BLACK,
+                emissive: (hue.to_linear() * (lumens / (std::f32::consts::PI * area)))
+                    .with_alpha(1.0),
+                ..default()
+            });
+            commands
+                .spawn((
+                    RaytracingMesh3d(light_assets.meshes.add(lamps::octahedron(size))),
+                    MeshMaterial3d(glow),
+                    Transform::IDENTITY,
+                ))
+                .id()
+        } else if spot {
+            // X-Ray's cone is the whole angle, from 1 to 120 degrees; the
+            // light shines along the bone's z, the converter's x, which is
+            // the way Bevy's spot light looks.
+            let cone = state.spot_cone_angle.to_degrees().clamp(1.0, 120.0);
+            commands
+                .spawn((
+                    SpotLight {
+                        color: hue,
+                        intensity: lumens,
+                        range,
+                        radius: 0.0,
+                        outer_angle: (cone * 0.5).to_radians(),
+                        inner_angle: 0.0,
+                        shadow_maps_enabled: shadows,
+                        ..default()
+                    },
+                    Transform::IDENTITY,
+                ))
+                .id()
+        } else {
+            commands
+                .spawn((
+                    PointLight {
+                        color: hue,
+                        intensity: lumens,
+                        range,
+                        radius: 0.0,
+                        shadow_maps_enabled: shadows,
+                        ..default()
+                    },
+                    Transform::IDENTITY,
+                ))
+                .id()
+        };
+        commands.entity(on_bone(bone)).add_child(entity);
+    };
+    light(
+        state.flags & lamp::TYPE_SPOT != 0,
+        &state.light_main_bone,
+        colour,
+        state.range,
+        state.flags & lamp::CAST_SHADOW != 0,
+    );
+    if state.flags & lamp::POINT_AMBIENT != 0
+        && state.ambient_radius > 0.0
+        && state.ambient_power > 0.0
+    {
+        light(
+            false,
+            &state.light_ambient_bone,
+            colour.map(|channel| channel * state.ambient_power),
+            state.ambient_radius,
+            false,
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use avian3d::prelude::SimpleCollider;
+
+    #[test]
+    fn shapes_are_where_the_bone_has_them() {
+        // A box 20 cm forward (the converter's x), 40 across and 60 high,
+        // 1 m up from the body: Bevy's -z is forward, y up.
+        let shape = BodyShape::Box {
+            at: Key {
+                rotation: [0.0, 0.0, 0.0, 1.0],
+                translation: [0.0, 0.0, 100.0],
+            },
+            half: [10.0, 20.0, 30.0],
+        };
+        let aabb = collider(&[shape]).aabb(Vec3::ZERO, Quat::IDENTITY, 0.0);
+        assert!(
+            (aabb.min - Vec3::new(-0.2, 0.7, -0.1)).length() < 1e-4,
+            "{:?}",
+            aabb.min
+        );
+        assert!((aabb.max - Vec3::new(0.2, 1.3, 0.1)).length() < 1e-4);
+        // A cylinder lying along the converter's y (Bevy's x), 1 m long.
+        let pipe = BodyShape::Cylinder {
+            centre: [0.0; 3],
+            direction: [0.0, 1.0, 0.0],
+            half_height: 50.0,
+            radius: 10.0,
+        };
+        let aabb = collider(&[pipe]).aabb(Vec3::ZERO, Quat::IDENTITY, 0.0);
+        assert!(
+            (aabb.max - Vec3::new(0.5, 0.1, 0.1)).length() < 1e-3,
+            "{:?}",
+            aabb.max
+        );
+        let ball = BodyShape::Sphere {
+            centre: [100.0, 0.0, 0.0],
+            radius: 25.0,
+        };
+        let aabb = collider(&[ball]).aabb(Vec3::ZERO, Quat::IDENTITY, 0.0);
+        assert!((aabb.min - Vec3::new(-0.25, -0.25, -1.25)).length() < 1e-4);
+    }
+}
+
+/// Objects run by Avian without a window: a floor, and what's spawned above
+/// it.
+#[cfg(test)]
+mod moving {
+    use super::*;
+    use avian3d::prelude::PhysicsPlugins;
+    use bevy::time::TimeUpdateStrategy;
+    use noolith_data::mesh::MeshBone;
+    use noolith_game::physics::ShellBody;
+    use std::time::Duration;
+
+    fn world() -> App {
+        let mut app = App::new();
+        app.add_plugins((
+            MinimalPlugins,
+            TransformPlugin,
+            PhysicsPlugins::default(),
+            PhysicObjectsPlugin,
+        ))
+        .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_secs_f32(
+            1.0 / 60.0,
+        )));
+        // The floor, its top at 0.
+        app.world_mut().spawn((
+            RigidBody::Static,
+            Collider::cuboid(40.0, 1.0, 40.0),
+            Transform::from_xyz(0.0, -0.5, 0.0),
+        ));
+        app.finish();
+        app.cleanup();
+        app
+    }
+
+    fn put(app: &mut App, model: &PhysicModel, object: &PlacedPhysic) {
+        let bindposes = Handle::<SkinnedMeshInverseBindposes>::default();
+        let drawing = Drawing {
+            meshes: &[],
+            looks: &[],
+            bindposes: Some(&bindposes),
+            raster: true,
+            lamp_intensity: 5.0,
+            lamp_shadows: true,
+        };
+        let (mut meshes, mut materials) = (Assets::<Mesh>::default(), Assets::default());
+        let mut light_assets = LightAssets {
+            meshes: &mut meshes,
+            materials: &mut materials,
+        };
+        let mut commands = app.world_mut().commands();
+        spawn(&mut commands, model, object, &drawing, &mut light_assets);
+        app.world_mut().flush();
+    }
+
+    fn run(app: &mut App, seconds: f32) {
+        for _ in 0..(seconds * 60.0) as usize {
+            app.update();
+        }
+    }
+
+    /// Where the moving bodies are, lowest first.
+    fn moving(app: &mut App) -> Vec<Vec3> {
+        let mut query = app.world_mut().query::<(&RigidBody, &Transform)>();
+        let mut at: Vec<Vec3> = query
+            .iter(app.world())
+            .filter(|(body, _)| **body == RigidBody::Dynamic)
+            .map(|(_, transform)| transform.translation)
+            .collect();
+        at.sort_by(|a, b| a.y.total_cmp(&b.y));
+        at
+    }
+
+    /// A crate of 40 cm, without a skeleton.
+    fn crate_model() -> PhysicModel {
+        PhysicModel {
+            parts: Vec::new(),
+            skeleton: None,
+            bounds: ([-20.0; 3], [20.0; 3]),
+        }
+    }
+
+    fn object(at: Vec3, shell: Option<Shell>, awake: bool) -> PlacedPhysic {
+        PlacedPhysic {
+            model: 0,
+            transform: Transform::from_translation(at),
+            shell: shell.map(Arc::new),
+            mass: 0.0,
+            awake,
+            simulate: true,
+            lamp: None,
+        }
+    }
+
+    #[test]
+    fn a_box_falls_and_comes_to_rest() {
+        let mut app = world();
+        put(
+            &mut app,
+            &crate_model(),
+            &object(Vec3::new(0.0, 2.0, 0.0), None, true),
+        );
+        run(&mut app, 0.3);
+        let falling = moving(&mut app)[0];
+        assert!(falling.y < 1.9 && falling.y > 1.0, "{falling}");
+        run(&mut app, 3.0);
+        let resting = moving(&mut app)[0];
+        assert!((resting.y - 0.2).abs() < 0.03, "{resting}");
+        assert!(resting.x.abs() < 0.05 && resting.z.abs() < 0.05);
+    }
+
+    #[test]
+    fn a_sleeping_box_stays_until_its_touched() {
+        let mut app = world();
+        put(
+            &mut app,
+            &crate_model(),
+            &object(Vec3::new(0.0, 2.0, 0.0), None, false),
+        );
+        run(&mut app, 1.0);
+        // But for its first step, before it could be put to sleep.
+        assert!((moving(&mut app)[0].y - 2.0).abs() < 0.01);
+        // Another dropped onto it wakes it, and both come down.
+        put(
+            &mut app,
+            &crate_model(),
+            &object(Vec3::new(0.0, 3.0, 0.0), None, true),
+        );
+        run(&mut app, 4.0);
+        let at = moving(&mut app);
+        assert!(at[0].y < 0.5 && at[1].y < 1.0, "{at:?}");
+    }
+
+    /// A door: a frame (fixed, with no shape of its own) and a leaf 1 m wide
+    /// hinged to it about the upright (the converter's z) at its edge,
+    /// swinging 1 radian either way.
+    fn door() -> (PhysicModel, Shell) {
+        let bone = |name: &str, parent: i32| MeshBone {
+            name: name.to_owned(),
+            parent,
+            ..MeshBone::default()
+        };
+        let skeleton = Skeleton::of(&[bone("frame", -1), bone("leaf", 0)]);
+        // The joint's frame: its x (the twist) along the converter's z.
+        let half = std::f32::consts::FRAC_1_SQRT_2;
+        let upright = [0.0, -half, 0.0, half];
+        let shell = Shell {
+            bodies: vec![
+                ShellBody {
+                    bone: 0,
+                    shapes: vec![BodyShape::Sphere {
+                        centre: [0.0; 3],
+                        radius: 0.5,
+                    }],
+                    mass: 0.1,
+                    fixed: true,
+                },
+                ShellBody {
+                    bone: 1,
+                    shapes: vec![BodyShape::Box {
+                        at: Key {
+                            rotation: [0.0, 0.0, 0.0, 1.0],
+                            translation: [0.0, 50.0, 0.0],
+                        },
+                        half: [2.0, 50.0, 100.0],
+                    }],
+                    mass: 30.0,
+                    fixed: false,
+                },
+            ],
+            joints: vec![ShellJoint {
+                body: 1,
+                parent: 0,
+                frame: upright,
+                parent_frame: Key {
+                    rotation: upright,
+                    translation: [0.0; 3],
+                },
+                angular: [
+                    AxisMotion::Limited(1.0),
+                    AxisMotion::Locked,
+                    AxisMotion::Locked,
+                ],
+                slide: None,
+                break_force: None,
+                break_torque: None,
+                friction: 0.0,
+            }],
+            body_of_bone: vec![Some(0), Some(1)],
+        };
+        let model = PhysicModel {
+            parts: Vec::new(),
+            skeleton: Some(Arc::new(skeleton)),
+            bounds: ([-2.0, 0.0, -100.0], [2.0, 100.0, 100.0]),
+        };
+        (model, shell)
+    }
+
+    #[test]
+    fn a_doors_leaf_hangs_on_its_hinge() {
+        let mut app = world();
+        let (model, shell) = door();
+        // Its hinge 1.5 m up: the leaf's foot is half a metre off the floor.
+        let hinge = Vec3::new(0.0, 1.5, 0.0);
+        put(&mut app, &model, &object(hinge, Some(shell), true));
+        run(&mut app, 2.0);
+        // Its hinge holds it up, where it was hung.
+        let leaf = moving(&mut app);
+        assert_eq!(leaf.len(), 1);
+        assert!((leaf[0] - hinge).length() < 0.03, "{}", leaf[0]);
+        // The bones ride on the bodies: the frame's and the leaf's.
+        let mut bones = app.world_mut().query::<(&ChildOf, &Transform)>();
+        assert_eq!(bones.iter(app.world()).count(), 2);
+    }
+}

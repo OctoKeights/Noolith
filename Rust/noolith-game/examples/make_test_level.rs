@@ -11,7 +11,8 @@
 //! water, a brick box with X-Ray's bump maps, a pane of glass and a bush,
 //! under the sun and a lamp: one of each of the level's base materials. Its
 //! level.spawn has the player's start, three brick crates (a model of their
-//! own) and a skinned post, whose idle motion bends it at its middle. It is
+//! own, which the physics moves: the game's system.ltx makes them physic
+//! objects) and a skinned post, whose idle motion bends it at its middle. It is
 //! in the converter's space, as the converter writes levels: centimetres, X
 //! forward, Y right, Z up, and triangles clockwise seen from their front. The
 //! terrain's shader is in a shaders.xr of its own, holding only X-Ray's
@@ -530,7 +531,8 @@ fn post_motions() -> AnimationSet {
 
 /// A level.spawn packet as X-Ray writes one (`CSE_Abstract::Spawn_Write`):
 /// its section and name, where it is in X-Ray's space (metres) and how it's
-/// turned (radians: pitch, yaw, roll), then a state holding its model.
+/// turned (radians: pitch, yaw, roll), then a physic object's state holding
+/// its model.
 fn spawn_packet(
     id: u16,
     section: &str,
@@ -552,8 +554,23 @@ fn spawn_packet(
     for value in [0u16, id, 0xFFFF, 0xFFFF, 1 << 5, 128, 1, 12, 0, id] {
         out.extend(value.to_le_bytes());
     }
-    let mut state = model.as_bytes().to_vec();
-    state.push(0);
+    // The state of a physic object (`CSE_ALifeObjectPhysic`), as version 128
+    // has it: the A-Life object, the visual, the skeleton's flags (active, for
+    // what starts above the ground: it falls at once), then a skeleton shell of
+    // 10 kg with no fixed bones.
+    let awake = u8::from(position[1] > 0.0);
+    let state = [
+        &[0u8; 18][..],
+        b"\0",
+        &[0xFF; 8],
+        model.as_bytes(),
+        b"\0\0",
+        &[0, awake, 0xFF, 0xFF],
+        &3u32.to_le_bytes(),
+        &10.0f32.to_le_bytes(),
+        b"\0",
+    ]
+    .concat();
     out.extend(((state.len() + 2) as u16).to_le_bytes());
     out.extend(state);
     out
@@ -1102,6 +1119,11 @@ fn main() {
     write(
         &configs.join("environment/weathers/default_clear.ltx"),
         weather.as_bytes(),
+    );
+    // The crates are physic objects: the physics moves them.
+    write(
+        &configs.join("system.ltx"),
+        b"[test_crate]\nclass = O_PHYS_S\n",
     );
     write(
         &configs.join("alife.ltx"),

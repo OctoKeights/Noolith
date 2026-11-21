@@ -39,6 +39,7 @@ mod loading;
 mod materials;
 mod menu;
 mod models;
+mod physics;
 mod player;
 mod scene;
 mod shell;
@@ -74,6 +75,7 @@ use loading::{LevelChoice, LoadingPlugin, StartCharacter};
 use materials::MaterialsPlugin;
 use menu::MenuPlugin;
 use models::ModelsPlugin;
+use physics::PhysicObjectsPlugin;
 use player::PlayerPlugin;
 use shell::{Shell, ShellPlugin};
 use sky::SkyPlugin;
@@ -300,7 +302,7 @@ fn main() -> AppExit {
             ExposurePlugin,
             TestRunPlugin,
         ))
-        .add_plugins((TorchPlugin, SoundPlugin, ModelsPlugin))
+        .add_plugins((TorchPlugin, SoundPlugin, ModelsPlugin, PhysicObjectsPlugin))
         .insert_resource(StartTorch(options.torch))
         .insert_resource(StartCharacter(options.character.clone()));
     if let Some(screenshot) = options.screenshot.clone() {
