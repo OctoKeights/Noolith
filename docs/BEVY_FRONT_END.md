@@ -498,6 +498,12 @@ on a player's machine, `nvngx_dlss.dll` and `nvngx_dlssd.dll` from
 `%DLSS_SDK%\lib\Windows_x86_64\rel` go next to `noolith-bevy.exe`, with the licence text the
 SDK's programming guide asks for.
 
+Without Ray Reconstruction (built without the feature, or on a GPU without it), Bevy's
+temporal anti-aliasing goes on the camera instead: it blends each pixel over the frames
+before it, which takes most of the path tracing's grain away for some 0.04 ms of the GPU,
+though what moves with the view (the hands) keeps a little, and it can smear behind
+things that move fast.
+
 DLSS works through Vulkan only, and the `dlss` feature has Bevy start on Vulkan. The log says
 whether Ray Reconstruction is denoising ("Noolith: DLSS Ray Reconstruction denoises the path
 tracing") or why not. CI runs Clippy with the feature, on the SDK's Linux libraries.

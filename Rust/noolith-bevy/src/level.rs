@@ -32,6 +32,7 @@ use bevy::ui_widgets::{Activate, observe};
 
 #[cfg(feature = "dlss")]
 use bevy::anti_alias::dlss::{Dlss, DlssRayReconstructionFeature, DlssRayReconstructionSupported};
+use bevy::anti_alias::taa::TemporalAntiAliasing;
 
 use noolith_data::level::LevelLight;
 use noolith_game::lamps::LampSettings;
@@ -582,9 +583,13 @@ fn spawn_view(
         if denoise {
             camera.insert(Dlss::<DlssRayReconstructionFeature>::default());
         }
+        // Without Ray Reconstruction, Bevy's temporal anti-aliasing blends
+        // each pixel over the frames before it: much of the path tracing's
+        // grain averages out.
+        if !denoise {
+            camera.insert(TemporalAntiAliasing::default());
+        }
     }
-    #[cfg(not(feature = "dlss"))]
-    let _ = denoise;
 }
 
 /// The corner: "cop_original / zaton", and the button back to the menu
