@@ -2633,9 +2633,12 @@ impl Core {
                 .unwrap_or(false);
             let n = nearest.borrow();
             text += &format!(
-                ", the nearest {far:.0} m away (switch distance {:.0} m): {}{}{}{}",
+                ", the nearest {far:.0} m away (switch distance {:.0} m): {} at ({:.1}, {:.1}, {:.1}){}{}{}",
                 alife.switch_distance(),
                 n.name_replace,
+                n.position.x,
+                n.position.y,
+                n.position.z,
                 if n.online { " (online)" } else { "" },
                 if can_switch_online {
                     ""
