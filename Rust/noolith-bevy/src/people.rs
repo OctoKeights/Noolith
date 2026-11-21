@@ -90,6 +90,8 @@ struct People {
     online: HashMap<u16, Online>,
     /// The ones who have died this frame, whose corpses are to be made.
     dying: Vec<Dying>,
+    /// The ones come online whose models are being read, in turn.
+    waiting: Vec<ALifeSwitch>,
     /// What their models are drawn with: made again when it changes.
     drawn_with: Option<DrawSettings>,
     /// The game's bone physics, read the first time a corpse wants it.
@@ -297,13 +299,49 @@ fn come_and_go(
         );
         online.parts = parts;
     }
+    // Whether a model is read: it is read on a worker thread the first time,
+    // and until then the one coming online waits.
+    let ready = |switch: &ALifeSwitch, library: &mut RuntimeModels| {
+        switch.visual.is_empty() || library.ask(&choice.game_dir, &switch.visual, "model")
+    };
     let mut made = 0;
+    // The ones whose models have been read since, first.
+    let mut index = 0;
+    while index < people.waiting.len() && made < MADE_A_FRAME {
+        if !ready(&people.waiting[index], &mut library) {
+            index += 1;
+            continue;
+        }
+        let switch = people.waiting.remove(index);
+        made += 1;
+        let physics = people
+            .physics
+            .get_or_insert_with(|| PhysicsLibrary::read(&choice.game_dir).map(std::sync::Arc::new));
+        let (parts, walker) = make(
+            &mut commands,
+            &switch,
+            None,
+            &mut making,
+            &mut library,
+            physics.as_deref(),
+        );
+        people.online.insert(
+            switch.id,
+            Online {
+                switch,
+                parts,
+                walker,
+                movement: 0,
+            },
+        );
+    }
     while let Some(switch) = scripts.switches.front() {
         if switch.online && made >= MADE_A_FRAME {
             break;
         }
         let switch = scripts.switches.pop_front().expect("a switch");
         if !switch.online {
+            people.waiting.retain(|waiting| waiting.id != switch.id);
             if let Some(online) = people.online.remove(&switch.id) {
                 for part in online.parts {
                     commands.entity(part).try_despawn();
@@ -322,7 +360,12 @@ fn come_and_go(
             .online
             .get(&switch.id)
             .is_some_and(|online| !online.parts.is_empty())
+            || people.waiting.iter().any(|waiting| waiting.id == switch.id)
         {
+            continue;
+        }
+        if !ready(&switch, &mut library) {
+            people.waiting.push(switch);
             continue;
         }
         made += 1;

@@ -22,6 +22,7 @@ use bevy::ecs::system::SystemParam;
 use bevy::light::NotShadowCaster;
 use bevy::mesh::skinning::{SkinnedMesh, SkinnedMeshInverseBindposes};
 use bevy::prelude::*;
+use bevy::tasks::{AsyncComputeTaskPool, Task, block_on};
 use noolith_game::animation::{Animator, Key, Skeleton};
 
 use crate::level::LevelPart;
@@ -81,11 +82,12 @@ impl Plugin for ModelsPlugin {
         app.init_resource::<RuntimeModels>()
             .add_systems(
                 Update,
-                animate.in_set(Animates).run_if(in_state(AppState::Playing)),
+                (finish_reading.before(Animates), animate.in_set(Animates))
+                    .run_if(in_state(AppState::Playing)),
             )
             .add_systems(
                 OnExit(AppState::Playing),
-                |mut models: ResMut<RuntimeModels>| models.0.clear(),
+                |mut models: ResMut<RuntimeModels>| models.clear(),
             );
     }
 }
@@ -103,7 +105,19 @@ pub struct RuntimeModel {
 /// The models read while the level is played, by the name the game gives
 /// them; `None` for one that couldn't be read. They go with the level.
 #[derive(Resource, Default)]
-pub struct RuntimeModels(HashMap<String, Option<Arc<RuntimeModel>>>);
+pub struct RuntimeModels {
+    known: HashMap<String, Option<Arc<RuntimeModel>>>,
+    /// The ones being read on a worker thread, with what each is (for the
+    /// log) and when it was asked for.
+    reading: HashMap<String, Reading>,
+}
+
+/// A model being read on a worker thread.
+struct Reading {
+    what: String,
+    task: Task<Result<scene::LoadedModel, String>>,
+    asked: std::time::Instant,
+}
 
 /// The assets a model read while the level is played becomes.
 #[derive(SystemParam)]
@@ -126,43 +140,113 @@ impl RuntimeModels {
         what: &str,
         assets: &mut ModelAssets,
     ) -> Option<Arc<RuntimeModel>> {
-        if let Some(known) = self.0.get(name) {
+        if let Some(known) = self.known.get(name) {
             return known.clone();
         }
+        // Being read already: waited for.
         let started = std::time::Instant::now();
-        let model = match scene::load_model(game_dir, name) {
-            Ok(loaded) => {
-                for problem in &loaded.problems {
-                    warn!("Noolith: {problem}");
-                }
-                let bindposes = inverse_bindposes(&loaded.model.skeleton);
-                Some(Arc::new(RuntimeModel {
-                    meshes: loaded
-                        .meshes
-                        .into_iter()
-                        .map(|mesh| assets.meshes.add(mesh))
-                        .collect(),
-                    images: loaded
-                        .images
-                        .into_iter()
-                        .map(|image| assets.images.add(image))
-                        .collect(),
-                    looks: loaded.looks,
-                    bindposes: assets.bindposes.add(bindposes),
-                    scene: loaded.model,
-                }))
-            }
-            Err(problem) => {
-                warn!("Noolith: {what} {name}: {problem}");
-                None
-            }
+        let loaded = match self.reading.remove(name) {
+            Some(reading) => block_on(reading.task),
+            None => scene::load_model(game_dir, name),
         };
+        let model = give(loaded, name, what, assets);
         debug!(
             "Noolith: {what} {name} read in {:.0} ms",
             started.elapsed().as_secs_f32() * 1000.0
         );
-        self.0.insert(name.to_owned(), model.clone());
+        self.known.insert(name.to_owned(), model.clone());
         model
+    }
+
+    /// Whether a model has been read (or found not to be there), for `get`
+    /// to have it at once: if not, it is read on a worker thread, so that the
+    /// frames go on meanwhile (the people coming online), and
+    /// `finish_reading` gives it to Bevy once it is.
+    pub fn ask(&mut self, game_dir: &Path, name: &str, what: &str) -> bool {
+        if self.known.contains_key(name) {
+            return true;
+        }
+        if !self.reading.contains_key(name) {
+            let (game_dir, owned) = (game_dir.to_path_buf(), name.to_owned());
+            let task = AsyncComputeTaskPool::get()
+                .spawn(async move { scene::load_model(&game_dir, &owned) });
+            self.reading.insert(
+                name.to_owned(),
+                Reading {
+                    what: what.to_owned(),
+                    task,
+                    asked: std::time::Instant::now(),
+                },
+            );
+        }
+        false
+    }
+
+    /// Forgets the level's models, and what was being read for it.
+    fn clear(&mut self) {
+        self.known.clear();
+        self.reading.clear();
+    }
+}
+
+/// A model read, given to Bevy as its assets; its problems said.
+fn give(
+    loaded: Result<scene::LoadedModel, String>,
+    name: &str,
+    what: &str,
+    assets: &mut ModelAssets,
+) -> Option<Arc<RuntimeModel>> {
+    let loaded = match loaded {
+        Ok(loaded) => loaded,
+        Err(problem) => {
+            warn!("Noolith: {what} {name}: {problem}");
+            return None;
+        }
+    };
+    for problem in &loaded.problems {
+        warn!("Noolith: {problem}");
+    }
+    let bindposes = inverse_bindposes(&loaded.model.skeleton);
+    Some(Arc::new(RuntimeModel {
+        meshes: loaded
+            .meshes
+            .into_iter()
+            .map(|mesh| assets.meshes.add(mesh))
+            .collect(),
+        images: loaded
+            .images
+            .into_iter()
+            .map(|image| assets.images.add(image))
+            .collect(),
+        looks: loaded.looks,
+        bindposes: assets.bindposes.add(bindposes),
+        scene: loaded.model,
+    }))
+}
+
+/// The models read on worker threads that are there now, given to Bevy.
+fn finish_reading(mut models: ResMut<RuntimeModels>, mut assets: ModelAssets) {
+    let models = &mut *models;
+    if models.reading.is_empty() {
+        return;
+    }
+    let done: Vec<String> = models
+        .reading
+        .iter()
+        .filter(|(_, reading)| reading.task.is_finished())
+        .map(|(name, _)| name.clone())
+        .collect();
+    for name in done {
+        let Some(reading) = models.reading.remove(&name) else {
+            continue;
+        };
+        let model = give(block_on(reading.task), &name, &reading.what, &mut assets);
+        debug!(
+            "Noolith: {} {name} read in {:.0} ms, off the main thread",
+            reading.what,
+            reading.asked.elapsed().as_secs_f32() * 1000.0
+        );
+        models.known.insert(name, model);
     }
 }
 

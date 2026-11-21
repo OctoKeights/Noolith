@@ -384,9 +384,11 @@ When the game no longer needs the comparisons with the C++, the C++ core goes (S
     Their blur and colour maps aren't drawn, and a deferred stop doesn't fade out. On
     Zaton's start the PDA's new-objective chime plays.
   - Still to come: talking to them and searching the dead (stage 7), bullets hitting the
-    player (when the people shoot), and the scripts' particles (stage 8). The people's
-    models are read on the main thread when they first come online (80 to 370 ms each), as
-    Unreal's were: a hitch each time, to move to a thread.
+    player (when the people shoot), and the scripts' particles (stage 8).
+  - The people's models are read on worker threads the first time one comes online
+    (`RuntimeModels::ask`), where Unreal read them on the game's thread, a hitch of 80 to
+    370 ms each: until its model is there, one coming online waits, and the frames go on.
+    On Zaton's start four are read at once in some 1.2 s.
   - Until the games' UI is drawn (stage 7), the keys don't go through it: the weapon's keys
     reach the actor by the game's default bindings, and the inventory, PDA and the rest
     don't open (they'd take the keys, unseen).
