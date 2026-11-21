@@ -254,7 +254,9 @@ When the game no longer needs the comparisons with the C++, the C++ core goes (S
     animation sets alone (Unreal's looked a motion up in the item's first, which moves none
     of their bones), and the item plays its "idle" under a motion it hasn't. The bones of
     the scope, silencer and grenade launcher a weapon hasn't on are hidden
-    (`WeaponParams::hud_addon_bones`), which Unreal's didn't do. Aiming brings the hands
+    (`WeaponParams::hud_addon_bones`), which Unreal's didn't do. They are drawn small and near the
+    eye, so that they stay in front of a wall stood against, as X-Ray's own depth range for
+    them keeps them (`raster-wall` in CI). Aiming brings the hands
     up over the weapon's `zoom_rotate_time`, by the item's `aim_hud_offset_pos` and
     `aim_hud_offset_rot`, so that the sights come to the eye (`PlayerHud::aim_offset`):
     Unreal's stayed at the hip.
@@ -276,8 +278,7 @@ When the game no longer needs the comparisons with the C++, the C++ core goes (S
   - Still to come: the HUD's icon and tip for what can be picked up, and the items thrown
     out of the inventory (stage 7); the artefacts the anomalies throw out, bullets hitting
     the player, people and monsters, and their health (stage 6); the impacts' particles and
-    marks (stage 8). Of the hands: their sway, their being drawn over the level (they go into a wall stood
-    against), and the shot's flame, smoke, shells and flash.
+    marks (stage 8). Of the hands: their sway, and the shot's flame, smoke, shells and flash.
   - **Try:** walk round a level: stairs, slopes, doorways, jumping onto and off things,
     crouching under them. F2 flies, F3 flies through walls. L switches the torch: try it
     indoors and at night, with and without path tracing. `2` or `3` takes out the pistol

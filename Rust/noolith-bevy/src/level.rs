@@ -529,6 +529,10 @@ fn spawn_view(
         // Far enough to see across a level (X-Ray's are a few km).
         Projection::from(PerspectiveProjection {
             far: 5000.0,
+            // The hands are drawn small and near the eye (hands.rs): 5 mm
+            // is 2.5 cm of them. Bevy's depth is reversed, so the level
+            // far off keeps its precision.
+            near: 0.005,
             ..default()
         }),
         // Eye adaptation sets the exposure from here (exposure.rs).

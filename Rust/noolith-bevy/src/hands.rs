@@ -25,11 +25,11 @@
 //!
 //! X-Ray draws the hands with a field of view of their own (`psHUD_FOV`),
 //! which Unreal's front end left out: its hands were small and far. Here
-//! they are drawn as X-Ray's are (see `follow_view`).
+//! they are drawn as X-Ray's are (see `follow_view`), and as X-Ray's are
+//! they're in front of a wall the player stands against.
 //!
 //! Still to come: the muzzle's flame, smoke and shells (with the particles,
-//! stage 8), the hands' sway, and the hands drawn over the level (they go
-//! into a wall stood against).
+//! stage 8), and the hands' sway.
 
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -58,6 +58,12 @@ use crate::{AppState, space};
 /// A screen wider than this is X-Ray's wide screen (`UICore::is_widescreen`:
 /// anything wider than 4:3), with the measures made for it.
 const WIDE_SCREEN: f32 = 1.4;
+
+/// How much smaller and nearer the hands are drawn, the eye where it is
+/// (see `follow_view`). A weapon reaches about a metre ahead in its hud
+/// place: a fifth of that is within the player's capsule (35 cm round the
+/// eye), which a wall can't come into.
+pub const HANDS_NEAR: f32 = 0.2;
 
 /// A model of the hands or of an item, read and given to Bevy.
 struct HandModel {
@@ -595,6 +601,12 @@ type ViewQuery<'w, 's> = Query<
 /// view of their own, narrower than the level's: the same picture comes of
 /// drawing them wider and taller across the view by as much
 /// (`noolith_game::player::hud_scale`).
+///
+/// X-Ray also draws them in a depth range of their own, so that they are
+/// always in front of the level, however near a wall is. The same comes of
+/// drawing them smaller and nearer, by [`HANDS_NEAR`]: the picture is the
+/// same, and the whole of them is nearer the eye than the player's capsule
+/// lets a wall come.
 fn follow_view(cameras: ViewQuery, mut in_view: Query<&mut Transform, With<InView>>) {
     let Some((camera, projection)) = cameras.iter().next() else {
         return;
@@ -607,7 +619,7 @@ fn follow_view(cameras: ViewQuery, mut in_view: Query<&mut Transform, With<InVie
         *place = Transform {
             translation: camera.translation,
             rotation: camera.rotation,
-            scale: Vec3::new(scale, scale, 1.0),
+            scale: Vec3::new(scale, scale, 1.0) * HANDS_NEAR,
         };
     }
 }
