@@ -177,6 +177,8 @@ pub struct LevelScene {
     pub physic: Vec<PlacedPhysic>,
     /// The items lying about, of the same models.
     pub items: Vec<PlacedItem>,
+    /// The anomalies, as level.spawn has them.
+    pub zones: Vec<spawn::SpawnZone>,
     /// The way the sunlight goes, downwards.
     pub sun: Vec3,
     /// Its lights (the sun and the lamps), as level.json has them.
@@ -212,6 +214,7 @@ impl LevelScene {
             physic_models: Vec::new(),
             physic: Vec::new(),
             items: Vec::new(),
+            zones: Vec::new(),
             sun: Vec3::NEG_Y,
             lights: Vec::new(),
             grass: None,
@@ -831,6 +834,8 @@ pub fn load(
         builder.scene.player_start = spawn
             .player_start
             .map(|start| (space::position(start.position), start.yaw.to_radians()));
+        // The anomalies, for anomalies.rs to set up with the game's configs.
+        builder.scene.zones = spawn.zones.clone();
         // A model's mesh is read once, for every prop of it.
         let groups = spawn.props.len();
         for (done, group) in spawn.props.iter().enumerate() {

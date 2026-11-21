@@ -167,7 +167,12 @@ fn pick_up(
             sound: TAKEN_SOUND.to_owned(),
             at: None,
             volume: 1.0,
+
             pitch: 1.0,
+
+            looped: false,
+
+            parent: None,
         });
     }
 }

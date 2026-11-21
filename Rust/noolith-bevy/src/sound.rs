@@ -69,6 +69,10 @@ pub struct PlaySound {
     pub at: Option<Vec3>,
     pub volume: f32,
     pub pitch: f32,
+    /// It goes round until what it belongs to goes.
+    pub looped: bool,
+    /// What it belongs to: it goes with that (an anomaly's hum).
+    pub parent: Option<Entity>,
 }
 
 impl PlaySound {
@@ -79,6 +83,8 @@ impl PlaySound {
             at: Some(at),
             volume: 1.0,
             pitch: 1.0,
+            looped: false,
+            parent: None,
         }
     }
 }
@@ -307,6 +313,7 @@ impl Plugin for SoundPlugin {
                     footsteps.after(crate::player::PlayerMoves),
                     listen,
                     play_sounds.after(footsteps),
+                    stop_orphans,
                     static_sounds,
                     ambient_sounds.before(play_sounds),
                     fade_sounds,
@@ -408,7 +415,12 @@ fn footsteps(
             sound: footstep.sound,
             at: Some(space::position(footstep.at)),
             volume: footstep.volume * shell.settings.get("noolith.FootstepVolume"),
+
             pitch: 1.0,
+
+            looped: false,
+
+            parent: None,
         });
     }
 }
@@ -448,11 +460,15 @@ fn play_sounds(
         let mut playing = commands.spawn((
             AudioPlayer(assets.add(GameSound {
                 sound,
-                looped: false,
+                looped: play.looped,
                 reverb: sounds.reverb.clone(),
             })),
             PlaybackSettings {
-                mode: PlaybackMode::Despawn,
+                mode: if play.looped {
+                    PlaybackMode::Loop
+                } else {
+                    PlaybackMode::Despawn
+                },
                 volume: Volume::Linear(volume * fade),
                 speed: play.pitch,
                 spatial: play.at.is_some(),
@@ -470,6 +486,22 @@ fn play_sounds(
                     max_distance,
                 },
             ));
+        }
+        if let Some(owner) = play.parent {
+            playing.insert(SoundOf(owner));
+        }
+    }
+}
+
+/// A sound that goes with what it belongs to.
+#[derive(Component)]
+struct SoundOf(Entity);
+
+/// Stops the sounds whose owners have gone.
+fn stop_orphans(mut commands: Commands, sounds: Query<(Entity, &SoundOf)>, all: Query<()>) {
+    for (sound, of) in &sounds {
+        if !all.contains(of.0) {
+            commands.entity(sound).despawn();
         }
     }
 }
@@ -503,7 +535,12 @@ fn ambient_sounds(
             sound: play.sound,
             at: Some(ears + space::xray_direction([x, 0.0, z])),
             volume: shell.settings.get("noolith.AmbientVolume"),
+
             pitch: 1.0,
+
+            looped: false,
+
+            parent: None,
         });
     }
 }

@@ -90,7 +90,7 @@ Lines are those of the Unreal files on `unreal-last`, headers included.
 | `NoolithScripting`, `NoolithScriptEngine` (NoolithScript) | 2,790 | The script engine per game; a new game at level load; the actor's binder every frame; the weapon, hands and UI through the engine | `scripts.rs`, on `noolith-script` (LuaJIT in the build): the engine, the new game and the actor done; the UI with stage 7 | 6 |
 | `NoolithScriptEffects` | 389 | The scripts' `sound_object` and `particles_object` | `scripts` | 6 |
 | `NoolithPopulation`, `NoolithServerEntities` | 1,200 | The game's config and characters; A-Life objects online as models walking the level graph | `people.rs` (online, walking, the dead as corpses: done; their health to come) | 6 |
-| `NoolithAnomalies` | 881 | Zones with their particles, sounds, lights and blowouts | `anomalies` | 6 |
+| `NoolithAnomalies` | 881 | Zones with their particles, sounds, lights and blowouts | `anomalies.rs` (the zones, their hits on the player, sounds and lights: done; the rest to come) | 6 |
 | `NoolithGameUi` | 1,544 | X-Ray's UI drawn from the core's draw list; mouse and keys; videos; saved games; the games' main menu, HUD, PDA, inventory | `game_ui` | 7 |
 | `NoolithParticles`, `NoolithGpuParticles`, `NoolithParticles.usf` | 3,629 | `particles.xr` effects simulated on the GPU (or the CPU) and drawn as sprites | `particles`: the core's CPU simulation first, then a compute shader | 8 |
 | `NoolithGpuTextures`, `NoolithTextures.usf` | 520 | The converter's texture enhance pass on the GPU | the CPU path in the core; a compute shader later | 9 |
@@ -340,8 +340,18 @@ When the game no longer needs the comparisons with the C++, the C++ core goes (S
     killed later. The models read while the level is played (the hands', the people's) are
     one library (`models::RuntimeModels`). On Zaton's start: the corpses of the story's
     scenes at once, and the squads walking near within a minute.
+  - The anomalies (`anomalies.rs`, the port of `UNoolithAnomalySubsystem`): each zone of the
+    level's spawn runs as the core's `Zone` (X-Ray's `CCustomZone` and its kinds); its hits
+    go to the player's game, its pull draws the player in, an ameba zone holds the player
+    back, its sounds play where they are (its idle hum going round while it's on), and its
+    idle and blowout lights shine, the idle one in its light animation's colours. The
+    player is a physics shell holder to the zones, as X-Ray's actor is, so a mincer takes
+    the player who walks into it (Unreal's never did). Zaton has 430. Still to come of
+    them: their particles (stage 8), the loose objects and creatures in them, the lifts
+    and no-gravity zones, the artefacts thrown out, the visual zones' models, the
+    blowout's wind and the camera's effector.
   - Still to come: their health and bullets hitting them, talking to them and searching
-    the dead (stage 7), the anomalies, and the scripts' sounds and particles. The people's
+    the dead (stage 7), and the scripts' sounds and particles. The people's
     models are read on the main thread when they first come online (80 to 370 ms each), as
     Unreal's were: a hitch each time, to move to a thread.
   - Until the games' UI is drawn (stage 7), the keys don't go through it: the weapon's keys

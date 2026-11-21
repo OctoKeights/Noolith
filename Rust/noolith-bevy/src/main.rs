@@ -28,6 +28,7 @@
 
 #![forbid(unsafe_code)]
 
+mod anomalies;
 mod benchmark;
 mod bullets;
 mod environment;
@@ -71,6 +72,7 @@ use noolith_game::settings;
 #[cfg(feature = "dlss")]
 use bevy::anti_alias::dlss::DlssProjectId;
 
+use anomalies::AnomaliesPlugin;
 use benchmark::{Benchmark, BenchmarkPlugin};
 use bullets::BulletsPlugin;
 use environment::EnvironmentPlugin;
@@ -346,6 +348,7 @@ fn main() -> AppExit {
             ItemsPlugin,
             ScriptsPlugin,
             PeoplePlugin,
+            AnomaliesPlugin,
         ))
         .insert_resource(StartWeapon {
             slot: options.weapon,

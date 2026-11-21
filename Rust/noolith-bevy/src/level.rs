@@ -112,6 +112,10 @@ struct LevelData {
     max: Vec3,
 }
 
+/// The level's anomalies as its spawn has them, for anomalies.rs.
+#[derive(Resource)]
+pub struct LevelZones(pub Vec<noolith_game::spawn::SpawnZone>);
+
 /// The settings a level is spawned with. When they change, it is spawned
 /// again (once Noolith's menu in the level is closed).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -285,6 +289,7 @@ fn take_level(
             Some(bindpose_assets.add(models::inverse_bindposes(skeleton)))
         })
         .collect();
+    commands.insert_resource(LevelZones(scene.zones));
     commands.insert_resource(LevelData {
         images,
         meshes,
