@@ -48,11 +48,11 @@ use noolith_script::alife::ALifeSwitch;
 use crate::game::Game;
 use crate::level::{self, Rendering};
 use crate::loading::LevelChoice;
-use crate::materials::{self, DrawSettings, Drawn};
+use crate::materials::DrawSettings;
 use crate::models::{
     self, AnimatedModel, Animates, ModelAssets, Placing, RuntimeModel, RuntimeModels,
 };
-use crate::physics::{self as loose, PhysicModel, PlacedPhysic};
+use crate::physics as loose;
 use crate::scripts::{Scripts, ScriptsFrame};
 use crate::shell::Shell as Settings;
 use crate::{AppState, space};
@@ -108,7 +108,16 @@ pub struct Flesh {
     pub material: &'static str,
 }
 
-/// A hit someone took (a bullet's).
+/// A person's or monster's model to the anomalies: the middle of it, above
+/// where it stands, and how far round that it reaches (m).
+#[derive(Component, Clone, Copy, Debug)]
+pub struct Standing {
+    pub centre: Vec3,
+    pub radius: f32,
+    pub alive: bool,
+}
+
+/// A hit someone took (a bullet's, an anomaly's).
 #[derive(Message, Clone, Debug)]
 pub struct Hurt {
     pub id: u16,
@@ -464,9 +473,18 @@ fn make(
             at.translation = Vec3::Y * radius;
             Collider::sphere(radius)
         };
+        // Its size to the anomalies (Unreal's `Gather`: round its model's
+        // bounds).
+        let (min, max) = model.scene.bounds;
+        let half = Vec3::from_array([0, 1, 2].map(|i| (max[i] - min[i]) / 200.0));
+        let standing = Standing {
+            centre: space::position([0.0, 0.0, (min[2] + max[2]) / 2.0]),
+            radius: half.length().clamp(0.3, 1.5),
+            alive: switch.alive,
+        };
         commands
             .entity(entity)
-            .insert((flesh, RigidBody::Kinematic))
+            .insert((flesh, standing, RigidBody::Kinematic))
             .with_child((body, at));
     }
     (vec![entity], switch.alive.then_some(entity))
@@ -495,54 +513,27 @@ fn corpse(
         mass,
         fixed_bones: Vec::new(),
     };
-    let skeleton = &model.scene.skeleton;
-    let shell = Shell::of_model(skeleton, Some(bones), &settings, model.scene.bounds)?;
-    let looks: Vec<Drawn> = model
-        .looks
-        .iter()
-        .map(|look| {
-            materials::draw(
-                look,
-                &model.images,
-                making.settings,
-                &mut making.assets.materials,
-            )
-        })
-        .collect();
-    let drawing = loose::Drawing {
-        meshes: &model.meshes,
-        looks: &looks,
-        bindposes: Some(&model.bindposes),
-        raster: making.settings.raster,
-        lamp_intensity: making.shell.settings.get("noolith.LampIntensity"),
-        lamp_shadows: making.shell.settings.is_on("noolith.LampShadows"),
+    let shell = Shell::of_model(
+        &model.scene.skeleton,
+        Some(bones),
+        &settings,
+        model.scene.bounds,
+    )?;
+    let mut drawing = loose::RuntimeDrawing {
+        settings: making.settings,
+        shell: making.shell,
+        assets: making.assets,
     };
-    let object = PlacedPhysic {
-        model: 0,
-        transform: place,
-        shell: Some(std::sync::Arc::new(shell)),
-        mass,
-        // It falls where it lies at once.
-        awake: true,
-        simulate: true,
-        lamp: None,
-        pose,
-    };
-    let physic_model = PhysicModel {
-        parts: model.scene.parts.clone(),
-        skeleton: Some(skeleton.clone()),
-        bounds: model.scene.bounds,
-    };
-    let mut light_assets = loose::LightAssets {
-        meshes: &mut making.assets.meshes,
-        materials: &mut making.assets.materials.standard,
-    };
-    Some(loose::spawn(
+    // It falls where it lies at once.
+    Some(loose::spawn_runtime(
         commands,
-        &physic_model,
-        &object,
-        &drawing,
-        &mut light_assets,
+        model,
+        Some(shell),
+        mass,
+        place,
+        pose,
+        Vec3::ZERO,
+        &mut drawing,
     ))
 }
 

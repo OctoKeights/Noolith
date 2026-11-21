@@ -301,6 +301,9 @@ pub struct Player {
     /// exhausted or far too heavy, no sprinting when out of breath.
     pub cant_walk: bool,
     pub cant_sprint: bool,
+    /// How much of gravity pulls: a tenth in a no-gravity zone, as Unreal's
+    /// `GravityScale` there.
+    pub gravity_scale: f32,
     sprinting: bool,
     jumped: bool,
     /// Metres walked since the last footstep.
@@ -324,6 +327,7 @@ impl Default for Player {
             yaw: 0.0,
             pitch: 0.0,
             waiting: true,
+            gravity_scale: 1.0,
             flying: false,
             noclip: false,
             on_ground: false,
@@ -552,7 +556,7 @@ impl Player {
             );
         } else {
             let old = self.velocity;
-            let fall = self.velocity[1] - GRAVITY * dt;
+            let fall = self.velocity[1] - GRAVITY * self.gravity_scale * dt;
             let lateral = calc_velocity(
                 [self.velocity[0], 0.0, self.velocity[2]],
                 scale(acceleration, AIR_CONTROL),
@@ -866,6 +870,15 @@ mod tests {
         assert!((player.velocity[0] - MAX_ACCELERATION * AIR_CONTROL * 0.1).abs() < 1e-4);
         assert!((player.velocity[1] + GRAVITY * 0.1).abs() < 1e-5);
         assert!((velocity[1] + GRAVITY * 0.05).abs() < 1e-5);
+    }
+
+    #[test]
+    fn floats_down_in_a_no_gravity_zone() {
+        let mut player = walking();
+        player.on_ground = false;
+        player.gravity_scale = 0.1;
+        player.accelerate(&Controls::default(), 0.1, 1.0);
+        assert!((player.velocity[1] + GRAVITY * 0.01).abs() < 1e-5);
     }
 
     #[test]

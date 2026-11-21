@@ -23,8 +23,8 @@
 use std::sync::Arc;
 
 use avian3d::prelude::{
-    Collider, FixedJoint, JointCollisionDisabled, JointDamping, Mass, PrismaticJoint,
-    RevoluteJoint, RigidBody, SleepBody, SphericalJoint,
+    Collider, FixedJoint, JointCollisionDisabled, JointDamping, LinearVelocity, Mass,
+    PrismaticJoint, RevoluteJoint, RigidBody, SleepBody, SphericalJoint,
 };
 use bevy::light::NotShadowCaster;
 use bevy::mesh::skinning::{SkinnedMesh, SkinnedMeshInverseBindposes};
@@ -37,7 +37,8 @@ use noolith_game::physics::{
 
 use crate::lamps;
 use crate::level::LevelPart;
-use crate::materials::{Drawn, Raster};
+use crate::materials::{DrawSettings, Drawn, Raster};
+use crate::models::{ModelAssets, RuntimeModel};
 use crate::{AppState, space};
 
 /// An object that sleeps until it's touched (X-Ray's physic objects that
@@ -46,6 +47,14 @@ use crate::{AppState, space};
 /// first.
 #[derive(Component)]
 struct StartsAsleep;
+
+/// A loose object of a skeleton's bodies, on its first: what the anomalies
+/// feel, push and lift (X-Ray's zones feel the physics shells with bones,
+/// `CCustomZone::feel_touch_contact`).
+#[derive(Component, Clone, Debug)]
+pub struct Loose {
+    pub bodies: Vec<Entity>,
+}
 
 pub struct PhysicObjectsPlugin;
 
@@ -90,6 +99,8 @@ pub struct PlacedPhysic {
     /// Where its bones are in the model to start with (a dead one's pose as
     /// it fell); else the bind pose.
     pub pose: Option<Vec<Key>>,
+    /// How fast it starts off (m/s): an artefact thrown out of an anomaly.
+    pub velocity: Vec3,
 }
 
 /// What a model is drawn with here.
@@ -260,6 +271,79 @@ fn body_kind(object: &PlacedPhysic, fixed: bool) -> RigidBody {
     }
 }
 
+/// What a model read while the level is played is drawn with, as a loose
+/// object.
+pub struct RuntimeDrawing<'a, 'w> {
+    pub settings: &'a DrawSettings,
+    pub shell: &'a crate::shell::Shell,
+    pub assets: &'a mut ModelAssets<'w>,
+}
+
+/// A model read while the level is played (`models::RuntimeModels`) as a
+/// loose object, awake: on its bones' physics by X-Ray's `shell`, else in its
+/// box of `mass` (kg). Its bones start in `pose` (each in the model), else in
+/// the bind pose, and it starts off at `velocity`. Returns its entities,
+/// its first body first.
+#[allow(clippy::too_many_arguments)]
+pub fn spawn_runtime(
+    commands: &mut Commands,
+    model: &RuntimeModel,
+    shell: Option<Shell>,
+    mass: f32,
+    place: Transform,
+    pose: Option<Vec<Key>>,
+    velocity: Vec3,
+    making: &mut RuntimeDrawing,
+) -> Vec<Entity> {
+    let looks: Vec<Drawn> = model
+        .looks
+        .iter()
+        .map(|look| {
+            crate::materials::draw(
+                look,
+                &model.images,
+                making.settings,
+                &mut making.assets.materials,
+            )
+        })
+        .collect();
+    let drawing = Drawing {
+        meshes: &model.meshes,
+        looks: &looks,
+        bindposes: Some(&model.bindposes),
+        raster: making.settings.raster,
+        lamp_intensity: making.shell.settings.get("noolith.LampIntensity"),
+        lamp_shadows: making.shell.settings.is_on("noolith.LampShadows"),
+    };
+    let object = PlacedPhysic {
+        model: 0,
+        transform: place,
+        shell: shell.map(Arc::new),
+        mass,
+        awake: true,
+        simulate: true,
+        lamp: None,
+        pose,
+        velocity,
+    };
+    let physic_model = PhysicModel {
+        parts: model.scene.parts.clone(),
+        skeleton: Some(model.scene.skeleton.clone()),
+        bounds: model.scene.bounds,
+    };
+    let mut light_assets = LightAssets {
+        meshes: &mut making.assets.meshes,
+        materials: &mut making.assets.materials.standard,
+    };
+    spawn(
+        commands,
+        &physic_model,
+        &object,
+        &drawing,
+        &mut light_assets,
+    )
+}
+
 /// Spawns an object with its physics (`ANoolithPhysicObject::Setup`).
 /// Returns the entities it is made of that stand on their own, its first
 /// body first: what goes when the object does.
@@ -321,9 +405,19 @@ fn spawn_shell(
             if !object.awake && body_kind(object, body.fixed) == RigidBody::Dynamic {
                 entity.insert(StartsAsleep);
             }
+            if object.velocity != Vec3::ZERO {
+                entity.insert(LinearVelocity(object.velocity));
+            }
             entity.id()
         })
         .collect();
+    if object.simulate
+        && let Some(&first) = bodies.first()
+    {
+        commands.entity(first).insert(Loose {
+            bodies: bodies.clone(),
+        });
+    }
     for joint in &shell.joints {
         spawn_joint(commands, joint, bodies[joint.parent], bodies[joint.body]);
     }
@@ -408,6 +502,9 @@ fn spawn_box(
     ));
     if !object.awake && object.simulate {
         body.insert(StartsAsleep);
+    }
+    if object.velocity != Vec3::ZERO {
+        body.insert(LinearVelocity(object.velocity));
     }
     let body = body.id();
     for &(mesh, look) in &model.parts {
@@ -662,6 +759,7 @@ mod moving {
             simulate: true,
             lamp: None,
             pose: None,
+            velocity: Vec3::ZERO,
         }
     }
 

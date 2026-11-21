@@ -414,7 +414,7 @@ fn spawn_level(
         let id = game
             .as_deref()
             .and_then(|game| items::register(game, item))?;
-        Some((&item.physic, Some(id)))
+        Some((&item.physic, Some((id, item.section.as_str()))))
     });
     let moved = data.physic.iter().map(|object| (object, None)).chain(lying);
     let mut placed = 0;
@@ -433,8 +433,8 @@ fn spawn_level(
         };
         let model = &data.physic_models[object.model];
         let parts = physics::spawn(&mut commands, model, object, &drawing, &mut light_assets);
-        if let Some(id) = item {
-            items::mark(&mut commands, parts, id, model);
+        if let Some((id, section)) = item {
+            items::mark(&mut commands, parts, id, section, model);
             placed += 1;
         }
     }

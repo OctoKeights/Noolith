@@ -1,33 +1,61 @@
 //! The level's anomalies: each zone where the level's spawn has it, running
-//! as X-Ray's do, and what it does to the player. The port of
-//! `UNoolithAnomalySubsystem` and `ANoolithZone` (NoolithAnomalies.cpp, on
-//! the `unreal-last` branch).
+//! as X-Ray's do, and what it does to the player and to what else is in it.
+//! The port of `UNoolithAnomalySubsystem` and `ANoolithZone`
+//! (NoolithAnomalies.cpp, on the `unreal-last` branch).
 //!
 //! A zone itself is the core's (`noolith_data::game::anomaly::Zone`: X-Ray's
 //! `CCustomZone` and its kinds): its states, what is in it and what it does.
 //! This module tells each zone what is near it every frame and does what it
-//! answers: its hits go to the player's game, its pull draws the player in,
-//! an ameba zone holds the player back, its sounds play where they are (its
-//! idle hum going round while it's on), and its idle and blowout lights
-//! shine, the idle one in its light animation's colours (lanims.xr). The
-//! lights are point lights under Bevy's own lighting, glowing balls under
-//! Solari, as the level's lamps.
+//! answers.
+//!
+//! What a zone feels (`Gather`): the player; the people and monsters, alive
+//! (people.rs's models) or dead (their corpses); and the loose objects with a
+//! skeleton's bodies (physics.rs's `Loose`: X-Ray's zones feel physics
+//! shells), the items among them, artefacts as artefacts. Each is the zone's
+//! by an id given as it is first felt; they are sorted into cells of the
+//! level, so that a zone only looks at those near it.
+//!
+//! What it does (`Apply`): its hits go to the player's game, or to the
+//! people's health (people.rs), pushing a body they hit; its pull draws the
+//! player in and pushes bodies; a lift (the gravitational zones'
+//! telekinesis) draws a body to a point and holds it there, then lets it go
+//! or throws it; a no-gravity zone turns gravity off for a body in it (the
+//! player keeps a tenth of it, as Unreal's); an ameba zone holds the player
+//! back; the artefacts it throws out at its blowout come into the level as
+//! items (items.rs). Its sounds play where they are (its idle hum going round
+//! while it's on); a visual zone's model (burning fuzz, rusty hair) plays its
+//! idle cycle and the cycles the zone asks for; and its idle and blowout
+//! lights shine, the idle one in its light animation's colours (lanims.xr).
+//! The lights are point lights under Bevy's own lighting, glowing balls
+//! under Solari, as the level's lamps, and only round the camera: a level has
+//! hundreds of zones, each lighting a few metres.
 //!
 //! Still to come: their particles (stage 8), which are most of what is seen
-//! of them; the loose objects, people and monsters in them; the lifts and
-//! the no-gravity zones; the artefacts they throw out; the visual zones'
-//! models; the blowout's wind; and the camera's effector.
+//! of them; the blowout's wind; and the camera's effector.
 
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use avian3d::prelude::{ComputedMass, GravityScale, LinearVelocity, Position};
 use bevy::prelude::*;
 use bevy::solari::prelude::RaytracingMesh3d;
 
-use noolith_data::game::anomaly::{Zone, ZoneFrame, ZoneKind, ZoneObject};
+use noolith_data::game::anomaly::{
+    Zone, ZoneArtefact, ZoneFrame, ZoneGravity, ZoneHit, ZoneKind, ZoneLift, ZoneLiftKind,
+    ZoneObject, ZonePull,
+};
 use noolith_data::light_animations::LightAnimationLibrary;
+use noolith_game::animation::Animator;
+use noolith_game::physics::PhysicsLibrary;
 
 use crate::game::{Game, GameFrame};
+use crate::items::{self, LyingItem, Throwing};
 use crate::lamps;
-use crate::level::{LevelPart, LevelZones, Rendering};
+use crate::level::{self, LevelPart, LevelZones, Rendering};
 use crate::loading::LevelChoice;
+use crate::models::{self, AnimatedModel, Animates, ModelAssets, Placing, RuntimeModels};
+use crate::people::{Flesh, Hurt, Standing};
+use crate::physics::{Loose, RuntimeDrawing};
 use crate::player::Player;
 use crate::scripts::Scripts;
 use crate::shell::Shell;
@@ -37,13 +65,28 @@ use crate::{AppState, space};
 /// The player as the zones feel it (`CActor::Radius`, its mass).
 const ACTOR_RADIUS: f32 = 0.9;
 const ACTOR_MASS: f32 = 80.0;
-/// The player's id among what the zones feel.
+/// The player's id among what the zones feel; the rest are given theirs from
+/// the next.
 const ACTOR: u32 = 1;
+/// A person's or monster's mass to the zones (Unreal's `ZoneCreatureMass`).
+const CREATURE_MASS: f32 = 70.0;
 /// The most a zone's hit throws the player (m/s), as Unreal's.
 const MOST_THROWN: f32 = 10.0;
-/// How far beyond its own radius and the player's a zone feels the player
-/// coming (m).
+/// The most a zone's push changes a body's speed (m/s), as Unreal's.
+const MOST_PUSHED: f32 = 30.0;
+/// How fast a lift draws a body to its point (m/s): a weak one, a strong one.
+const LIFT_WEAK: f32 = 0.6;
+const LIFT_STRONG: f32 = 3.0;
+/// The share of gravity the player keeps in a no-gravity zone, as Unreal's.
+const PLAYER_NO_GRAVITY: f32 = 0.1;
+/// How far beyond its own radius and something's a zone feels it coming (m).
 const NEAR: f32 = 1.0;
+/// The most anything the zones feel reaches round its middle (m).
+const LARGEST: f32 = 1.5;
+/// The side of the cells of the level what the zones feel is sorted into (m).
+const CELL: f32 = 16.0;
+/// How far from the camera a zone's lights shine (m).
+const LIGHTS_SHOWN: f32 = 80.0;
 
 /// One of the level's anomalies.
 struct Anomaly {
@@ -57,12 +100,35 @@ struct Anomaly {
     idle_owner: Option<Entity>,
     idle_light: Option<ZoneLight>,
     blowout_light: Option<ZoneLight>,
+    /// A visual zone's model.
+    model: Option<Entity>,
 }
 
-/// A zone's light: a point light, or a glowing ball under Solari.
+/// A zone's light: a point light, or a glowing ball under Solari; where it
+/// is, and the ball's glow, as last set.
 struct ZoneLight {
     entity: Entity,
     glow: Option<Handle<StandardMaterial>>,
+    at: Vec3,
+    emissive: LinearRgba,
+}
+
+/// Something a zone feels this frame.
+struct Felt {
+    object: ZoneObject,
+    /// The bodies the physics moves it by (none for the player or a living
+    /// one's model).
+    bodies: Vec<Entity>,
+    /// Its id among the people, if it is one.
+    flesh: Option<u16>,
+}
+
+/// A body drawn to a point (`FLift`).
+struct Lift {
+    target: Vec3,
+    speed: f32,
+    /// When it lets go (the level's seconds).
+    until: f32,
 }
 
 /// The level's anomalies.
@@ -72,6 +138,32 @@ struct Anomalies {
     frame: ZoneFrame,
     /// lanims.xr's light animations, read once.
     animations: Option<Option<LightAnimationLibrary>>,
+    /// The ids the zones know things by, given as each is first felt.
+    ids: HashMap<Entity, u32>,
+    next_id: u32,
+    /// What the zones feel this frame, its index by id, and the cells it's
+    /// in (by X-Ray's x and z).
+    felt: Vec<Felt>,
+    by_id: HashMap<u32, usize>,
+    cells: HashMap<(i32, i32), Vec<usize>>,
+    /// What the zones did this frame to what isn't the player.
+    done: Done,
+    /// The bodies lifted, by id.
+    lifted: HashMap<u32, Lift>,
+    /// The game's bone physics, read the first time an artefact is thrown.
+    physics: Option<Option<Arc<PhysicsLibrary>>>,
+}
+
+/// What the zones did in a frame to what isn't the player.
+#[derive(Default)]
+struct Done {
+    hits: Vec<ZoneHit>,
+    pulls: Vec<ZonePull>,
+    lifts: Vec<ZoneLift>,
+    gravity: Vec<ZoneGravity>,
+    artefacts: Vec<ZoneArtefact>,
+    /// A visual zone's model and the cycle it's to play.
+    animations: Vec<(Entity, String)>,
 }
 
 pub struct AnomaliesPlugin;
@@ -81,9 +173,10 @@ impl Plugin for AnomaliesPlugin {
         app.init_resource::<Anomalies>()
             .add_systems(
                 Update,
-                (set_up, run)
+                (set_up, gather, run, apply, throw_artefacts, animate)
                     .chain()
                     .after(GameFrame)
+                    .before(Animates)
                     .run_if(in_state(AppState::Playing)),
             )
             .add_systems(
@@ -96,18 +189,26 @@ impl Plugin for AnomaliesPlugin {
     }
 }
 
-/// The level's zones (`AddLevelZones`), set up with the game's configs once
-/// its game is open.
+/// The level's zones (`AddLevelZones`, `ANoolithZone::Setup`), set up with
+/// the game's configs once its game is open, a visual zone's model in its
+/// idle cycle.
+#[allow(clippy::too_many_arguments)]
 fn set_up(
     mut commands: Commands,
     zones: Option<Res<LevelZones>>,
     game: Option<NonSend<Game>>,
+    choice: Res<LevelChoice>,
+    shell: Res<Shell>,
+    rendering: Res<Rendering>,
     mut anomalies: ResMut<Anomalies>,
+    mut library: ResMut<RuntimeModels>,
+    mut assets: ModelAssets,
 ) {
     let (Some(zones), Some(game)) = (zones, game) else {
         return;
     };
     commands.remove_resource::<LevelZones>();
+    let settings = level::draw_settings(&shell, *rendering);
     let ini = game.player.system_ini();
     for spawn in &zones.0 {
         let mut zone = Zone::default();
@@ -135,6 +236,35 @@ fn set_up(
             spawn.kind,
             zone.position()
         );
+        let visual = &spawn.state.visual;
+        let model = (!visual.is_empty())
+            .then(|| library.get(&choice.game_dir, visual, "anomaly model", &mut assets))
+            .flatten()
+            .map(|model| {
+                let mut animator =
+                    Animator::new(model.scene.skeleton.clone(), model.scene.sets.clone());
+                if !animator.play(zone.startup_animation()) {
+                    animator.play_idle();
+                }
+                let placing = Placing {
+                    place: space::instance(&spawn.transform),
+                    shadows: true,
+                    hold_root: true,
+                    hidden: &[],
+                };
+                let (model, _) = models::spawn_runtime(
+                    &mut commands,
+                    &model,
+                    animator,
+                    placing,
+                    &settings,
+                    &mut assets.materials,
+                );
+                commands
+                    .entity(model)
+                    .insert(DespawnOnExit(AppState::Playing));
+                model
+            });
         anomalies.zones.push(Anomaly {
             zone,
             entity,
@@ -142,12 +272,13 @@ fn set_up(
             idle_owner: None,
             idle_light: None,
             blowout_light: None,
+            model,
         });
     }
     info!("Noolith: {} anomalies", anomalies.zones.len());
 }
 
-/// The player as the zones feel it (`Gather`).
+/// The player as the zones feel it.
 fn actor_object(player: &Player, place: &Transform) -> ZoneObject {
     let feet = place.translation - Vec3::Y * player.rules.half_height();
     let [x, y, z] = player.rules.velocity;
@@ -168,7 +299,107 @@ fn actor_object(player: &Player, place: &Transform) -> ZoneObject {
     }
 }
 
-/// A frame of every zone (`Tick`, `Apply`).
+/// The cell of the level a place is in (X-Ray's space).
+fn cell_of(at: [f32; 3]) -> (i32, i32) {
+    ((at[0] / CELL).floor() as i32, (at[2] / CELL).floor() as i32)
+}
+
+/// What the zones feel this frame (`Gather`): the player, the people and
+/// monsters, and the loose objects with a skeleton.
+fn gather(
+    mut anomalies: ResMut<Anomalies>,
+    players: Query<(&Player, &Transform)>,
+    walkers: Query<(Entity, &Flesh, &Standing, &GlobalTransform), With<AnimatedModel>>,
+    loose: Query<(Entity, &Loose, Option<&Flesh>, Option<&LyingItem>)>,
+    bodies: Query<(&Position, &LinearVelocity, &ComputedMass)>,
+) {
+    let anomalies = &mut *anomalies;
+    if anomalies.zones.is_empty() {
+        return;
+    }
+    anomalies.felt.clear();
+    if let Ok((player, place)) = players.single()
+        && !player.rules.waiting
+    {
+        anomalies.felt.push(Felt {
+            object: actor_object(player, place),
+            bodies: Vec::new(),
+            flesh: None,
+        });
+    }
+    let ids = &mut anomalies.ids;
+    let next_id = &mut anomalies.next_id;
+    let mut id_of = |entity: Entity| {
+        *ids.entry(entity).or_insert_with(|| {
+            *next_id = (*next_id).max(ACTOR) + 1;
+            *next_id
+        })
+    };
+    for (entity, flesh, standing, at) in &walkers {
+        let feet = at.translation();
+        anomalies.felt.push(Felt {
+            object: ZoneObject {
+                id: id_of(entity),
+                position: space::xray_position(feet),
+                centre: space::xray_position(feet + standing.centre),
+                radius: standing.radius,
+                mass: CREATURE_MASS,
+                creature: true,
+                alive: standing.alive,
+                physics: false,
+                ..ZoneObject::default()
+            },
+            bodies: Vec::new(),
+            flesh: Some(flesh.id),
+        });
+    }
+    for (entity, object, flesh, item) in &loose {
+        let parts: Vec<_> = object
+            .bodies
+            .iter()
+            .filter_map(|&body| bodies.get(body).ok())
+            .collect();
+        let Some((_, first_velocity, _)) = parts.first() else {
+            continue;
+        };
+        let centre = parts.iter().map(|(at, _, _)| at.0).sum::<Vec3>() / parts.len() as f32;
+        let reach = parts
+            .iter()
+            .map(|(at, _, _)| at.0.distance(centre))
+            .fold(0.0f32, f32::max);
+        let mass: f32 = parts.iter().map(|(_, _, mass)| mass.value()).sum();
+        anomalies.felt.push(Felt {
+            object: ZoneObject {
+                id: id_of(entity),
+                position: space::xray_position(centre),
+                centre: space::xray_position(centre),
+                radius: (reach + 0.15).clamp(0.05, LARGEST),
+                mass: mass.max(0.1),
+                speed: first_velocity.0.length(),
+                creature: flesh.is_some(),
+                alive: false,
+                artefact: item.is_some_and(|item| item.artefact),
+                physics: true,
+                ..ZoneObject::default()
+            },
+            bodies: object.bodies.clone(),
+            flesh: flesh.map(|flesh| flesh.id),
+        });
+    }
+    anomalies.by_id.clear();
+    anomalies.cells.clear();
+    for (index, felt) in anomalies.felt.iter().enumerate() {
+        anomalies.by_id.insert(felt.object.id, index);
+        anomalies
+            .cells
+            .entry(cell_of(felt.object.centre))
+            .or_default()
+            .push(index);
+    }
+}
+
+/// A frame of every zone (`Tick`, `Apply` for the player): what it does to
+/// the player is done now, what it does to the rest is noted for `apply`.
 #[allow(clippy::too_many_arguments)]
 fn run(
     mut commands: Commands,
@@ -179,7 +410,7 @@ fn run(
     game: Option<NonSend<Game>>,
     scripts: Option<NonSend<Scripts>>,
     mut anomalies: ResMut<Anomalies>,
-    mut players: Query<(&mut Player, &Transform)>,
+    mut players: Query<&mut Player>,
     cameras: Query<&Transform, (With<Camera3d>, With<LevelPart>)>,
     mut sounds: MessageWriter<PlaySound>,
     mut lights: (
@@ -189,40 +420,56 @@ fn run(
     ),
 ) {
     let dt = time.delta_secs();
-    let anomalies = &mut *anomalies;
-    if anomalies.zones.is_empty() || dt <= 0.0 {
+    let Anomalies {
+        zones,
+        frame,
+        animations,
+        felt,
+        cells,
+        done,
+        ..
+    } = &mut *anomalies;
+    if zones.is_empty() || dt <= 0.0 {
         return;
     }
-    let animations = anomalies.animations.get_or_insert_with(|| {
+    let animations = animations.get_or_insert_with(|| {
         let bytes = std::fs::read(choice.game_dir.join("lanims.xr")).ok()?;
         let mut library = LightAnimationLibrary::default();
         library.load(&bytes).then_some(library)
     });
     let mut player = players.single_mut().ok();
-    let actor = player
-        .as_ref()
-        .filter(|(player, _)| !player.rules.waiting)
-        .map(|(player, place)| actor_object(player, place));
-    let camera = cameras
-        .iter()
-        .next()
-        .map_or([0.0; 3], |view| space::xray_position(view.translation));
+    let camera = cameras.iter().next().map(|view| view.translation);
     let core = scripts.as_deref().map(|scripts| scripts.engine.core());
     let lamp_intensity = shell.settings.get("noolith.LampIntensity");
-    let frame = &mut anomalies.frame;
-    for anomaly in &mut anomalies.zones {
+    let mut nearby: Vec<ZoneObject> = Vec::new();
+    for anomaly in zones.iter_mut() {
         let zone = &mut anomaly.zone;
+        // What is near it, from the cells round it.
         let centre = zone.centre();
-        let nearby: Vec<ZoneObject> = actor
-            .iter()
-            .filter(|object| {
-                let reach = zone.radius() + object.radius + NEAR;
-                let d = [0, 1, 2].map(|i| object.centre[i] - centre[i]);
-                d[0] * d[0] + d[1] * d[1] + d[2] * d[2] <= reach * reach
-            })
-            .cloned()
-            .collect();
-        zone.update(dt, &nearby, &camera, frame);
+        let around = zone.radius() + LARGEST + NEAR;
+        let (low, high) = (
+            cell_of([centre[0] - around, 0.0, centre[2] - around]),
+            cell_of([centre[0] + around, 0.0, centre[2] + around]),
+        );
+        nearby.clear();
+        for x in low.0..=high.0 {
+            for z in low.1..=high.1 {
+                for &index in cells.get(&(x, z)).into_iter().flatten() {
+                    let object = &felt[index].object;
+                    let reach = zone.radius() + object.radius + NEAR;
+                    let d = [0, 1, 2].map(|i| object.centre[i] - centre[i]);
+                    if d[0] * d[0] + d[1] * d[1] + d[2] * d[2] <= reach * reach {
+                        nearby.push(*object);
+                    }
+                }
+            }
+        }
+        zone.update(
+            dt,
+            &nearby,
+            &camera.map_or([0.0; 3], space::xray_position),
+            frame,
+        );
         if !frame.entered.is_empty() || !frame.left.is_empty() || frame.state_changed {
             debug!(
                 "Noolith: {}: entered {:?}, left {:?}, {:?}",
@@ -279,9 +526,23 @@ fn run(
                 ));
             }
         }
+        if let Some(model) = anomaly.model.filter(|_| !frame.animation.is_empty()) {
+            done.animations.push((model, frame.animation.clone()));
+        }
+
+        // What it does to the rest, for `apply`.
+        let others = |id: &u32| *id != ACTOR;
+        done.hits
+            .extend(frame.hits.iter().filter(|hit| others(&hit.id)).cloned());
+        done.pulls
+            .extend(frame.pulls.iter().filter(|pull| others(&pull.id)));
+        done.lifts.extend(frame.lifts.iter().copied());
+        done.gravity
+            .extend(frame.gravity.iter().filter(|gravity| others(&gravity.id)));
+        done.artefacts.extend(frame.artefacts.iter().cloned());
 
         // What it does to the player.
-        if let (Some((player, _)), Some(game)) = (player.as_mut(), game.as_deref()) {
+        if let (Some(player), Some(game)) = (player.as_mut(), game.as_deref()) {
             for hit in frame.hits.iter().filter(|hit| hit.id == ACTOR) {
                 if player.rules.dead {
                     continue;
@@ -310,6 +571,10 @@ fn run(
                     *v += d * pull.velocity * dt;
                 }
             }
+            // A no-gravity zone: floating, slowly down.
+            for gravity in frame.gravity.iter().filter(|gravity| gravity.id == ACTOR) {
+                player.rules.gravity_scale = if gravity.on { 1.0 } else { PLAYER_NO_GRAVITY };
+            }
             // An ameba zone: no faster than it lets.
             for limit in frame.speed_limits.iter().filter(|limit| limit.id == ACTOR) {
                 let velocity = &mut player.rules.velocity;
@@ -321,13 +586,18 @@ fn run(
             }
         }
 
-        // Its lights (`UpdateLights`).
+        // Its lights (`UpdateLights`), round the camera.
         let base = zone.position();
-        let blowout = zone.blowout_light().map(|(colour, range)| {
-            let height = zone.settings().light_height;
-            ([base[0], base[1] + height, base[2]], colour, range)
-        });
-        let idle = zone.idle_light().map(|(range, height)| {
+        let shown = camera
+            .is_some_and(|camera| camera.distance(space::xray_direction(base)) < LIGHTS_SHOWN);
+        let blowout = zone
+            .blowout_light()
+            .filter(|_| shown)
+            .map(|(colour, range)| {
+                let height = zone.settings().light_height;
+                ([base[0], base[1] + height, base[2]], colour, range)
+            });
+        let idle = zone.idle_light().filter(|_| shown).map(|(range, height)| {
             let rgba = animations
                 .as_ref()
                 .and_then(|library| library.find(&zone.settings().idle_light_animation))
@@ -355,6 +625,183 @@ fn run(
                 lamp_intensity,
                 &mut lights,
             );
+        }
+    }
+}
+
+/// A push of a body's (`PushBody`): an impulse (kg m/s) as a change of
+/// speed, at most `MOST_PUSHED`, the same for all of a skeleton's bodies.
+fn push(
+    velocities: &mut Query<&mut LinearVelocity>,
+    felt: &Felt,
+    direction: [f32; 3],
+    impulse: f32,
+) {
+    if impulse <= 0.0 {
+        return;
+    }
+    let change = space::xray_direction(direction).normalize_or_zero()
+        * (impulse / felt.object.mass.max(0.1)).min(MOST_PUSHED);
+    for &body in &felt.bodies {
+        if let Ok(mut velocity) = velocities.get_mut(body) {
+            velocity.0 += change;
+        }
+    }
+}
+
+/// What the zones did to what isn't the player (`Apply`, `UpdateLifts`): the
+/// hits go to the people's health and push what they hit, the pulls push,
+/// the lifts take bodies up and let them go, the no-gravity zones turn
+/// gravity off for what is in them.
+fn apply(
+    mut commands: Commands,
+    time: Res<Time>,
+    mut anomalies: ResMut<Anomalies>,
+    mut velocities: Query<&mut LinearVelocity>,
+    positions: Query<&Position>,
+    mut hurts: MessageWriter<Hurt>,
+) {
+    let Anomalies {
+        felt,
+        by_id,
+        done,
+        lifted,
+        ..
+    } = &mut *anomalies;
+    let now = time.elapsed_secs();
+    let felt_by = |id: u32| by_id.get(&id).and_then(|&index| felt.get(index));
+    for hit in done.hits.drain(..) {
+        let Some(felt) = felt_by(hit.id) else {
+            continue;
+        };
+        push(&mut velocities, felt, hit.hit.direction, hit.hit.impulse);
+        if let Some(id) = felt.flesh {
+            hurts.write(Hurt { id, hit: hit.hit });
+        }
+    }
+    for pull in done.pulls.drain(..) {
+        if let Some(felt) = felt_by(pull.id) {
+            push(&mut velocities, felt, pull.direction, pull.impulse);
+        }
+    }
+    for lift in done.lifts.drain(..) {
+        debug!(
+            "Noolith: {:?} {} (at {:?})",
+            lift.kind,
+            lift.id,
+            felt_by(lift.id).map(|felt| felt.object.centre)
+        );
+        if lift.kind == ZoneLiftKind::Raise {
+            lifted.insert(
+                lift.id,
+                Lift {
+                    target: space::xray_direction(lift.target),
+                    speed: if lift.strength < 1.0 {
+                        LIFT_WEAK
+                    } else {
+                        LIFT_STRONG
+                    },
+                    until: now + lift.time as f32 / 1000.0,
+                },
+            );
+            continue;
+        }
+        lifted.remove(&lift.id);
+        if lift.kind == ZoneLiftKind::Throw
+            && let Some(felt) = felt_by(lift.id)
+        {
+            push(&mut velocities, felt, lift.direction, lift.impulse);
+        }
+    }
+    for gravity in done.gravity.drain(..) {
+        let Some(felt) = felt_by(gravity.id) else {
+            continue;
+        };
+        for &body in &felt.bodies {
+            commands
+                .entity(body)
+                .try_insert(GravityScale(if gravity.on { 1.0 } else { 0.0 }));
+        }
+    }
+    // Telekinesis: drawn toward the point, floating there.
+    lifted.retain(|&id, lift| {
+        let Some(felt) = felt_by(id).filter(|felt| !felt.bodies.is_empty()) else {
+            return false;
+        };
+        if now > lift.until {
+            return false;
+        }
+        let places: Vec<Vec3> = felt
+            .bodies
+            .iter()
+            .filter_map(|&body| positions.get(body).ok().map(|at| at.0))
+            .collect();
+        if places.is_empty() {
+            return false;
+        }
+        let centre = places.iter().sum::<Vec3>() / places.len() as f32;
+        let velocity = (lift.target - centre).clamp_length_max(lift.speed);
+        for &body in &felt.bodies {
+            if let Ok(mut moving) = velocities.get_mut(body) {
+                moving.0 = velocity;
+            }
+        }
+        true
+    });
+}
+
+/// The artefacts the zones threw out at their blowouts come into the level
+/// as items (`ThrowOut`).
+#[allow(clippy::too_many_arguments)]
+fn throw_artefacts(
+    mut commands: Commands,
+    game: Option<NonSend<Game>>,
+    choice: Res<LevelChoice>,
+    shell: Res<Shell>,
+    rendering: Res<Rendering>,
+    mut anomalies: ResMut<Anomalies>,
+    mut library: ResMut<RuntimeModels>,
+    mut assets: ModelAssets,
+) {
+    let anomalies = &mut *anomalies;
+    if anomalies.done.artefacts.is_empty() {
+        return;
+    }
+    let artefacts = std::mem::take(&mut anomalies.done.artefacts);
+    let Some(game) = game else { return };
+    let physics = anomalies
+        .physics
+        .get_or_insert_with(|| PhysicsLibrary::read(&choice.game_dir).map(Arc::new));
+    let settings = level::draw_settings(&shell, *rendering);
+    let mut throwing = Throwing {
+        game_dir: &choice.game_dir,
+        library: &mut library,
+        physics: physics.as_deref(),
+        drawing: RuntimeDrawing {
+            settings: &settings,
+            shell: &shell,
+            assets: &mut assets,
+        },
+    };
+    for artefact in artefacts {
+        let push = space::xray_direction(artefact.direction) * artefact.impulse;
+        items::throw_out(
+            &mut commands,
+            &game,
+            &artefact.section,
+            space::xray_direction(artefact.position),
+            push,
+            &mut throwing,
+        );
+    }
+}
+
+/// The visual zones' models play the cycles their zones ask for
+/// (`PlayAnimation`).
+fn animate(mut anomalies: ResMut<Anomalies>, mut models: Query<&mut AnimatedModel>) {
+    for (model, cycle) in anomalies.done.animations.drain(..) {
+        if let Ok(mut model) = models.get_mut(model) {
+            model.animator.play(&cycle);
         }
     }
 }
@@ -388,17 +835,29 @@ fn shine(
         colour[2] / brightest,
     );
     let lumens = lamps::lumens_of(brightest * lamp_intensity, range);
-    let place = Transform::from_translation(space::xray_direction(at));
+    let at = space::xray_direction(at);
     let size = (range * 0.02).clamp(0.05, 0.5);
     let area = 4.0 * 3f32.sqrt() * size * size;
     let emissive = (hue.to_linear() * (lumens / (std::f32::consts::PI * area))).with_alpha(1.0);
     match light {
         Some(on) => {
-            commands.entity(on.entity).insert(place);
+            // Only what changed: a moved ball or a new glow is traced again.
+            if on.at != at {
+                on.at = at;
+                commands
+                    .entity(on.entity)
+                    .insert(Transform::from_translation(at));
+            }
             match &on.glow {
                 Some(glow) => {
-                    if let Some(mut material) = materials.get_mut(glow) {
+                    let change = (on.emissive.to_vec3() - emissive.to_vec3())
+                        .abs()
+                        .max_element();
+                    if change > on.emissive.to_vec3().max_element() * 0.01
+                        && let Some(mut material) = materials.get_mut(glow)
+                    {
                         material.emissive = emissive;
+                        on.emissive = emissive;
                     }
                 }
                 None => {
@@ -421,11 +880,16 @@ fn shine(
                         shadow_maps_enabled: false,
                         ..default()
                     },
-                    place,
+                    Transform::from_translation(at),
                     DespawnOnExit(AppState::Playing),
                 ))
                 .id();
-            *light = Some(ZoneLight { entity, glow: None });
+            *light = Some(ZoneLight {
+                entity,
+                glow: None,
+                at,
+                emissive,
+            });
         }
         None => {
             // Solari has no point lights: a glowing ball, traced and not
@@ -439,14 +903,114 @@ fn shine(
                 .spawn((
                     RaytracingMesh3d(meshes.add(lamps::octahedron(size))),
                     MeshMaterial3d(glow.clone()),
-                    place,
+                    Transform::from_translation(at),
                     DespawnOnExit(AppState::Playing),
                 ))
                 .id();
             *light = Some(ZoneLight {
                 entity,
                 glow: Some(glow),
+                at,
+                emissive,
             });
         }
+    }
+}
+
+/// What the zones did, done to bodies in a small world without a window.
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use noolith_data::game::combat::Hit;
+
+    /// A world with one body the zones feel (id 5, 10 kg), as someone's
+    /// corpse (id 42 among the people).
+    fn world() -> (App, Entity) {
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins)
+            .add_message::<Hurt>()
+            .init_resource::<Anomalies>()
+            .add_systems(Update, apply);
+        let body = app
+            .world_mut()
+            .spawn((Position(Vec3::ZERO), LinearVelocity::ZERO))
+            .id();
+        let mut anomalies = app.world_mut().resource_mut::<Anomalies>();
+        anomalies.felt.push(Felt {
+            object: ZoneObject {
+                id: 5,
+                mass: 10.0,
+                ..ZoneObject::default()
+            },
+            bodies: vec![body],
+            flesh: Some(42),
+        });
+        anomalies.by_id.insert(5, 0);
+        (app, body)
+    }
+
+    fn velocity(app: &App, body: Entity) -> Vec3 {
+        app.world().get::<LinearVelocity>(body).expect("a body").0
+    }
+
+    #[test]
+    fn a_lift_draws_a_body_up_and_lets_it_go() {
+        let (mut app, body) = world();
+        app.world_mut()
+            .resource_mut::<Anomalies>()
+            .done
+            .lifts
+            .push(ZoneLift {
+                kind: ZoneLiftKind::Raise,
+                id: 5,
+                target: [0.0, 10.0, 0.0],
+                strength: 2.0,
+                time: 60_000,
+                ..ZoneLift::default()
+            });
+        app.update();
+        // Toward the point, no faster than a strong lift draws.
+        assert!((velocity(&app, body) - Vec3::Y * LIFT_STRONG).length() < 1e-5);
+        app.world_mut()
+            .resource_mut::<Anomalies>()
+            .done
+            .lifts
+            .push(ZoneLift {
+                kind: ZoneLiftKind::Throw,
+                id: 5,
+                direction: [1.0, 0.0, 0.0],
+                impulse: 20.0,
+                ..ZoneLift::default()
+            });
+        app.update();
+        // Thrown: 20 kg m/s on 10 kg is 2 m/s more, along X-Ray's x.
+        let thrown = velocity(&app, body);
+        assert!((thrown - (Vec3::Y * LIFT_STRONG + Vec3::X * 2.0)).length() < 1e-4);
+        assert!(app.world().resource::<Anomalies>().lifted.is_empty());
+    }
+
+    #[test]
+    fn a_hit_pushes_the_body_and_hurts_whose_it_is() {
+        let (mut app, body) = world();
+        app.world_mut()
+            .resource_mut::<Anomalies>()
+            .done
+            .hits
+            .push(ZoneHit {
+                id: 5,
+                hit: Hit {
+                    power: 0.5,
+                    impulse: 1000.0,
+                    direction: [0.0, 0.0, 1.0],
+                    ..Hit::default()
+                },
+            });
+        app.update();
+        // As hard as a push goes, along X-Ray's z (Bevy's -z).
+        assert!((velocity(&app, body) - Vec3::NEG_Z * MOST_PUSHED).length() < 1e-4);
+        let hurts = app.world().resource::<Messages<Hurt>>();
+        let hurt: Vec<&Hurt> = hurts.iter_current_update_messages().collect();
+        assert_eq!(hurt.len(), 1);
+        assert_eq!(hurt[0].id, 42);
     }
 }

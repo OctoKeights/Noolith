@@ -14,18 +14,25 @@
 //! by its shell, any other in X-Ray's box of the section's `ph_mass`. It
 //! sleeps until touched.
 //!
-//! Still to come: the items the player throws out of the inventory (with the
-//! games' UI, stage 7) and the artefacts the anomalies throw out (stage 6),
-//! which are read as they appear; and the HUD's icon and tip for what can be
-//! picked up (stage 7).
+//! An item can come into the level while it is played, thrown: the artefacts
+//! the anomalies throw out (`throw_out`), their models read as they appear.
+//!
+//! Still to come: the items the player throws out of the inventory, and the
+//! HUD's icon and tip for what can be picked up (with the games' UI, stage
+//! 7).
 
 use avian3d::prelude::{ColliderOf, SpatialQuery, SpatialQueryFilter};
 use bevy::prelude::*;
 
+use std::path::Path;
+
 use noolith_data::game::world::WorldItem;
+use noolith_game::animation::model_key;
+use noolith_game::physics::{PhysicsLibrary, Shell, ShellSettings};
 
 use crate::game::{Game, GameFrame};
-use crate::physics::PhysicModel;
+use crate::models::RuntimeModels;
+use crate::physics::{self, PhysicModel, RuntimeDrawing};
 use crate::player::Player;
 use crate::scene::PlacedItem;
 use crate::sound::PlaySound;
@@ -49,6 +56,8 @@ pub struct LyingItem {
     centre: Vec3,
     /// What it's made of, to go when it's taken.
     parts: Vec<Entity>,
+    /// An artefact (its section `af_...`): the anomalies feel it as one.
+    pub artefact: bool,
 }
 
 pub struct ItemsPlugin;
@@ -75,7 +84,13 @@ pub fn register(game: &Game, item: &PlacedItem) -> Option<u32> {
 }
 
 /// Marks the entities a spawned item is made of as the game's item.
-pub fn mark(commands: &mut Commands, parts: Vec<Entity>, id: u32, model: &PhysicModel) {
+pub fn mark(
+    commands: &mut Commands,
+    parts: Vec<Entity>,
+    id: u32,
+    section: &str,
+    model: &PhysicModel,
+) {
     let Some(&body) = parts.first() else { return };
     // X-Ray's box is round the model's bounds; a shell's first body is at
     // one of its bones, near enough its middle.
@@ -85,9 +100,91 @@ pub fn mark(commands: &mut Commands, parts: Vec<Entity>, id: u32, model: &Physic
     } else {
         space::position([0, 1, 2].map(|i| (min[i] + max[i]) / 2.0))
     };
-    commands
-        .entity(body)
-        .insert(LyingItem { id, centre, parts });
+    commands.entity(body).insert(LyingItem {
+        id,
+        centre,
+        parts,
+        artefact: section.starts_with("af_"),
+    });
+}
+
+/// What an item thrown into the level is made with.
+pub struct Throwing<'a, 'w> {
+    pub game_dir: &'a Path,
+    pub library: &'a mut RuntimeModels,
+    pub physics: Option<&'a PhysicsLibrary>,
+    pub drawing: RuntimeDrawing<'a, 'w>,
+}
+
+/// An item that comes into the level thrown (`ThrowOut`): an anomaly's
+/// artefact. The game's world has it where it appears, and its model, read
+/// now, lies there on its physics, pushed by `push` (X-Ray's impulse, kg
+/// m/s, along Bevy's axes): a change of speed, at most 30 m/s. Returns its id
+/// in the game's world; `None` if it has no model to show, when it isn't
+/// left lying unseen.
+pub fn throw_out(
+    commands: &mut Commands,
+    game: &Game,
+    section: &str,
+    at: Vec3,
+    push: Vec3,
+    throwing: &mut Throwing,
+) -> Option<u32> {
+    let ini = game.player.system_ini().clone();
+    let visual = ini.read_string(section, "visual")?.to_owned();
+    let world = game.player.world();
+    let id = world
+        .borrow_mut()
+        .add_new(section, &space::xray_position(at));
+    let model = throwing.library.get(
+        throwing.game_dir,
+        &visual,
+        "item model",
+        throwing.drawing.assets,
+    );
+    let Some(model) = model else {
+        world.borrow_mut().take(id);
+        return None;
+    };
+    let mass = ini
+        .read_string(section, "ph_mass")
+        .map_or(0.0, |mass| noolith_data::text::atof(mass) as f32);
+    let settings = ShellSettings {
+        kind: 3,
+        mass,
+        fixed_bones: Vec::new(),
+    };
+    let shell = throwing
+        .physics
+        .and_then(|physics| physics.find(&model_key(&visual)))
+        .and_then(|bones| {
+            Shell::of_model(
+                &model.scene.skeleton,
+                Some(bones),
+                &settings,
+                model.scene.bounds,
+            )
+        });
+    let weight = mass.max(0.1);
+    let velocity = push.clamp_length_max(30.0 * weight) / weight;
+    let parts = physics::spawn_runtime(
+        commands,
+        &model,
+        shell,
+        mass,
+        Transform::from_translation(at),
+        None,
+        velocity,
+        &mut throwing.drawing,
+    );
+    let physic_model = PhysicModel {
+        parts: Vec::new(),
+        skeleton: Some(model.scene.skeleton.clone()),
+        bounds: model.scene.bounds,
+    };
+    mark(commands, parts, id, section, &physic_model);
+    debug!("Noolith: {section} thrown out at {at}");
+    Some(id)
 }
 
 /// The frame of the items (`Tick` and `UpdatePickup`): their places go into

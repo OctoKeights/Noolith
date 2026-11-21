@@ -56,6 +56,7 @@ fn world(name: &str) -> (App, Entity, PathBuf) {
         id,
         centre: Vec3::ZERO,
         parts: vec![medkit],
+        artefact: false,
     });
     // The eyes are 1.6 m up: the medkit is 1.5 m below them, a metre ahead.
     let mut player = rules::Player::facing(0.0, -(1.5f32).atan());

@@ -951,6 +951,7 @@ pub fn load(
                 simulate: physic.simulate,
                 lamp: physic.lamp.clone(),
                 pose: None,
+                velocity: Vec3::ZERO,
             };
             match item {
                 Some(item) => builder.scene.items.push(PlacedItem {

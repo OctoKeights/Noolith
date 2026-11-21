@@ -90,7 +90,7 @@ Lines are those of the Unreal files on `unreal-last`, headers included.
 | `NoolithScripting`, `NoolithScriptEngine` (NoolithScript) | 2,790 | The script engine per game; a new game at level load; the actor's binder every frame; the weapon, hands and UI through the engine | `scripts.rs`, on `noolith-script` (LuaJIT in the build): the engine, the new game and the actor done; the UI with stage 7 | 6 |
 | `NoolithScriptEffects` | 389 | The scripts' `sound_object` and `particles_object` | `scripts` | 6 |
 | `NoolithPopulation`, `NoolithServerEntities` | 1,200 | The game's config and characters; A-Life objects online as models walking the level graph | `people.rs` (online, walking, the dead as corpses, their health: done) | 6 |
-| `NoolithAnomalies` | 881 | Zones with their particles, sounds, lights and blowouts | `anomalies.rs` (the zones, their hits on the player, sounds and lights: done; the rest to come) | 6 |
+| `NoolithAnomalies` | 881 | Zones with their particles, sounds, lights and blowouts | `anomalies.rs` (the zones, what they do to the player and to what else is in them, sounds, lights, the visual zones' models: done; particles with stage 8) | 6 |
 | `NoolithGameUi` | 1,544 | X-Ray's UI drawn from the core's draw list; mouse and keys; videos; saved games; the games' main menu, HUD, PDA, inventory | `game_ui` | 7 |
 | `NoolithParticles`, `NoolithGpuParticles`, `NoolithParticles.usf` | 3,629 | `particles.xr` effects simulated on the GPU (or the CPU) and drawn as sprites | `particles`: the core's CPU simulation first, then a compute shader | 8 |
 | `NoolithGpuTextures`, `NoolithTextures.usf` | 520 | The converter's texture enhance pass on the GPU | the CPU path in the core; a compute shader later | 9 |
@@ -346,10 +346,21 @@ When the game no longer needs the comparisons with the C++, the C++ core goes (S
     back, its sounds play where they are (its idle hum going round while it's on), and its
     idle and blowout lights shine, the idle one in its light animation's colours. The
     player is a physics shell holder to the zones, as X-Ray's actor is, so a mincer takes
-    the player who walks into it (Unreal's never did). Zaton has 430. Still to come of
-    them: their particles (stage 8), the loose objects and creatures in them, the lifts
-    and no-gravity zones, the artefacts thrown out, the visual zones' models, the
-    blowout's wind and the camera's effector.
+    the player who walks into it (Unreal's never did). Zaton has 430.
+  - What else is in them: a zone feels the people and monsters, alive or dead, and the
+    loose objects with a skeleton's bodies (`physics::Loose`), the items among them and
+    artefacts as artefacts, each sorted into 16 m cells of the level so that a zone only
+    looks at what is near it. Its hits go to the people's health and push the bodies they
+    hit, its pulls push, a gravitational zone's lift draws a body to its point and holds it
+    there, then lets it go or throws it, and a no-gravity zone turns gravity off for a body
+    (the player keeps a tenth of it, as Unreal's). The artefacts it throws out come into the
+    level as items (`items::throw_out`), and a visual zone's model (Zaton's burning fuzz)
+    plays its idle cycle and the cycles its zone asks for. The zones' lights only shine
+    within 80 m of the camera: Zaton's 430 point lights took some 450 ms of every frame
+    under `--raster`. On Zaton: the story's corpse in the gravitational mine by the barge
+    is drawn to its middle and thrown at each blowout. Not yet seen: an artefact thrown
+    out. Still to come of them: their particles (stage 8), the blowout's wind and the
+    camera's effector.
   - Their health (`noolith-game::health`, the port of `UNoolithHealthComponent`): X-Ray's
     condition from each one's section, starting at the health the simulation has for it,
     its wounds bleeding on the game's clock. A living one has a body for the bullets, a
