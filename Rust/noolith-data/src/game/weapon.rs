@@ -457,6 +457,9 @@ pub struct WeaponParams {
     pub ironsight_zoom_factor: f32,
     /// 0 for none, 1 permanent and 2 attachable.
     pub scope_status: i32,
+    /// The silencer's and the grenade launcher's, the same way.
+    pub silencer_status: i32,
+    pub grenade_launcher_status: i32,
     pub scopes: Vec<WeaponScope>,
 
     // What the front end shows and plays.
@@ -536,6 +539,8 @@ impl Default for WeaponParams {
             scope_zoom_factor: 0.0,
             ironsight_zoom_factor: 50.0,
             scope_status: 0,
+            silencer_status: 0,
+            grenade_launcher_status: 0,
             scopes: Vec::new(),
             sounds: BTreeMap::new(),
             flame_particles: String::new(),
@@ -674,6 +679,9 @@ impl WeaponParams {
         self.scope_zoom_factor = read_float(ini, s, "scope_zoom_factor", 0.0);
         self.ironsight_zoom_factor = read_float(ini, s, "ironsight_zoom_factor", 50.0);
         self.scope_status = f32_to_i32(read_float(ini, s, "scope_status", 0.0));
+        self.silencer_status = f32_to_i32(read_float(ini, s, "silencer_status", 0.0));
+        self.grenade_launcher_status =
+            f32_to_i32(read_float(ini, s, "grenade_launcher_status", 0.0));
     }
 
     /// `CWeapon::Load` and `CWeaponMagazined::InitAddons`: a built-in scope's
@@ -843,6 +851,38 @@ impl WeaponParams {
             return self.scopes.first();
         }
         None
+    }
+
+    /// `CWeapon::UpdateHUDAddonsVisibility`: the hud model's bones of the scope,
+    /// the silencer and the grenade launcher, and whether each shows. A weapon's
+    /// own addon (status 1) always does, one it takes (2) when the item has it on
+    /// (its flags: 1 scope, 2 grenade launcher, 4 silencer), and one it can't
+    /// have (0) never. The bones are "wpn_scope", "wpn_silencer" and
+    /// "wpn_launcher", unless the weapon's hud section names its own
+    /// (`scope_bone`, `silencer_bone`, `launcher_bone`, as OpenXRay reads them).
+    ///
+    /// The fourth is the grenade in the launcher ("grenade",
+    /// `CWeaponMagazinedWGrenade::UpdateGrenadeVisibility`), which shows when one
+    /// is loaded: never yet, as the launchers don't fire.
+    pub fn hud_addon_bones(&self, ini: &Ini, addons: u8) -> [(String, bool); 4] {
+        let shown = |status: i32, flag: u8| status == 1 || (status == 2 && addons & flag != 0);
+        let bone = |key: &str, default: &str| {
+            ini.read_string(&self.hud_section, key)
+                .map_or(default, str::trim)
+                .to_string()
+        };
+        [
+            (bone("scope_bone", "wpn_scope"), shown(self.scope_status, 1)),
+            (
+                bone("silencer_bone", "wpn_silencer"),
+                shown(self.silencer_status, 4),
+            ),
+            (
+                bone("launcher_bone", "wpn_launcher"),
+                shown(self.grenade_launcher_status, 2),
+            ),
+            ("grenade".to_string(), false),
+        ]
     }
 
     /// `CActor::currentFOV` while zoomed: the zoom factor x 0.75, in X-Ray's
@@ -2212,6 +2252,37 @@ mod tests {
         "[wpn_knife]\nclass = WP_KNIFE\ninv_grid_x = 0\nslot = 0\nhit_power = 1.0\nhit_power_2 = 1.5\nhit_impulse = 10\nhit_impulse_2 = 50\nhit_type = wound\n",
         "hit_type_2 = wound\nfire_distance = 1.8\nbullet_speed = 1000\nrpm = 1000\nspash1_dist = 1.2\n",
     );
+
+    #[test]
+    fn the_hud_shows_the_addons_that_are_on() {
+        let ini = Rc::new(Ini::parse(
+            concat!(
+                "[wpn_a]\nclass = WP_AK74\nrpm = 600\nhud = wpn_a_hud\nscope_status = 2\n",
+                "silencer_status = 1\ngrenade_launcher_status = 2\n",
+                "[wpn_a_hud]\nlauncher_bone = wpn_gl\n",
+                "[wpn_b]\nclass = WP_PM\nrpm = 300\n",
+            ),
+            "",
+            &NoFiles,
+        ));
+        let a = WeaponParams::get(&ini, "wpn_a").expect("a weapon");
+        // Nothing attached: only its own silencer shows.
+        assert_eq!(
+            a.hud_addon_bones(&ini, 0),
+            [
+                ("wpn_scope".to_string(), false),
+                ("wpn_silencer".to_string(), true),
+                ("wpn_gl".to_string(), false),
+                ("grenade".to_string(), false),
+            ]
+        );
+        // The scope (1) and the grenade launcher (2) attached.
+        let on = a.hud_addon_bones(&ini, 3);
+        assert!(on[0].1 && on[1].1 && on[2].1);
+        // A weapon that takes none shows none, whatever its flags say.
+        let b = WeaponParams::get(&ini, "wpn_b").expect("a pistol");
+        assert!(b.hud_addon_bones(&ini, 7).iter().all(|(_, shown)| !shown));
+    }
 
     /// The weapons' part of the C++ tests' `TestCombat` that needs no actor (the
     /// rest is with the actor's).
