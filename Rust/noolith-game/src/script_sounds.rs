@@ -72,7 +72,11 @@ impl<P: Clone> ScriptSounds<P> {
         length: impl Fn(&str) -> Option<f32>,
     ) -> u32 {
         // A loop never ends: it has no tails.
-        let names = if looped { &names[..names.len().min(1)] } else { names };
+        let names = if looped {
+            &names[..names.len().min(1)]
+        } else {
+            names
+        };
         let mut at = now + f64::from(delay.max(0.0));
         let mut parts = Vec::new();
         for name in names {
@@ -216,7 +220,14 @@ mod tests {
     #[test]
     fn a_loop_has_no_tails_and_plays_until_stopped() {
         let mut sounds = ScriptSounds::default();
-        let handle = sounds.start("play", &names(&["hum", "tail"]), true, 0.0, 0.0, two_seconds);
+        let handle = sounds.start(
+            "play",
+            &names(&["hum", "tail"]),
+            true,
+            0.0,
+            0.0,
+            two_seconds,
+        );
         let due = sounds.due(0.0);
         assert_eq!(due.len(), 1);
         assert!(sounds.due(100.0).is_empty());
