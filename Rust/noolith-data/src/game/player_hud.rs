@@ -60,12 +60,22 @@ fn read_measures(ini: &Ini, section: &str, monolithic: bool) -> [HudMeasures; 2]
 /// The `anm_` lines' motions ("ak74_draw", a comment may follow), or, where
 /// there are none (Shadow of Chernobyl), the fixed names of the model's motions
 /// (`CWeapon::animGet`).
-fn read_animations(ini: &Ini, section: &str) -> BTreeMap<String, String> {
+fn read_animations(
+    ini: &Ini,
+    section: &str,
+) -> (BTreeMap<String, String>, BTreeMap<String, String>) {
     let mut anims = BTreeMap::new();
+    // `player_hud_motion_container::load`: the hands' motion, then the item's
+    // (its `m_additional_name`) where it differs.
+    let mut item_anims = BTreeMap::new();
     if let Some(section) = ini.find_section(section) {
         for item in &section.data {
             if item.has_value && item.name.starts_with("anm_") {
                 anims.insert(item.name.clone(), get_item(&item.value, 0, ','));
+                let item_motion = get_item(&item.value, 1, ',');
+                if !item_motion.is_empty() {
+                    item_anims.insert(item.name.clone(), item_motion);
+                }
             }
         }
     }
@@ -80,7 +90,7 @@ fn read_animations(ini: &Ini, section: &str) -> BTreeMap<String, String> {
             anims.insert(key.to_string(), name.to_string());
         }
     }
-    anims
+    (anims, item_anims)
 }
 
 /// Returns the model's game path as the converter names it, without an
@@ -131,6 +141,9 @@ pub struct HudItemDesc {
     pub shell_point: [f32; 3],
     /// "anm_idle" to "ak74_idle" (the motion's name in the models).
     pub anims: BTreeMap<String, String>,
+    /// The item's own motion where a line names one after the hands'
+    /// ("anm_show_empty = pm_draw, pm_opened": "pm_opened"), by the same key.
+    pub item_anims: BTreeMap<String, String>,
 }
 
 impl HudItemDesc {
@@ -138,6 +151,11 @@ impl HudItemDesc {
     /// has none.
     pub fn anim(&self, key: &str) -> Option<&str> {
         self.anims.get(key).map(String::as_str)
+    }
+
+    /// Returns the item's own motion for a purpose, when its line names one.
+    pub fn item_anim(&self, key: &str) -> Option<&str> {
+        self.item_anims.get(key).map(String::as_str)
     }
 }
 
@@ -183,6 +201,8 @@ pub struct PlayerHud {
     switching: bool,
     state: HudState,
     motion: String,
+    /// The item's own motion with it, "" for the same one.
+    item_motion: String,
     motion_serial: i32,
     motion_left: f32,
     /// Played here, and not yet started by the front end.
@@ -191,6 +211,9 @@ pub struct PlayerHud {
     reload_seen: bool,
     moving: bool,
     sprinting: bool,
+    /// The rounds in the magazine of the weapon in hand (`None` for an item
+    /// without one): the empty one's motions are its own.
+    rounds: Option<i32>,
     /// How far the hands have come up to aim, 0 to 1 (`m_fZoomRotationFactor`).
     aim: f32,
     /// The way the hands lag behind the view's (`update_inertion`'s
@@ -220,6 +243,7 @@ impl PlayerHud {
             switching: false,
             state: HudState::Hidden,
             motion: String::new(),
+            item_motion: String::new(),
             motion_serial: 0,
             motion_left: 0.0,
             motion_pending: false,
@@ -227,6 +251,7 @@ impl PlayerHud {
             moving: false,
             sprinting: false,
             aim: 0.0,
+            rounds: None,
             lagging: None,
         };
         if let Some(ini) = &hud.ini {
@@ -311,7 +336,7 @@ impl PlayerHud {
             read_vec3(&ini, hud_section, "shell_point", &mut d.shell_point);
         }
 
-        d.anims = read_animations(&ini, hud_section);
+        (d.anims, d.item_anims) = read_animations(&ini, hud_section);
         let d = Rc::new(d);
         self.described.insert(hud_section.to_string(), d.clone());
         Some(d)
@@ -368,7 +393,11 @@ impl PlayerHud {
         // Firearms play `anm_shots` each shot. The knife swings: `anm_attack` and
         // `anm_attack2` (`CWeaponKnife::switch2_Attacking`).
         if self.has("anm_shots") {
-            self.play(HudState::Shooting, "anm_shots", None);
+            // `CWeaponPistol::PlayAnimShoot`: the last round's shot leaves the
+            // slide back.
+            let last = self.rounds == Some(0) && self.has("anm_shot_l");
+            let key = if last { "anm_shot_l" } else { "anm_shots" };
+            self.play(HudState::Shooting, key, None);
         } else if second && self.has("anm_attack2") {
             self.play(HudState::Shooting, "anm_attack2", None);
         } else if self.has("anm_attack") {
@@ -387,6 +416,16 @@ impl PlayerHud {
     /// one the weapon made, the reload plays when the actor starts one, and the
     /// actor's reload finishes when the hands are done with it.
     pub fn follow(&mut self, actor: &mut Actor, frame: &WeaponFrame) {
+        let rounds = |actor: &Actor| {
+            let knife = actor.weapon.params().is_some_and(|p| p.knife);
+            actor
+                .active_item()
+                .filter(|item| {
+                    !knife && item.borrow().info.as_ref().is_some_and(|i| i.mag_size > 0)
+                })
+                .map(|item| item.borrow().ammo)
+        };
+        self.rounds = rounds(actor);
         let info = actor
             .active_item()
             .and_then(|item| item.borrow().info.clone());
@@ -408,6 +447,14 @@ impl PlayerHud {
             }
         } else {
             self.reload_seen = false;
+        }
+        // A finished reload has filled the magazine: the motions after it
+        // are the loaded weapon's. The idle may have begun a frame before it
+        // went in (X-Ray loads it first), so it starts again.
+        let was_empty = self.rounds == Some(0);
+        self.rounds = rounds(actor);
+        if self.state == HudState::Idle && was_empty != (self.rounds == Some(0)) {
+            self.play_idle();
         }
     }
 
@@ -537,6 +584,13 @@ impl PlayerHud {
         &self.motion
     }
 
+    /// Returns the item's own motion to play with `motion()`, when its hud line
+    /// names one ("" for none: it plays the hands' motion if it has it, or its
+    /// idle).
+    pub fn item_motion(&self) -> &str {
+        &self.item_motion
+    }
+
     /// Returns a serial that changes with each new motion.
     pub fn motion_serial(&self) -> i32 {
         self.motion_serial
@@ -591,13 +645,29 @@ impl PlayerHud {
 
     fn play(&mut self, next_state: HudState, key: &str, fallback_key: Option<&str>) {
         self.state = next_state;
-        let name = self.current.as_ref().and_then(|current| {
-            current
-                .anim(key)
-                .or_else(|| fallback_key.and_then(|key| current.anim(key)))
-                .or_else(|| current.anim("anm_idle"))
+        // `CWeaponPistol`'s motions with the magazine empty: the line's
+        // "_empty" one, where the section has it.
+        let empty = self.rounds == Some(0);
+        let chosen = self.current.as_ref().and_then(|current| {
+            [Some(key), fallback_key, Some("anm_idle")]
+                .into_iter()
+                .flatten()
+                .find_map(|key| {
+                    let emptied = format!("{key}_empty");
+                    let key = match current.anim(&emptied) {
+                        Some(_) if empty => emptied,
+                        _ => key.to_string(),
+                    };
+                    current.anim(&key).map(|name| (current, key, name))
+                })
         });
-        self.motion = name.unwrap_or("").to_string();
+        (self.motion, self.item_motion) = match chosen {
+            Some((current, key, name)) => (
+                name.to_string(),
+                current.item_anim(&key).unwrap_or("").to_string(),
+            ),
+            None => (String::new(), String::new()),
+        };
         self.motion_serial = self.motion_serial.wrapping_add(1);
         self.motion_left = 0.0;
         self.motion_pending = true;
@@ -629,6 +699,7 @@ mod tests {
                 "[actor_hud]\nvisual = hands\nancor_0 = lead_gun\n",
                 "[wpn_pm]\nclass = WP_PM\nhud = wpn_pm_hud\nslot = 1\ninv_grid_x = 0\n",
                 "[wpn_pm_hud]\nitem_visual = pm_hud\nhands_position = 0,0,0\n",
+                "anm_show = pm_draw, pm_opened ;the slide back\nanm_idle = pm_idle\n",
                 "aim_hud_offset_pos = -0.1,0.04,0\naim_hud_offset_rot = 0,0.01,-0.03\n",
                 "aim_hud_offset_pos_16x9 = -0.16,0.08,0\naim_hud_offset_rot_16x9 = 0.03,0.05,-0.02\n",
             ),
@@ -642,6 +713,11 @@ mod tests {
         assert_eq!(hud.aim(), 0.0);
         hud.set_item(catalogue.get("wpn_pm").as_deref());
         assert_eq!(hud.aim_offset(true), ([0.0; 3], [0.0; 3]));
+        // Taken out: the hands' motion and the pistol's own.
+        assert_eq!((hud.motion(), hud.item_motion()), ("pm_draw", "pm_opened"));
+        hud.set_motion_length(0.0);
+        hud.update(0.1, false, false);
+        assert_eq!((hud.motion(), hud.item_motion()), ("pm_idle", ""));
         // A quarter second to come up: half way after half of it.
         hud.update_aim(0.125, true, 0.25);
         assert!((hud.aim() - 0.5).abs() < 1e-6);
@@ -922,5 +998,71 @@ mod tests {
             hands.state() == HudState::Shooting && hands.motion() == "ak_shoot",
             "a shot plays anm_shots"
         );
+    }
+
+    #[test]
+    fn an_empty_pistols_motions_are_its_own() {
+        let ini = Rc::new(Ini::parse(
+            concat!(
+                "[inventory]\nmax_belt = 5\n[actor]\nmoney = 0\n",
+                "[ammo_9x18]\nclass = AMMO_S\ninv_grid_x = 0\nbox_size = 50\n",
+                "[wpn_pm]\nclass = WP_PM\ninv_grid_x = 0\nslot = 1\nhud = wpn_pm_hud\nrpm = 300\nammo_mag_size = 8\nammo_elapsed = 8\nammo_class = ammo_9x18\n",
+                "[wpn_pm_hud]\nitem_visual = pm_hud\nanm_show = pm_draw\nanm_show_empty = pm_draw, pm_opened\n",
+                "anm_idle = pm_idle\nanm_idle_empty = pm_idle, pm_opened\nanm_shots = pm_shoot\nanm_shot_l = pm_shoot, pm_open\n",
+                "anm_reload = pm_reload\nanm_reload_empty = pm_reload, pm_close\n",
+            ),
+            "",
+            &NoFiles,
+        ));
+        let catalogue = Rc::new(ItemCatalogue::new(Some(ini.clone())));
+        let mut gunner = Actor::default();
+        gunner.new_game(&catalogue, None);
+        let gun = gunner.inventory.add("wpn_pm", true).expect("a pistol");
+        gunner.inventory.add_ammo("ammo_9x18", 20);
+        gun.borrow_mut().ammo = 1;
+        let slot = gun.borrow().slot;
+        gunner.select_slot(slot);
+        let mut hands = PlayerHud::new(Some(ini), "actor_hud");
+        let none = WeaponFrame::default();
+        let shot = WeaponFrame {
+            shot_count: 1,
+            ..WeaponFrame::default()
+        };
+        let done = |hands: &mut PlayerHud, gunner: &mut Actor, frame: &WeaponFrame| {
+            hands.follow(gunner, frame);
+            hands.set_motion_length(0.1);
+            hands.update(0.2, false, false);
+            (hands.motion().to_string(), hands.item_motion().to_string())
+        };
+        // A round in it: drawn as ever.
+        hands.follow(&mut gunner, &none);
+        assert_eq!((hands.motion(), hands.item_motion()), ("pm_draw", ""));
+        assert_eq!(done(&mut hands, &mut gunner, &none).0, "pm_idle");
+        // The last round: its shot leaves the slide back, and so does the idle.
+        gun.borrow_mut().ammo = 0;
+        hands.follow(&mut gunner, &shot);
+        assert_eq!(
+            (hands.motion(), hands.item_motion()),
+            ("pm_shoot", "pm_open")
+        );
+        assert_eq!(
+            done(&mut hands, &mut gunner, &none),
+            ("pm_idle".to_string(), "pm_opened".to_string())
+        );
+        // The reload of an empty pistol closes it, and once loaded the idle is
+        // the loaded one's.
+        assert!(gunner.start_reload());
+        hands.follow(&mut gunner, &none);
+        assert_eq!(
+            (hands.motion(), hands.item_motion()),
+            ("pm_reload", "pm_close")
+        );
+        hands.set_motion_length(0.2);
+        hands.update(0.1, false, false);
+        hands.follow(&mut gunner, &none);
+        hands.update(0.2, false, false);
+        hands.follow(&mut gunner, &none);
+        assert!(gun.borrow().ammo == 8 && hands.state() == HudState::Idle);
+        assert_eq!((hands.motion(), hands.item_motion()), ("pm_idle", ""));
     }
 }
