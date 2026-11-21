@@ -498,6 +498,9 @@ on a player's machine, `nvngx_dlss.dll` and `nvngx_dlssd.dll` from
 `%DLSS_SDK%\lib\Windows_x86_64\rel` go next to `noolith-bevy.exe`, with the licence text the
 SDK's programming guide asks for.
 
+On an RTX 5070 Ti (21 November), Ray Reconstruction takes 1.9 ms of the GPU, and Zaton runs
+at some 64 frames a second with it, its grain gone, the hands' too.
+
 Without Ray Reconstruction (built without the feature, or on a GPU without it), Bevy's
 temporal anti-aliasing goes on the camera instead: it blends each pixel over the frames
 before it, which takes most of the path tracing's grain away for some 0.04 ms of the GPU,
