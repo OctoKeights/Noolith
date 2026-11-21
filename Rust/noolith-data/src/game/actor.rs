@@ -1493,6 +1493,54 @@ impl Actor {
         }
     }
 
+    /// The weapon's keys by their bind names (`CActor::IR_OnKeyboardPress` and
+    /// `IR_OnKeyboardRelease`): kWPN_FIRE and kWPN_ZOOM work held (the zoom key is
+    /// a knife's second blow), kWPN_1..6 (knife, pistol, rifle, grenade,
+    /// binoculars and bolt), kWPN_RELOAD and the fire modes when pressed. Returns
+    /// false if the action isn't one of them, or is one that only a press does and
+    /// this is its release.
+    pub fn weapon_key(&mut self, action: &str, down: bool) -> bool {
+        match action {
+            "wpn_fire" => self.weapon.set_trigger(down),
+            "wpn_zoom" => {
+                if self.weapon.params().is_some_and(|p| p.knife) {
+                    self.weapon.set_trigger2(down);
+                } else {
+                    self.weapon.set_zoomed(down);
+                }
+            }
+            _ if !down => return false,
+            "wpn_reload" => {
+                self.start_reload();
+            }
+            "wpn_firemode_next" => {
+                self.weapon.next_fire_mode();
+            }
+            "wpn_firemode_prev" => {
+                self.weapon.prev_fire_mode();
+            }
+            _ => {
+                let bytes = action.as_bytes();
+                if !(action.starts_with("wpn_")
+                    && bytes.len() == 5
+                    && (b'1'..=b'6').contains(&bytes[4]))
+                {
+                    return false;
+                }
+                self.select_slot(i32::from(bytes[4] - b'0'));
+            }
+        }
+        true
+    }
+
+    /// Lets go of the weapon's trigger and zoom (X-Ray's `IR_OnDeactivate`:
+    /// something else takes the keys).
+    pub fn release_weapon(&mut self) {
+        self.weapon.set_trigger(false);
+        self.weapon.set_trigger2(false);
+        self.weapon.set_zoomed(false);
+    }
+
     /// quick_use_N: uses the quick slot's item.
     pub fn use_quick_slot(&mut self, index: i32) -> bool {
         let item = self.quick_slot_item(index);
@@ -2076,6 +2124,60 @@ mod tests {
         assert!(
             restored.items().len() == 1 && restored.add_spawned(&medkit) == 0,
             "read back (the dropped pistol, the taken medkit)"
+        );
+    }
+
+    #[test]
+    fn the_weapons_keys() {
+        let (_, catalogue) = catalogue_of(concat!(
+            "[inventory]\nmax_belt = 5\n[actor]\n[actor_condition]\n",
+            "[wpn_pm]\nclass = WP_PM\ninv_grid_x = 4\ninv_grid_y = 26\nslot = 1\nammo_mag_size = 8\nammo_elapsed = 8\nammo_class = ammo_9x18\n",
+            "[ammo_9x18]\nclass = AMMO_S\ninv_grid_x = 11\ninv_grid_y = 12\nbox_size = 50\n",
+        ));
+        let mut actor = Actor::default();
+        actor.new_game(&catalogue, None);
+        let pm = actor.inventory.add("wpn_pm", true).expect("a pistol");
+        actor.inventory.add_ammo("ammo_9x18", 20);
+        assert!(
+            actor.weapon_key("wpn_2", true) && actor.active_slot == INV_SLOT_2,
+            "kWPN_2 takes the pistol out"
+        );
+        assert!(
+            !actor.weapon_key("wpn_2", false) && actor.active_slot == INV_SLOT_2,
+            "its release does nothing"
+        );
+        assert!(
+            actor.weapon_key("wpn_fire", true) && actor.weapon.trigger_down(),
+            "the trigger is held"
+        );
+        assert!(
+            actor.weapon_key("wpn_fire", false) && !actor.weapon.trigger_down(),
+            "and let go"
+        );
+        assert!(
+            actor.weapon_key("wpn_reload", true) && !actor.reloading(),
+            "a full magazine isn't reloaded"
+        );
+        pm.borrow_mut().ammo = 2;
+        assert!(
+            actor.weapon_key("wpn_reload", true) && actor.reloading(),
+            "kWPN_RELOAD starts the reload"
+        );
+        assert!(
+            actor.weapon_key("wpn_2", true) && actor.active_slot == NO_SLOT,
+            "kWPN_2 again puts it away"
+        );
+        assert!(
+            actor.weapon_key("wpn_zoom", true)
+                && actor.weapon_key("wpn_firemode_next", true)
+                && actor.weapon_key("wpn_firemode_prev", true),
+            "the zoom and the fire modes are the weapon's keys"
+        );
+        assert!(
+            !actor.weapon_key("inventory", true)
+                && !actor.weapon_key("wpn_7", true)
+                && !actor.weapon_key("wpn_10", true),
+            "other keys aren't"
         );
     }
 }

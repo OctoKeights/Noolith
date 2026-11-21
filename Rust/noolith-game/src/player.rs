@@ -217,6 +217,12 @@ pub fn vertical_fov(horizontal_degrees: f32, aspect: f32) -> f32 {
     2.0 * ((horizontal_degrees.to_radians() * 0.5).tan() / aspect.max(1e-3)).atan()
 }
 
+/// The horizontal field of view (degrees) of a vertical one in degrees:
+/// X-Ray's fields of view, such as a scope's, are vertical.
+pub fn horizontal_fov(vertical_degrees: f32, aspect: f32) -> f32 {
+    (2.0 * ((vertical_degrees.to_radians() * 0.5).tan() * aspect).atan()).to_degrees()
+}
+
 /// Where to look for ground to stand on, when a level has no player start:
 /// offsets (x, z) from the middle of the level, the middle first and then
 /// rings of eight, 20 m further out each time (`PlaceInLevel`).
@@ -410,6 +416,14 @@ impl Player {
         self.yaw = (self.yaw + right * turn).rem_euclid(std::f32::consts::TAU);
         let limit = PITCH_LIMIT.to_radians();
         self.pitch = (self.pitch - down * turn).clamp(-limit, limit);
+    }
+
+    /// Turns the view by the weapon's recoil, up and to the right (radians): as
+    /// Unreal's control rotation was turned, a dead player's too.
+    pub fn recoil(&mut self, up: f32, right: f32) {
+        self.yaw = (self.yaw + right).rem_euclid(std::f32::consts::TAU);
+        let limit = PITCH_LIMIT.to_radians();
+        self.pitch = (self.pitch + up).clamp(-limit, limit);
     }
 
     /// The way the player faces, level.
@@ -905,6 +919,24 @@ mod tests {
         let yaw = player.yaw;
         player.look(100.0, 0.0, 1.0);
         assert_eq!(player.yaw, yaw);
+    }
+
+    #[test]
+    fn the_recoil_turns_the_view() {
+        let mut player = Player::facing(0.1, 0.2);
+        player.recoil(0.05, -0.2);
+        assert!((player.pitch - 0.25).abs() < 1e-6);
+        assert!((player.yaw - (std::f32::consts::TAU - 0.1)).abs() < 1e-5);
+        player.recoil(3.0, 0.0);
+        assert!((player.pitch.to_degrees() - 89.9).abs() < 1e-3);
+    }
+
+    #[test]
+    fn a_vertical_field_of_view_across_the_screen() {
+        let aspect = 16.0 / 9.0;
+        let across = horizontal_fov(55.0, aspect);
+        assert!((across - 85.57).abs() < 0.01, "{across}");
+        assert!((vertical_fov(across, aspect).to_degrees() - 55.0).abs() < 1e-3);
     }
 
     #[test]

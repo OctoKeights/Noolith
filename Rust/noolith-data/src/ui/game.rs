@@ -317,10 +317,7 @@ impl GameUi {
         let Some(actor) = self.get_actor() else {
             return;
         };
-        let mut actor = actor.borrow_mut();
-        actor.weapon.set_trigger(false);
-        actor.weapon.set_trigger2(false);
-        actor.weapon.set_zoomed(false);
+        actor.borrow_mut().release_weapon();
     }
 
     pub fn is_search_shown(&self) -> bool {
@@ -464,15 +461,7 @@ impl GameUi {
         // The weapon's keys work held (`CActor::IR_OnKeyboardPress` and `Release`:
         // kWPN_FIRE, kWPN_ZOOM).
         if let (Some(actor), true) = (&actor, action == "wpn_fire" || action == "wpn_zoom") {
-            let mut actor = actor.borrow_mut();
-            let w = &mut actor.weapon;
-            if action == "wpn_fire" {
-                w.set_trigger(down);
-            } else if w.params().is_some_and(|p| p.knife) {
-                w.set_trigger2(down);
-            } else {
-                w.set_zoomed(down);
-            }
+            actor.borrow_mut().weapon_key(&action, down);
             return true;
         }
         // kSCORES: the active task over the screen while the key is held.
@@ -526,12 +515,6 @@ impl GameUi {
             }
             return true;
         }
-        let bytes = action.as_bytes();
-        if action.starts_with("wpn_") && bytes.len() == 5 && (b'1'..=b'6').contains(&bytes[4]) {
-            // kWPN_1..6: knife, pistol, rifle, grenade, binoculars and bolt.
-            actor.borrow_mut().select_slot(i32::from(bytes[4] - b'0'));
-            return true;
-        }
         if action == "use" {
             call(&self.on_use);
             return true;
@@ -540,19 +523,8 @@ impl GameUi {
             call(&self.on_night_vision);
             return true;
         }
-        if action == "wpn_reload" {
-            actor.borrow_mut().start_reload();
-            return true;
-        }
-        if action == "wpn_firemode_next" {
-            actor.borrow_mut().weapon.next_fire_mode();
-            return true;
-        }
-        if action == "wpn_firemode_prev" {
-            actor.borrow_mut().weapon.prev_fire_mode();
-            return true;
-        }
-        false
+        // kWPN_1..6, kWPN_RELOAD and the fire modes.
+        actor.borrow_mut().weapon_key(&action, true)
     }
 
     /// Runs a frame: the HUD (unless a dialog covers it) and the open dialogs.

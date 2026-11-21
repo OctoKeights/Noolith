@@ -20,7 +20,9 @@ use noolith_data::game::player_hud::{HudState, PlayerHud};
 use noolith_data::game::weapon::{BallisticsConfig, ShooterState, Shot, WeaponParams};
 use noolith_data::game::world::{World, WorldItem};
 use noolith_data::ini::{DiskFiles, Ini, IniFiles};
+use noolith_data::ui::core::FileSystem;
 use noolith_data::ui::hud::HudExt;
+use noolith_data::ui::input::KeyBindings;
 use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
 
@@ -56,6 +58,9 @@ pub struct PlayerGame {
     /// The engine's game UI the drop and use callbacks are on, to know when to set
     /// them again.
     attached_to: RefCell<Weak<noolith_data::ui::game::GameUi>>,
+    /// configs/default_controls.ltx's keys, for the weapon's keys while no script
+    /// engine with the player's own bindings runs.
+    default_keys: KeyBindings,
 }
 
 /// How the player moves this frame.
@@ -153,6 +158,16 @@ impl PlayerGame {
         if let Ok(manifest) = std::fs::read_to_string(format!("{dir}/manifest.json")) {
             ballistics.shadow_of_chernobyl = manifest.contains("\"game\": \"soc\"");
         }
+        // The keys as the game sets them out.
+        let mut default_keys = KeyBindings::default();
+        let controls = config_dir.clone();
+        default_keys.load(&FileSystem {
+            read: Rc::new(move |path: &str| {
+                let file = path.strip_prefix("configs/").unwrap_or(path);
+                DiskFiles.read(&format!("{controls}/{file}"))
+            }),
+            ..FileSystem::default()
+        });
         let alife = Ini::load_file(&format!("{config_dir}/alife.ltx"));
         let time_factor = alife
             .read_string("alife", "time_factor")
@@ -176,6 +191,7 @@ impl PlayerGame {
             use_requested: Cell::new(false),
             pickup_candidate: Cell::new(0),
             attached_to: RefCell::new(Weak::new()),
+            default_keys,
         })
     }
 
@@ -496,10 +512,19 @@ impl PlayerGame {
     }
 
     /// `ReleaseWeapon`: the fire key is let go (through the game's UI, which holds
-    /// the keys).
+    /// the keys, when the scripts run).
     pub fn release_weapon(&self, core: Option<&Core>) {
-        if let Some(core) = core.filter(|core| core.game_actor().is_some()) {
-            core.game_ui().release_weapon();
+        match core {
+            Some(core) => {
+                if core.game_actor().is_some() {
+                    core.game_ui().release_weapon();
+                }
+            }
+            None => {
+                if let Some(actor) = self.actor() {
+                    actor.borrow_mut().release_weapon();
+                }
+            }
         }
     }
 
@@ -565,6 +590,18 @@ impl PlayerGame {
         }
         self.actor_for(Some(core));
         core.game_ui().on_game_key(dik, down)
+    }
+
+    /// `GameUiKey` with or without the scripts: with them it is [`Self::game_ui_key`]
+    /// (the game's UI and the player's own bindings). Without, the weapon's keys
+    /// reach the actor by the game's default bindings, and the other keys do
+    /// nothing.
+    pub fn game_key(self: &Rc<Self>, core: Option<&Core>, dik: i32, down: bool) -> bool {
+        if let Some(core) = core {
+            return self.game_ui_key(core, dik, down);
+        }
+        let action = self.default_keys.bind_of_key(dik);
+        !action.is_empty() && self.actor_for(None).borrow_mut().weapon_key(&action, down)
     }
 
     pub fn is_game_dialog_open(core: &Core) -> bool {
