@@ -233,6 +233,7 @@ impl Hands {
         if let Some(known) = self.models.get(name) {
             return known.clone();
         }
+        let started = std::time::Instant::now();
         let model = match scene::load_model(&choice.game_dir, name) {
             Ok(loaded) => {
                 for problem in &loaded.problems {
@@ -260,6 +261,10 @@ impl Hands {
                 None
             }
         };
+        debug!(
+            "Noolith: hud model {name} read in {:.0} ms",
+            started.elapsed().as_secs_f32() * 1000.0
+        );
         self.models.insert(name.to_owned(), model.clone());
         model
     }

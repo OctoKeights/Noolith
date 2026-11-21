@@ -45,9 +45,14 @@ pub struct Game {
 #[derive(Resource, Default)]
 pub struct WeaponFrame(pub WeaponFrameOut);
 
-/// The weapon slot the command line asks to start with in hand (1 to 6).
+/// What the command line asks of the weapon: the slot to start with in hand
+/// (1 to 6), and whether its trigger is held from the start, for a run with
+/// no one at the keys.
 #[derive(Resource, Default, Clone, Copy)]
-pub struct StartWeapon(pub Option<i32>);
+pub struct StartWeapon {
+    pub slot: Option<i32>,
+    pub fire: bool,
+}
 
 /// The game's frame: what must come before it or after it.
 #[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
@@ -86,8 +91,10 @@ fn open_game(world: &mut World) {
     if !open {
         let player = PlayerGame::open(folder);
         player.new_game_actor(None);
-        if let Some(slot) = world.resource::<StartWeapon>().0 {
-            player.actor_for(None).borrow_mut().select_slot(slot);
+        let start = *world.resource::<StartWeapon>();
+        let actor = player.actor_for(None);
+        if let Some(slot) = start.slot {
+            actor.borrow_mut().select_slot(slot);
         }
         world.insert_non_send(Game { player });
     }
@@ -114,11 +121,19 @@ fn poll_keys(
     mouse: Res<ButtonInput<MouseButton>>,
     menu: Res<GameMenu>,
     test: Option<Res<TestRun>>,
+    start: Res<StartWeapon>,
 ) {
     let Some(game) = game else { return };
     if menu.open || test.is_some() {
-        if menu.is_changed() {
+        if menu.open && menu.is_changed() {
             game.player.release_weapon(None);
+        } else if !menu.open && start.fire {
+            // The command line holds the trigger (a weapon taken in hand
+            // lets go of it, so it is held again each frame).
+            game.player
+                .actor_for(None)
+                .borrow_mut()
+                .weapon_key("wpn_fire", true);
         }
         return;
     }

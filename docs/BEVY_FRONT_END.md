@@ -85,7 +85,7 @@ Lines are those of the Unreal files on `unreal-last`, headers included.
 | `NoolithCharacter` | 897 | First-person walking, jumping, crouching, sprinting, flying, noclip; held until the level is built | `noolith-game::player`, `player.rs` (done; its hands with theirs) | 4 |
 | `NoolithPlayerHud` | 473 | The hands and the item in them, playing the core's motions | `hands.rs` (done; the shot's flame, smoke and shells with the particles, stage 8) | 4 |
 | `NoolithItems` | 388 | Items lying in the level, picked up and dropped | `items` | 4 |
-| `NoolithCombat` | 512 | The health of people and monsters; bullets flown as traces; deaths | `combat` | 4 |
+| `NoolithCombat` | 512 | The health of people and monsters; bullets flown as traces; deaths | `noolith-game::bullets`, `bullets.rs` (the bullets, done); the health and the deaths with the people, stage 6 | 4 |
 | `NoolithSound` | 936 | Decoded `.ogg` as 3D sounds; footsteps; reverb from `level.snd_env` or the space around | `noolith-game::sound`, `::reverb`, `sound.rs` (done; the reverb is Noolith's own, as Bevy's audio has none) | 5 |
 | `NoolithScripting`, `NoolithScriptEngine` (NoolithScript) | 2,790 | The script engine per game; a new game at level load; the actor's binder every frame; the weapon, hands and UI through the engine | `scripts`, on `noolith-script` (LuaJIT in the build) | 6 |
 | `NoolithScriptEffects` | 389 | The scripts' `sound_object` and `particles_object` | `scripts` | 6 |
@@ -257,8 +257,15 @@ When the game no longer needs the comparisons with the C++, the C++ core goes (S
     (`WeaponParams::hud_addon_bones`), which Unreal's didn't do.
   - Checked by CI: the test game has a made-up gun and hands, in its screenshots
     (`raster-gun`, `solari-gun`).
-  - Still to come: bullets hitting things, items lying in the level, and the health of
-    people and monsters (with them, stage 6). Of the hands: their sway, the weapon brought
+  - The bullets (`noolith-game::bullets`, `bullets.rs`): each shot flies as X-Ray's bullet
+    manager has it, its stretch of the frame traced by Avian's rays against the level's
+    collision, the props and what the physics moves. A surface stops it, turns it or lets
+    it through by its game material; a loose thing is pushed; the impact sounds as the pair
+    of the bullet's material and the surface's has it. Checked by CI in a small world of
+    colliders without a window, and by a screenshot with the trigger held (`raster-fire`).
+  - Still to come: items lying in the level; bullets hitting the player, people and
+    monsters, and their health (with them, stage 6); the impacts' particles and marks
+    (stage 8). Of the hands: their sway, the weapon brought
     to the eye when aiming, their being drawn over the level (they go into a wall stood
     against), and the shot's flame, smoke, shells and flash.
   - **Try:** walk round a level: stairs, slopes, doorways, jumping onto and off things,
@@ -359,7 +366,7 @@ the level's player start, or on the ground nearest the middle of a level that ha
 `--screenshot <file.png>` saves a screenshot of the level (or of the menu, with no level
 given) some seconds after it shows, once no shader is still compiling, and quits;
 `--torch` starts with the torch switched on, for the screenshots, and `--weapon <slot>`
-with a slot's weapon in hand (2 the pistol, 3 the rifle).
+with a slot's weapon in hand (2 the pistol, 3 the rifle); `--fire` holds its trigger.
 
 `--character <model>[,<motion>]` puts a skinned model 3 m in front of the player start,
 playing a motion or its idle (Unreal's `noolith.SpawnCharacter`).

@@ -13,7 +13,7 @@
 //! noolith-bevy ... --screenshot <file.png> [--screenshot-after <seconds>]
 //! noolith-bevy ... --camera <x,y,z,yaw,pitch>
 //! noolith-bevy ... --torch
-//! noolith-bevy ... --weapon <slot>
+//! noolith-bevy ... --weapon <slot> [--fire]
 //! noolith-bevy ... --character <model>[,<motion>]
 //! ```
 //!
@@ -29,6 +29,7 @@
 #![forbid(unsafe_code)]
 
 mod benchmark;
+mod bullets;
 mod environment;
 mod exposure;
 mod fog;
@@ -68,6 +69,7 @@ use noolith_game::settings;
 use bevy::anti_alias::dlss::DlssProjectId;
 
 use benchmark::{Benchmark, BenchmarkPlugin};
+use bullets::BulletsPlugin;
 use environment::EnvironmentPlugin;
 use exposure::ExposurePlugin;
 use fog::FogPlugin;
@@ -100,6 +102,7 @@ const USAGE: &str = "usage: noolith-bevy [--raster] [--data <folder>] [<game> <l
   --torch                       start with the torch switched on
   --weapon <slot>               start with the weapon of a slot in hand (1 the knife, 2 the
                                 pistol, 3 the rifle, to 6)
+  --fire                        hold its trigger from the start
   --character <model>[,<motion>] put a model 3 m in front of the player start, playing a
                                 motion or its idle (actors/stalker_neutral/stalker_neutral_1)
   --screenshot <file.png>       save a screenshot of the level (or the menu), then quit
@@ -132,6 +135,8 @@ struct Options {
     torch: bool,
     /// The weapon slot to start with in hand.
     weapon: Option<i32>,
+    /// Its trigger is held from the start.
+    fire: bool,
     /// A model to put in front of the player start, and the motion it plays.
     character: Option<(String, String)>,
     /// The seconds to time the level's frames for.
@@ -148,6 +153,7 @@ fn options(args: impl IntoIterator<Item = String>) -> Result<Option<Options>, St
         match arg.as_str() {
             "--raster" => options.raster = true,
             "--torch" => options.torch = true,
+            "--fire" => options.fire = true,
             "--weapon" => {
                 let slot = args.next().ok_or("--weapon needs a slot")?;
                 let slot = slot
@@ -323,8 +329,11 @@ fn main() -> AppExit {
         ))
         .add_plugins((TorchPlugin, SoundPlugin, ModelsPlugin, PhysicObjectsPlugin))
         .insert_resource(StartTorch(options.torch))
-        .add_plugins((GamePlugin, HandsPlugin))
-        .insert_resource(StartWeapon(options.weapon))
+        .add_plugins((GamePlugin, HandsPlugin, BulletsPlugin))
+        .insert_resource(StartWeapon {
+            slot: options.weapon,
+            fire: options.fire,
+        })
         .insert_resource(StartCharacter(options.character.clone()));
     if let Some(screenshot) = options.screenshot.clone() {
         app.insert_resource(TestRun {

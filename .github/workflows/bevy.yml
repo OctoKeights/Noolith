@@ -154,6 +154,8 @@ jobs:
           # The gun in the player's hands.
           shot raster-gun --raster --weapon 3 test_game test
           shot solari-gun --weapon 3 test_game test
+          # Its trigger held: the bullets fly at the box, and the recoil lifts the view.
+          shot raster-fire --raster --weapon 3 --fire test_game test
           # A short benchmark, to see that it measures and quits: its numbers mean nothing here.
           echo "::group::benchmark: the game's log"
           if ! timeout 600 xvfb-run -a -s "-screen 0 1280x720x24" target/debug/noolith-bevy \

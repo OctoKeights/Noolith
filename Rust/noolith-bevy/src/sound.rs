@@ -271,6 +271,14 @@ pub struct LevelSurfaces {
     footsteps: Footsteps,
 }
 
+impl LevelSurfaces {
+    /// The level's collision triangles with their game materials, for what
+    /// else strikes them (the bullets).
+    pub fn surfaces(&mut self) -> &mut Surfaces {
+        &mut self.surfaces
+    }
+}
+
 pub struct SoundPlugin;
 
 impl Plugin for SoundPlugin {
