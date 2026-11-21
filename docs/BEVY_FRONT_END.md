@@ -259,7 +259,9 @@ When the game no longer needs the comparisons with the C++, the C++ core goes (S
     them keeps them (`raster-wall` in CI). A shot lights what's round the barrel's end for
     the weapon's `light_time`, in its `light_color` out to its `light_range`, as X-Ray's
     does (Unreal's faded it out over that time): a point light, or under Solari a glowing
-    ball. Aiming brings the hands
+    ball. The hands sway as the view turns, lagging behind it and catching up over a fifth
+    of a second (`PlayerHud::sway`, X-Ray's `update_inertion` with its defaults), which
+    Unreal's didn't. Aiming brings the hands
     up over the weapon's `zoom_rotate_time`, by the item's `aim_hud_offset_pos` and
     `aim_hud_offset_rot`, so that the sights come to the eye (`PlayerHud::aim_offset`):
     Unreal's stayed at the hip.
@@ -281,7 +283,7 @@ When the game no longer needs the comparisons with the C++, the C++ core goes (S
   - Still to come: the HUD's icon and tip for what can be picked up, and the items thrown
     out of the inventory (stage 7); the artefacts the anomalies throw out, bullets hitting
     the player, people and monsters, and their health (stage 6); the impacts' particles and
-    marks (stage 8). Of the hands: their sway, and the shot's flame, smoke and shells (with the particles).
+    marks (stage 8). Of the hands: the shot's flame, smoke and shells (with the particles).
   - **Try:** walk round a level: stairs, slopes, doorways, jumping onto and off things,
     crouching under them. F2 flies, F3 flies through walls. L switches the torch: try it
     indoors and at night, with and without path tracing. `2` or `3` takes out the pistol
