@@ -419,6 +419,14 @@ fn spawn_shell(
         });
     }
     for joint in &shell.joints {
+        // Between two bodies that stand still a joint does nothing, and Avian
+        // can't have it: it keeps only moving bodies in its islands, and
+        // panics at a joint with neither in one (an object that only stands
+        // in the way, Jupiter has some, or two fixed bones).
+        let moves = |body: usize| body_kind(object, shell.bodies[body].fixed) == RigidBody::Dynamic;
+        if !moves(joint.parent) && !moves(joint.body) {
+            continue;
+        }
         spawn_joint(commands, joint, bodies[joint.parent], bodies[joint.body]);
     }
     // The bones: each under the body it moves with, where it is in that
