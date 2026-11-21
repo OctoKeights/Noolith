@@ -14,3 +14,8 @@ crate-type = ["staticlib", "rlib"]
 [dependencies]
 noolith-data = { path = "../noolith-data" }
 noolith-script = { path = "../noolith-script" }
+
+[lints.cargo]
+# The script engine is used only where LuaJIT is built (cfg has_luajit); Clippy checks this
+# crate without it.
+unused_dependencies = "allow"

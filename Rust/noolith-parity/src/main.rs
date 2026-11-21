@@ -1205,8 +1205,8 @@ fn dump_mesh(seed: &str) -> Vec<u8> {
         let vertices = 3 + next() % 40;
         for _ in 0..vertices {
             let mut v = NmeshVertex::default();
-            for k in 0..3 {
-                v.position[k] = unit() * 500.0;
+            for value in &mut v.position {
+                *value = unit() * 500.0;
             }
             let n = [unit(), unit(), unit()];
             let length = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt();
@@ -1217,8 +1217,8 @@ fn dump_mesh(seed: &str) -> Vec<u8> {
             };
             v.uv0 = [unit() * 4.0, unit() * 4.0];
             v.uv1 = v.uv0;
-            for k in 0..4 {
-                v.color[k] = next() as u8;
+            for value in &mut v.color {
+                *value = next() as u8;
             }
             mesh.vertices.push(v);
             if skinned {
@@ -5455,8 +5455,8 @@ fn dump_combat_of(system: &Ini, next: &dyn Fn() -> u32, out: &mut Vec<u8>) {
             out.extend_from_slice(format!(" {}", num(value)).as_bytes());
         }
         out.extend_from_slice(b" immune");
-        for t in 0..HIT_TYPE_COUNT {
-            out.extend_from_slice(format!(" {}", num(entity.rules.immunities.k[t])).as_bytes());
+        for immunity in entity.rules.immunities.k {
+            out.extend_from_slice(format!(" {}", num(immunity)).as_bytes());
         }
         out.push(b'\n');
         let names = system
@@ -9065,8 +9065,8 @@ fn dump_weapons_of(system: &Rc<Ini>, next: &dyn Fn() -> u32, made_up: bool, out:
                 if i < 3 {
                     dump_shot(shot, out);
                 }
-                for k in 0..3 {
-                    sum = mix_float(sum, shot.direction[k]);
+                for value in shot.direction {
+                    sum = mix_float(sum, value);
                 }
                 sum = mix_float(sum, shot.power);
             }
@@ -10510,8 +10510,8 @@ fn dump_grenades_of(system: &Ini, next: &dyn Fn() -> u32, out: &mut Vec<u8>) {
             if i < 2 {
                 dump_shot(shot, out);
             }
-            for k in 0..3 {
-                sum = mix_float(sum, shot.direction[k]);
+            for value in shot.direction {
+                sum = mix_float(sum, value);
             }
         }
         out.extend_from_slice(format!(" sum {sum}\n").as_bytes());

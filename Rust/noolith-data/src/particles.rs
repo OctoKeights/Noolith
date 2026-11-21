@@ -763,7 +763,7 @@ impl NoiseTables {
             holdrand = holdrand.wrapping_mul(214_013).wrapping_add(2_531_011);
             ((holdrand >> 16) & 0x7fff) as i32
         };
-        for i in 0..B {
+        for g in t.g.iter_mut().take(B) {
             let mut v = [0.0f32; 3];
             let mut s;
             loop {
@@ -776,10 +776,10 @@ impl NoiseTables {
                 }
             }
             let s = s.sqrt();
-            t.g[i] = v.map(|x| x / s);
+            *g = v.map(|x| x / s);
         }
-        for i in 0..B {
-            t.p[i] = i as i32;
+        for (i, p) in t.p.iter_mut().enumerate().take(B) {
+            *p = i as i32;
         }
         let mut i = B;
         while i > 0 {

@@ -525,8 +525,8 @@ impl ZoneSettings {
         self.blowout_light = r.b("blowout_light", false);
         if self.blowout_light {
             let c = r.str("light_color");
-            for i in 0..3 {
-                self.light_color[i] = atof(&get_item(&c, i as u32, ',')) as f32;
+            for (i, colour) in self.light_color.iter_mut().enumerate() {
+                *colour = atof(&get_item(&c, i as u32, ',')) as f32;
             }
             self.light_range = r.f("light_range", 0.0);
             self.light_time = r.f("light_time", 0.0);

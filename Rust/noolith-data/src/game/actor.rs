@@ -1644,8 +1644,8 @@ impl Actor {
                 if i != 0 { ", " } else { "" },
                 json_escape(&w.bone)
             );
-            for t in 0..HIT_TYPE_COUNT {
-                o += &format!("{}{}", if t != 0 { ", " } else { "" }, g9(w.size[t]));
+            for (t, size) in w.size.iter().enumerate() {
+                o += &format!("{}{}", if t != 0 { ", " } else { "" }, g9(*size));
             }
             o += "]}";
         }

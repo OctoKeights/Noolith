@@ -57,7 +57,7 @@ generate) and `std::thread::scope`. When a crate goes in, the "no third-party cr
    `noolith-ffi` and `noolith-script`; this pass narrows them).
 7. **Docs.** Rustdoc on every public item, with an example on each crate's main entry points
    (examples use `?`, not `unwrap`), and the comment style the crates already keep.
-8. **Tooling.** `cargo fmt`, Clippy with no warnings (CI's is pinned to 1.99.0), `cargo test`.
+8. **Tooling.** `cargo fmt`, Clippy with no warnings (CI's is pinned to 1.100.0), `cargo test`.
 
 ## Order and process
 
@@ -97,8 +97,8 @@ Notes for the next session:
   String` keeps its callers that still report text compiling until they move too (as
   `ReadError` does). The `Display` text has to stay the C++'s message, as the parity dumps
   print errors.
-- `cargo clippy` here is 1.97; CI's is 1.99, which asks for a little more (`as_chunks`, let
-  chains). If CI fails after a push, its log lists everything at once.
+- `cargo clippy` here and CI's are both 1.100 (CI moved on with the _nrp crates, which ask for
+  it). If CI fails after a push, its log lists everything at once.
 - The full parity check takes about 40 minutes on the four games, so batch two or three
   modules per run and commit each on its own afterwards.
 - A rewrite that keeps behaviour is easiest to trust when the old and new code are run side by
