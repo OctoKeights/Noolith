@@ -865,8 +865,9 @@ impl Animator {
         named.iter().any(|name| self.play(name))
     }
 
-    /// Dying (`PlayDeath`): a stalker's norm_death_*, a monster's
-    /// stand_die_* or death_*: the first, by name, the sets have.
+    /// Dying (`PlayDeath`): a stalker's norm_death_*, or else a monster's
+    /// stand_die_*, or else death_*, or else any other death: the first, by
+    /// name, the sets have. (Unreal's took the first of them all by name.)
     pub fn play_death(&mut self) -> bool {
         let deaths: BTreeSet<String> = self
             .sets
@@ -878,6 +879,17 @@ impl Animator {
                 (name.contains("death") || name.contains("_die")) && !name.contains("dead")
             })
             .collect();
+        // The kinds in that order, each by name: a crouched death
+        // ("cr_death_03") sorts before a standing one, and would leave a body
+        // standing.
+        let rank = |name: &str| {
+            ["norm_death", "stand_die", "death"]
+                .iter()
+                .position(|kind| name.starts_with(kind))
+                .unwrap_or(3)
+        };
+        let mut deaths: Vec<String> = deaths.into_iter().collect();
+        deaths.sort_by_key(|name| rank(name));
         deaths.iter().any(|name| self.play(name))
     }
 }
@@ -1371,6 +1383,7 @@ mod tests {
             motion("norm_torso_0_idle_0", 1, 0, 2, 0.0, 0.0),
             motion("norm_walk_fwd_0", 0, 0, 2, 0.0, 0.0),
             motion("norm_torso_0_walk_0", 1, 0, 2, 0.0, 0.0),
+            motion("cr_death_03", ALL_PARTS, MOTION_STOP_AT_END, 2, 0.0, 0.0),
             motion("norm_death_2", ALL_PARTS, MOTION_STOP_AT_END, 2, 0.0, 0.0),
             motion("norm_death_0", ALL_PARTS, MOTION_STOP_AT_END, 2, 0.0, 0.0),
             motion("norm_dead_0", ALL_PARTS, 0, 2, 0.0, 0.0),
