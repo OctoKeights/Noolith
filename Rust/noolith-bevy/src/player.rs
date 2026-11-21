@@ -235,18 +235,22 @@ fn place_player(
     warn!("Noolith: no ground found to stand on; flying (F2 to walk)");
 }
 
-/// The keys and the mouse, unless Noolith's menu is open.
+/// The keys and the mouse, unless Noolith's menu is open or the run is
+/// unattended.
 fn control_player(
     keys: Res<ButtonInput<KeyCode>>,
     mouse: Res<AccumulatedMouseMotion>,
     menu: Res<GameMenu>,
     shell: Res<Shell>,
+    test: Option<Res<TestRun>>,
     mut players: Query<&mut Player>,
 ) {
     let Ok(mut player) = players.single_mut() else {
         return;
     };
-    if menu.open {
+    // An unattended run stands still: its window is on the screen, and a
+    // mouse passing over it would turn the view.
+    if menu.open || test.is_some() {
         player.controls = Controls::default();
         return;
     }
