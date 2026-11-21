@@ -505,19 +505,21 @@ fn play_sounds(
         let (min_distance, max_distance) = play
             .distances
             .unwrap_or((sound.params.min_dist, sound.params.max_dist));
+        // A loop out of hearing waits until the listener comes to it; and before there is
+        // a listener (a level's first frame, when its anomalies start their hums), every
+        // loop waits, to be woken where it can be heard.
+        if play.looped
+            && let Some(at) = play.at
+            && ears.is_none_or(|ears| at.distance(ears) > max_distance * SLEEPS_BEYOND)
+        {
+            sleep(&mut commands, play.clone(), max_distance, unit);
+            continue;
+        }
         trace!(
             "Noolith: playing {} ({:.2} s, heard to {max_distance} m) at {volume}",
             play.sound,
             sound.seconds()
         );
-        // A loop out of hearing waits until the listener comes to it.
-        if play.looped
-            && let (Some(at), Some(ears)) = (play.at, ears)
-            && at.distance(ears) > max_distance * SLEEPS_BEYOND
-        {
-            sleep(&mut commands, play.clone(), max_distance, unit);
-            continue;
-        }
         let fade = match (play.at, ears) {
             (Some(at), Some(ears)) => attenuation(at.distance(ears), min_distance, max_distance),
             _ => 1.0,
@@ -601,7 +603,9 @@ fn wake_and_sleep(
     mut commands: Commands,
     listeners: Query<&GlobalTransform, With<SpatialListener>>,
     asleep: Query<(Entity, &Asleep, &Transform)>,
-    playing: Query<(Entity, &Replay, &Fading, &GlobalTransform, Option<&Unit>)>,
+    // Where each is: its own Transform, as a sound has no parent, and as the world's
+    // isn't worked out until the end of the frame it starts in (zero till then).
+    playing: Query<(Entity, &Replay, &Fading, &Transform, Option<&Unit>)>,
     mut plays: MessageWriter<PlaySound>,
 ) {
     let Some(ears) = listeners.iter().next().map(GlobalTransform::translation) else {
@@ -617,7 +621,7 @@ fn wake_and_sleep(
         }
     }
     for (entity, replay, fading, at, unit) in &playing {
-        let at = at.translation();
+        let at = at.translation;
         if at.distance(ears) > fading.max_distance * SLEEPS_BEYOND {
             commands.entity(entity).despawn();
             let play = PlaySound {
