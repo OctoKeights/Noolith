@@ -24,7 +24,9 @@ use crate::texture::{
     DdsError, NTEX_VERSION, TextureImage, TextureKind, TextureParams, TextureRole,
     guess_texture_role, is_srgb_role, read_dds, read_thm, write_ntex,
 };
-use crate::texture_enhance::{EnhanceError, TextureEnhanceOptions, enhance_texture};
+use crate::texture_enhance::{
+    EnhanceError, TextureEnhanceOptions, compress_missing_mips, enhance_texture,
+};
 use crate::vfs::{Vfs, VfsError, VfsFile};
 use std::collections::BTreeMap;
 use std::fmt::{self, Write};
@@ -322,6 +324,8 @@ fn convert_texture(
     let name = format!("{key}.ntex");
     if enhance_texture(&mut image, role, &options.enhance)? {
         enhanced.fetch_add(1, Ordering::SeqCst);
+    } else {
+        compress_missing_mips(&mut image, role, options.enhance.gpu.as_ref())?;
     }
     let ntex = write_ntex(&image, role);
     write_file_atomic(&out_root.join(path_from_utf8(&name)), &ntex)?;

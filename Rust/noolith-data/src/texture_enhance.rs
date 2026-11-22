@@ -349,35 +349,54 @@ fn upscale(input: &Rgba, scale: u32) -> Rgba {
     out
 }
 
-/// An unsharp mask (3x3 Gaussian) and contrast around 0.5, on RGB only.
+/// An unsharp mask (3x3 Gaussian) and contrast around 0.5, on RGB only, using
+/// a rolling 3-row scratch buffer instead of cloning the whole image.
 fn sharpen_and_contrast(img: &mut Rgba, amount: f32, contrast: f32) {
     if amount <= 0.0 && contrast == 1.0 {
         return;
     }
-    let src = img.clone();
+    let (w, h) = (img.width as usize, img.height as usize);
+    if w == 0 || h == 0 {
+        return;
+    }
+    let first_row = img.px[..w].to_vec();
+    let mut prev_row = img.px[(h - 1) * w..h * w].to_vec();
+    let mut curr_row = first_row.clone();
+    let mut out_row = vec![[0.0f32; 4]; w];
     let k = [0.25f32, 0.5, 0.25];
-    for y in 0..img.height {
-        for x in 0..img.width {
+    for y in 0..h {
+        let next_row: &[Pixel] = if y + 1 < h {
+            &img.px[(y + 1) * w..(y + 2) * w]
+        } else {
+            &first_row
+        };
+        let rows = [&prev_row[..], &curr_row[..], next_row];
+        for (x, out) in out_row.iter_mut().enumerate() {
+            let xm1 = if x == 0 { w - 1 } else { x - 1 };
+            let xp1 = if x + 1 == w { 0 } else { x + 1 };
+            let cols = [xm1, x, xp1];
             let mut blur = [0.0f32; 3];
-            for j in -1i32..=1 {
-                for i in -1i32..=1 {
-                    let xx = (x + img.width).wrapping_add(i as u32) % img.width;
-                    let yy = (y + img.height).wrapping_add(j as u32) % img.height;
-                    let s = src.at(xx, yy);
-                    let w = k[(i + 1) as usize] * k[(j + 1) as usize];
+            for (ry, &ky) in rows.iter().zip(&k) {
+                for (&cx, &kx) in cols.iter().zip(&k) {
+                    let w_xy = kx * ky;
+                    let s = ry[cx];
                     for c in 0..3 {
-                        blur[c] += w * s[c];
+                        blur[c] += w_xy * s[c];
                     }
                 }
             }
-            let s = src.at(x, y);
-            let d = img.at_mut(x, y);
+            let s = curr_row[x];
+            let mut d = s;
             for c in 0..3 {
                 let mut v = s[c] + amount * (s[c] - blur[c]);
                 v = 0.5 + (v - 0.5) * contrast;
                 d[c] = clamp_f32(v, 0.0, 1.0);
             }
+            *out = d;
         }
+        prev_row.copy_from_slice(&curr_row);
+        curr_row.copy_from_slice(next_row);
+        img.px[y * w..(y + 1) * w].copy_from_slice(&out_row);
     }
 }
 
@@ -533,6 +552,34 @@ fn is_upscale_role(role: TextureRole) -> bool {
         )
 }
 
+fn target_format_and_mips(
+    image: &TextureImage,
+    transparent: bool,
+    scale: u32,
+) -> (PixelFormat, usize) {
+    // Uncompressed 32-bit world textures pack into BC1 (or BC3 with alpha);
+    // BC1 with punch-through alpha and BC2 (which has no encoder) use BC3.
+    let mut format = image.format;
+    if matches!(format, PixelFormat::Bgra8 | PixelFormat::Rgba8) {
+        format = if transparent {
+            PixelFormat::Bc3
+        } else {
+            PixelFormat::Bc1
+        };
+    } else if format == PixelFormat::Bc2 || (format == PixelFormat::Bc1 && transparent) {
+        format = PixelFormat::Bc3;
+    }
+
+    // Textures shipped without mips get a full mip chain down to 1x1; those
+    // with mips keep their smallest level plus the new top level.
+    let mip_count = if image.mips.len() == 1 {
+        (image.width.max(image.height) * scale).ilog2() as usize + 1
+    } else {
+        image.mips.len() + usize::from(scale > 1)
+    };
+    (format, mip_count)
+}
+
 /// Enhances a texture. Returns true if the image was changed, and fails on
 /// undecodable data.
 pub fn enhance_texture(
@@ -562,21 +609,12 @@ pub fn enhance_texture(
 
     let big =
         u64::from(image.width) * u64::from(image.height) * u64::from(scale) * u64::from(scale)
-            > 2048 * 2048;
+            >= 2048 * 2048;
     let _big_job = big.then(BigJob::acquire);
 
     let mut top = decode(image)?;
     let transparent = image.has_alpha || has_transparent_texels(&top);
-
-    // BC1 can't keep punch-through alpha through this encoder, and BC2 has no
-    // encoder, so BC3 is used.
-    let mut format = image.format;
-    if format == PixelFormat::Bc2 || (format == PixelFormat::Bc1 && transparent) {
-        format = PixelFormat::Bc3;
-    }
-
-    // One more mip than before (the new top level), down to the same smallest size.
-    let mip_count = image.mips.len() + usize::from(scale > 1);
+    let (format, mip_count) = target_format_and_mips(image, transparent, scale);
 
     // On the graphics card when there is one: the upscale, sharpening, mips and
     // block compression.
@@ -615,8 +653,13 @@ pub fn enhance_texture(
         sharpen_and_contrast(&mut top, options.sharpen, options.contrast);
     }
     let (width, height) = (top.width, top.height);
-    let mut mips = Vec::new();
-    let mut data = Vec::new();
+    let top_bytes = if is_block(format) {
+        (width.div_ceil(4) as usize) * (height.div_ceil(4) as usize) * block_bytes(format)
+    } else {
+        (width as usize) * (height as usize) * 4
+    };
+    let mut mips = Vec::with_capacity(mip_count);
+    let mut data = Vec::with_capacity(top_bytes + top_bytes / 2);
     let mut level = top;
     for m in 0..mip_count {
         if m > 0 {
@@ -642,6 +685,39 @@ pub fn enhance_texture(
     image.data = data;
     image.has_alpha = image.has_alpha || (format == PixelFormat::Bc3 && transparent);
     Ok(true)
+}
+
+/// Builds and block-compresses mips for 2D world textures that shipped without
+/// mips (`mips.len() == 1`) or uncompressed (`Bgra8`/`Rgba8`) when the upscale
+/// pass was disabled or skipped for `max_size`.
+pub fn compress_missing_mips(
+    image: &mut TextureImage,
+    role: TextureRole,
+    gpu: Option<&Arc<GpuTextureFn>>,
+) -> Result<bool, EnhanceError> {
+    if image.kind != TextureKind::Texture2D
+        || image.faces != 1
+        || image.depth != 1
+        || !is_upscale_role(role)
+        || image.width < 4
+        || image.height < 4
+        || (image.mips.len() > 1
+            && !matches!(image.format, PixelFormat::Bgra8 | PixelFormat::Rgba8))
+    {
+        return Ok(false);
+    }
+    enhance_texture(
+        image,
+        role,
+        &TextureEnhanceOptions {
+            enabled: true,
+            scale: 1,
+            max_size: u32::MAX,
+            sharpen: 0.0,
+            contrast: 1.0,
+            gpu: gpu.cloned(),
+        },
+    )
 }
 
 /// The top mip of a 2D `.ntex` texture as 8-bit BGRA, for importing it into the
@@ -807,8 +883,8 @@ mod tests {
     }
 
     #[test]
-    fn a_normal_map_of_one_colour_is_twice_the_size_and_the_same_colour() {
-        let mut image = solid(PixelFormat::Bgra8, 4, 8, &[30, 20, 10, 200]);
+    fn a_normal_map_of_one_colour_is_twice_the_size_compressed_with_full_mips() {
+        let mut image = solid(PixelFormat::Bgra8, 4, 8, &[32, 64, 128, 200]);
         assert_eq!(
             enhance_texture(
                 &mut image,
@@ -819,24 +895,34 @@ mod tests {
         );
         assert_eq!(
             (image.format, image.width, image.height),
-            (PixelFormat::Bgra8, 8, 16)
+            (PixelFormat::Bc1, 8, 16)
         );
-        // One more mip than before: the new top and the old size under it.
+        // Shipped without mips, so it gets a full mip chain down to 1x1.
         let sizes: Vec<(u32, u32, u64)> = image
             .mips
             .iter()
             .map(|mip| (mip.width, mip.height, mip.data_size))
             .collect();
-        assert_eq!(sizes, [(8, 16, 8 * 16 * 4), (4, 8, 4 * 8 * 4)]);
-        assert!(
-            image
-                .data
-                .as_chunks::<4>()
-                .0
-                .iter()
-                .all(|pixel| *pixel == [30, 20, 10, 200])
+        assert_eq!(
+            sizes,
+            [(8, 16, 64), (4, 8, 16), (2, 4, 8), (1, 2, 8), (1, 1, 8)]
         );
         assert!(!image.has_alpha);
+
+        // Transparent uncompressed pixels pack into BC3 and mark alpha.
+        let mut alpha_img = solid(PixelFormat::Bgra8, 4, 4, &[32, 64, 128, 40]);
+        assert_eq!(
+            enhance_texture(
+                &mut alpha_img,
+                TextureRole::Diffuse,
+                &TextureEnhanceOptions::default()
+            ),
+            Ok(true)
+        );
+        assert_eq!(
+            (alpha_img.format, alpha_img.has_alpha, alpha_img.mips.len()),
+            (PixelFormat::Bc3, true, 4)
+        );
     }
 
     #[test]
@@ -852,10 +938,10 @@ mod tests {
             enhance_texture(&mut image, TextureRole::Diffuse, &options),
             Ok(true)
         );
-        assert_eq!((image.width, image.height, image.mips.len()), (4, 4, 1));
+        assert_eq!((image.width, image.height, image.mips.len()), (4, 4, 3));
         // 191/255 is a quarter above mid grey, and twice the contrast makes that a
-        // half: white.
-        assert_eq!(image.data, [255; 16]);
+        // half: white across all three mips (16 + 4 + 1 bytes).
+        assert_eq!(image.data, [255; 21]);
     }
 
     #[test]
@@ -873,10 +959,15 @@ mod tests {
             Ok(true)
         );
         assert_eq!(
-            (opaque.format, opaque.width, opaque.has_alpha),
-            (PixelFormat::Bc1, 8, false)
+            (
+                opaque.format,
+                opaque.width,
+                opaque.has_alpha,
+                opaque.mips.len()
+            ),
+            (PixelFormat::Bc1, 8, false, 4)
         );
-        assert_eq!(opaque.data.len(), 4 * 8 + 8);
+        assert_eq!(opaque.data.len(), 32 + 8 + 8 + 8);
 
         // Colour 0 not above colour 1, and every pixel the fourth: all see-through.
         let mut clear = solid(
@@ -890,7 +981,7 @@ mod tests {
             Ok(true)
         );
         assert_eq!((clear.format, clear.has_alpha), (PixelFormat::Bc3, true));
-        assert_eq!(clear.data.len(), 4 * 16 + 16);
+        assert_eq!(clear.data.len(), 64 + 16 + 16 + 16);
 
         // BC2 has no encoder and comes out as BC3.
         let mut bc2 = solid(PixelFormat::Bc2, 4, 4, &[0xFF; 16]);
@@ -949,8 +1040,8 @@ mod tests {
             enhance_texture(&mut bc5, TextureRole::Normal, &options),
             Ok(true)
         );
-        assert_eq!((bc5.width, bc5.data.len()), (8, 4 * 16 + 16));
-        // It is not asked for BC7 or plain pixels.
+        assert_eq!((bc5.width, bc5.data.len()), (8, 64 + 16 + 16 + 16));
+        // It is not asked for BC7 or G8, while uncompressed RGBA8 is packed as BC3.
         let mut bc7 = solid(
             PixelFormat::Bc7,
             4,
@@ -962,19 +1053,46 @@ mod tests {
             Ok(true)
         );
         assert_eq!((bc7.format, bc7.width), (PixelFormat::Bc7, 8));
+        let mut g8 = solid(PixelFormat::G8, 4, 4, &[128]);
+        assert_eq!(
+            enhance_texture(&mut g8, TextureRole::Normal, &options),
+            Ok(true)
+        );
         let mut plain = solid(PixelFormat::Rgba8, 4, 4, &[1, 2, 3, 4]);
         assert_eq!(
             enhance_texture(&mut plain, TextureRole::Normal, &options),
             Ok(true)
         );
+        assert_eq!(plain.format, PixelFormat::Bc3);
 
         assert_eq!(
             *asked.lock().unwrap(),
             [
-                (PixelFormat::Bc4, 8, 4, 2, true, 2, 8 * 4 * 4),
-                (PixelFormat::Bc5, 4, 4, 2, false, 2, 4 * 4 * 4)
+                (PixelFormat::Bc4, 8, 4, 2, true, 5, 8 * 4 * 4),
+                (PixelFormat::Bc5, 4, 4, 2, false, 4, 4 * 4 * 4),
+                (PixelFormat::Bc3, 4, 4, 2, false, 4, 4 * 4 * 4),
             ]
         );
+    }
+
+    #[test]
+    fn unenhanced_single_mip_textures_still_get_compressed_mips() {
+        let mut world = solid(PixelFormat::Rgba8, 8, 8, &[20, 40, 80, 255]);
+        assert_eq!(
+            compress_missing_mips(&mut world, TextureRole::Diffuse, None),
+            Ok(true)
+        );
+        assert_eq!(
+            (world.format, world.width, world.height, world.mips.len()),
+            (PixelFormat::Bc1, 8, 8, 4)
+        );
+        // UI textures stay uncompressed and single-mip.
+        let mut ui = solid(PixelFormat::Rgba8, 8, 8, &[20, 40, 80, 255]);
+        assert_eq!(
+            compress_missing_mips(&mut ui, TextureRole::Ui, None),
+            Ok(false)
+        );
+        assert_eq!((ui.format, ui.mips.len()), (PixelFormat::Rgba8, 1));
     }
 
     #[test]
