@@ -38,8 +38,9 @@ use crate::game::{self, Game, GameFrame};
 use crate::game_ui::{GamePaused, LoadedSave};
 use crate::level::LevelPart;
 use crate::loading::LevelChoice;
+use crate::particles::ParticleCache;
 use crate::player::{Player, PlayerMoves};
-use crate::script_effects::SoundBoard;
+use crate::script_effects::{ParticleBoard, SoundBoard};
 use crate::shell::Shell;
 use crate::sound::SoundFiles;
 use crate::{AppState, space};
@@ -61,8 +62,9 @@ pub struct Front {
     asked_weather: RefCell<Vec<(String, bool)>>,
     /// `level.disable_input()` and `enable_input()`.
     input_enabled: Cell<Option<bool>>,
-    /// The scripts' sounds.
+    /// The scripts' sounds and particles.
     sounds: SoundBoard,
+    particles: ParticleBoard,
     /// UI sounds (`ui\ui_btn_click`, ...) queued since the last frame.
     ui_sounds: RefCell<Vec<String>>,
     /// Console commands (`start`, `save`, `load`, `quit`, ...) queued since
@@ -135,6 +137,24 @@ impl Host for BevyFront {
     fn sound_length(&self, name: &str) -> u32 {
         self.0.sounds.length_ms(name)
     }
+    fn start_particles(&self, name: &str, position: [f32; 3]) -> u32 {
+        self.0.particles.start(name, position)
+    }
+    fn move_particles(&self, handle: u32, position: [f32; 3]) {
+        self.0.particles.move_to(handle, position);
+    }
+    fn stop_particles(&self, handle: u32, deferred: bool) {
+        self.0.particles.stop(handle, deferred);
+    }
+    fn remove_particles(&self, handle: u32) {
+        self.0.particles.remove(handle);
+    }
+    fn particles_playing(&self, handle: u32) -> bool {
+        self.0.particles.playing(handle)
+    }
+    fn particles_looped(&self, name: &str) -> bool {
+        self.0.particles.looped(name)
+    }
     fn play_ui_sound(&self, sound: &str) {
         if !sound.is_empty() {
             self.0.ui_sounds.borrow_mut().push(sound.to_owned());
@@ -198,6 +218,11 @@ impl Scripts {
     /// The scripts' sounds (script_effects.rs plays them).
     pub fn sound_board(&self) -> &SoundBoard {
         &self.front.sounds
+    }
+
+    /// The scripts' particle effects (`particles_object`).
+    pub fn particle_board(&self) -> &ParticleBoard {
+        &self.front.particles
     }
 
     pub fn game(&self) -> &str {
@@ -302,6 +327,9 @@ fn make_front(world: &mut World, game: &str, game_dir: &Path, clock: Rc<GameCloc
         ..Front::default()
     });
     front.sounds.set_files(SoundFiles::of(world, game_dir));
+    front
+        .particles
+        .set_library(ParticleCache::of(world, game_dir));
     front
 }
 

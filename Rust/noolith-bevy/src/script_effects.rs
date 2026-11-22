@@ -26,6 +26,7 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use bevy::asset::embedded_asset;
 use bevy::core_pipeline::Core3dSystems;
@@ -40,11 +41,16 @@ use bevy::render::render_resource::ShaderType;
 use bevy::shader::ShaderRef;
 
 use noolith_data::game::post_process::PostProcessInfo;
+use noolith_data::particles::ParticleLibrary;
+use noolith_game::particles::{
+    ScriptParticleAction, ScriptParticles, exists as particle_exists, is_looped as particle_looped,
+};
 use noolith_game::script_sounds::ScriptSounds;
 use noolith_script::engine::SoundPlay;
 use noolith_script::game_host::GameClock;
 
 use crate::level::LevelPart;
+use crate::particles::{PlayParticles, ScriptParticleFinished, StopParticles};
 use crate::scripts::{Scripts, ScriptsFrame};
 use crate::sound::{PlaySound, RetuneSound, SoundFiles};
 use crate::{AppState, space};
@@ -134,6 +140,64 @@ impl SoundBoard {
     }
 }
 
+/// The scripts' particle effects (`particles_object`), as the engine's host has
+/// them (`FNoolithScriptEffects`, `NoolithScriptEffects.cpp`).
+#[derive(Default)]
+pub struct ParticleBoard {
+    particles: RefCell<ScriptParticles>,
+    library: RefCell<Option<Arc<ParticleLibrary>>>,
+}
+
+impl ParticleBoard {
+    pub fn set_library(&self, library: Option<Arc<ParticleLibrary>>) {
+        *self.library.borrow_mut() = library;
+    }
+
+    pub fn start(&self, name: &str, position: [f32; 3]) -> u32 {
+        let known = self
+            .library
+            .borrow()
+            .as_deref()
+            .is_some_and(|lib| particle_exists(lib, name));
+        let handle = self.particles.borrow_mut().start(name, position, known);
+        if handle == 0 && !name.is_empty() {
+            debug!("Noolith: scripts: no particle effect {name}");
+        }
+        handle
+    }
+
+    pub fn move_to(&self, handle: u32, position: [f32; 3]) {
+        self.particles.borrow_mut().move_to(handle, position);
+    }
+
+    pub fn stop(&self, handle: u32, deferred: bool) {
+        self.particles.borrow_mut().stop(handle, deferred);
+    }
+
+    pub fn remove(&self, handle: u32) {
+        self.particles.borrow_mut().remove(handle);
+    }
+
+    pub fn playing(&self, handle: u32) -> bool {
+        self.particles.borrow().playing(handle)
+    }
+
+    pub fn looped(&self, name: &str) -> bool {
+        self.library
+            .borrow()
+            .as_deref()
+            .is_some_and(|lib| particle_looped(lib, name))
+    }
+
+    pub fn finished(&self, handle: u32) {
+        self.particles.borrow_mut().finished(handle);
+    }
+
+    pub fn take_actions(&self) -> Vec<ScriptParticleAction> {
+        self.particles.borrow_mut().take_actions()
+    }
+}
+
 /// The scripts' effectors over the level's camera: X-Ray's combine, as the
 /// shader has it.
 #[derive(Component, ExtractComponent, Clone, Copy, Debug, Default, ShaderType)]
@@ -185,15 +249,17 @@ impl Plugin for ScriptEffectsPlugin {
         embedded_asset!(app, "shaders/script_post.wesl");
         app.add_plugins(FullscreenMaterialPlugin::<ScriptPost>::default())
             .init_resource::<SoundOwners>()
+            .init_resource::<ParticleOwners>()
             .add_systems(
                 OnExit(AppState::Playing),
-                |mut owners: ResMut<SoundOwners>| {
-                    owners.0.clear();
+                |mut sounds: ResMut<SoundOwners>, mut particles: ResMut<ParticleOwners>| {
+                    sounds.0.clear();
+                    particles.0.clear();
                 },
             )
             .add_systems(
                 Update,
-                (play_sounds, post_process)
+                (play_sounds, play_particles, post_process)
                     .after(ScriptsFrame)
                     .run_if(in_state(AppState::Playing)),
             );
@@ -204,6 +270,10 @@ impl Plugin for ScriptEffectsPlugin {
 /// go with it (as its scripts' handles start again on the next).
 #[derive(Resource, Default)]
 struct SoundOwners(HashMap<u32, Vec<Entity>>);
+
+/// The entity each of the scripts' `particles_object`s plays on, by handle.
+#[derive(Resource, Default)]
+struct ParticleOwners(HashMap<u32, Entity>);
 
 /// The scripts' sounds this frame (`Tick`): the stopped go, the changed are
 /// retuned, and the parts whose turn has come play.
@@ -275,6 +345,78 @@ fn play_sounds(
         }
         false
     });
+}
+
+/// Reconciles `particles_object` script commands with ECS particle entities.
+fn play_particles(
+    mut commands: Commands,
+    scripts: Option<NonSend<Scripts>>,
+    mut owners: ResMut<ParticleOwners>,
+    mut finished: MessageReader<ScriptParticleFinished>,
+    mut plays: MessageWriter<PlayParticles>,
+    mut stops: MessageWriter<StopParticles>,
+    mut transforms: Query<&mut Transform>,
+) {
+    let Some(scripts) = scripts else {
+        finished.clear();
+        return;
+    };
+    let board = scripts.particle_board();
+    for ScriptParticleFinished(handle) in finished.read().copied() {
+        board.finished(handle);
+        owners.0.remove(&handle);
+    }
+    for action in board.take_actions() {
+        match action {
+            ScriptParticleAction::Start {
+                handle,
+                name,
+                position,
+            } => {
+                let place = Transform::from_translation(space::from_xray_position(position));
+                let owner = commands
+                    .spawn((place, DespawnOnExit(AppState::Playing)))
+                    .id();
+                owners.0.insert(handle, owner);
+                plays.write(PlayParticles {
+                    effect: name,
+                    transform: place,
+                    keep: false,
+                    follow: None,
+                    entity: Some(owner),
+                    script_handle: Some(handle),
+                });
+            }
+            ScriptParticleAction::Move { handle, position } => {
+                if let Some(&owner) = owners.0.get(&handle) {
+                    let at = space::from_xray_position(position);
+                    if let Ok(mut transform) = transforms.get_mut(owner) {
+                        transform.translation = at;
+                    } else {
+                        commands
+                            .entity(owner)
+                            .try_insert(Transform::from_translation(at));
+                    }
+                }
+            }
+            ScriptParticleAction::Stop { handle, deferred } => {
+                if let Some(owner) = owners.0.remove(&handle) {
+                    stops.write(StopParticles {
+                        entity: owner,
+                        deferred,
+                    });
+                }
+            }
+            ScriptParticleAction::Remove { handle } => {
+                if let Some(owner) = owners.0.remove(&handle) {
+                    stops.write(StopParticles {
+                        entity: owner,
+                        deferred: false,
+                    });
+                }
+            }
+        }
+    }
 }
 
 /// The level's camera.

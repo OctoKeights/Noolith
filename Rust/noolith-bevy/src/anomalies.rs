@@ -56,6 +56,7 @@ use crate::level::{self, LevelPart, LevelZones, Rendering};
 use crate::loading::LevelChoice;
 use crate::materials::DrawSettings;
 use crate::models::{self, AnimatedModel, Animates, ModelAssets, Placing, RuntimeModels};
+use crate::particles::{PlayParticles, StopParticles};
 use crate::people::{Flesh, Hurt, Standing};
 use crate::physics::{Loose, RuntimeDrawing};
 use crate::player::Player;
@@ -98,8 +99,9 @@ struct Anomaly {
     /// Its idle shown: 1 the idle's, 0 the disabled's, -1 nothing; `None`
     /// before the first.
     idle: Option<i32>,
-    /// What its idle hum belongs to.
+    /// What its idle hum and idle particles belong to.
     idle_owner: Option<Entity>,
+    idle_particles: Option<Entity>,
     idle_light: Option<ZoneLight>,
     blowout_light: Option<ZoneLight>,
     /// A visual zone's model, and its name and place so it can be read off
@@ -122,6 +124,8 @@ struct ZoneLight {
 /// Something a zone feels this frame.
 struct Felt {
     object: ZoneObject,
+    /// Entity that effects attached to this object follow.
+    entity: Entity,
     /// The bodies the physics moves it by (none for the player or a living
     /// one's model).
     bodies: Vec<Entity>,
@@ -159,6 +163,8 @@ struct Anomalies {
     /// How many no-gravity zones each felt id is inside right now, so leaving
     /// one while overlapping another keeps gravity off.
     no_gravity: HashMap<u32, usize>,
+    /// Persistent object particles `(zone_idx, felt_id, effect)` currently playing.
+    object_particles: HashMap<(usize, u32, String), Entity>,
     /// The game's bone physics, read the first time an artefact is thrown.
     physics: Option<Option<Arc<PhysicsLibrary>>>,
     /// What the visual zones' models were last drawn with.
@@ -307,6 +313,7 @@ fn set_up(
             entity,
             idle: None,
             idle_owner: None,
+            idle_particles: None,
             idle_light: None,
             blowout_light: None,
             model: None,
@@ -347,7 +354,7 @@ fn cell_of(at: [f32; 3]) -> (i32, i32) {
 /// monsters, and the loose objects with a skeleton.
 fn gather(
     mut anomalies: ResMut<Anomalies>,
-    players: Query<(&Player, &Transform)>,
+    players: Query<(Entity, &Player, &Transform)>,
     walkers: Query<(Entity, &Flesh, &Standing, &GlobalTransform), With<AnimatedModel>>,
     loose: Query<(Entity, &Loose, Option<&Flesh>, Option<&LyingItem>)>,
     bodies: Query<(&Position, &LinearVelocity, &ComputedMass)>,
@@ -357,11 +364,12 @@ fn gather(
         return;
     }
     anomalies.felt.clear();
-    if let Ok((player, place)) = players.single()
+    if let Ok((player_entity, player, place)) = players.single()
         && !player.rules.waiting
     {
         anomalies.felt.push(Felt {
             object: actor_object(player, place),
+            entity: player_entity,
             bodies: Vec::new(),
             flesh: None,
         });
@@ -388,6 +396,7 @@ fn gather(
                 physics: false,
                 ..ZoneObject::default()
             },
+            entity,
             bodies: Vec::new(),
             flesh: Some(flesh.id),
         });
@@ -407,6 +416,7 @@ fn gather(
             .map(|(at, _, _)| at.0.distance(centre))
             .fold(0.0f32, f32::max);
         let mass: f32 = parts.iter().map(|(_, _, mass)| mass.value()).sum();
+        let follow_entity = object.bodies.first().copied().unwrap_or(entity);
         anomalies.felt.push(Felt {
             object: ZoneObject {
                 id: id_of(entity),
@@ -421,6 +431,7 @@ fn gather(
                 physics: true,
                 ..ZoneObject::default()
             },
+            entity: follow_entity,
             bodies: object.bodies.clone(),
             flesh: flesh.map(|flesh| flesh.id),
         });
@@ -449,6 +460,14 @@ struct ZoneLights<'w, 's> {
     point_lights: Query<'w, 's, &'static mut PointLight>,
 }
 
+/// Sound and particle writers used by `run`.
+#[derive(SystemParam)]
+struct ZoneEffectsOut<'w> {
+    sounds: MessageWriter<'w, PlaySound>,
+    play_particles: MessageWriter<'w, PlayParticles>,
+    stop_particles: MessageWriter<'w, StopParticles>,
+}
+
 /// A frame of every zone (`Tick`, `Apply` for the player): what it does to
 /// the player is done now, what it does to the rest is noted for `apply`.
 #[allow(clippy::too_many_arguments)]
@@ -463,7 +482,7 @@ fn run(
     mut anomalies: ResMut<Anomalies>,
     mut players: Query<&mut Player>,
     cameras: Query<&Transform, (With<Camera3d>, With<LevelPart>)>,
-    mut sounds: MessageWriter<PlaySound>,
+    mut effects_out: ZoneEffectsOut,
     mut lights: ZoneLights,
 ) {
     let dt = time.delta_secs();
@@ -472,9 +491,11 @@ fn run(
         frame,
         animations,
         felt,
+        by_id,
         cells,
         done,
         no_gravity,
+        object_particles,
         ..
     } = &mut *anomalies;
     if zones.is_empty() || dt <= 0.0 {
@@ -490,7 +511,7 @@ fn run(
     let core = scripts.as_deref().map(|scripts| scripts.engine.core());
     let lamp_intensity = shell.settings.get("noolith.LampIntensity");
     let mut nearby: Vec<ZoneObject> = Vec::new();
-    for anomaly in zones.iter_mut() {
+    for (zone_idx, anomaly) in zones.iter_mut().enumerate() {
         let zone = &mut anomaly.zone;
         // What is near it, from the cells round it.
         let centre = zone.centre();
@@ -528,7 +549,7 @@ fn run(
             );
         }
 
-        // Its idle hum, the idle's or the disabled's (`ShowIdle`).
+        // Its idle hum and idle particles, the idle's or the disabled's (`ShowIdle`).
         let settings = zone.settings();
         let want = if zone.enabled() {
             1
@@ -542,6 +563,12 @@ fn run(
             if let Some(owner) = anomaly.idle_owner.take() {
                 commands.entity(owner).despawn();
             }
+            if let Some(prev_pfx) = anomaly.idle_particles.take() {
+                effects_out.stop_particles.write(StopParticles {
+                    entity: prev_pfx,
+                    deferred: true,
+                });
+            }
             let sound = match want {
                 1 => &settings.idle_sound,
                 0 => &settings.disabled_sound,
@@ -551,24 +578,101 @@ fn run(
                 let owner = commands.spawn(DespawnOnExit(AppState::Playing)).id();
                 commands.entity(anomaly.entity).add_child(owner);
                 anomaly.idle_owner = Some(owner);
-                sounds.write(PlaySound {
+                effects_out.sounds.write(PlaySound {
                     looped: true,
                     parent: Some(owner),
                     ..PlaySound::at(sound, space::xray_direction(zone.position()))
                 });
             }
+            let pfx = match want {
+                1 => &settings.idle_particles,
+                0 => &settings.disabled_particles,
+                _ => "",
+            };
+            if !pfx.is_empty() {
+                let place = Transform::from_translation(space::from_xray_position(zone.position()));
+                let owner = commands
+                    .spawn((place, DespawnOnExit(AppState::Playing)))
+                    .id();
+                anomaly.idle_particles = Some(owner);
+                effects_out.play_particles.write(PlayParticles {
+                    effect: pfx.to_owned(),
+                    transform: place,
+                    keep: false,
+                    follow: None,
+                    entity: Some(owner),
+                    script_handle: None,
+                });
+            }
         }
         for effect in &frame.effects {
+            if !effect.particles.is_empty() {
+                let follow = (effect.object != 0)
+                    .then(|| {
+                        by_id
+                            .get(&effect.object)
+                            .and_then(|&idx| felt.get(idx))
+                            .map(|f| f.entity)
+                    })
+                    .flatten();
+                effects_out.play_particles.write(PlayParticles {
+                    effect: effect.particles.clone(),
+                    transform: Transform::from_translation(space::from_xray_position(
+                        effect.position,
+                    )),
+                    keep: false,
+                    follow,
+                    entity: None,
+                    script_handle: None,
+                });
+            }
             if !effect.sound.is_empty() {
-                sounds.write(PlaySound::at(
+                effects_out.sounds.write(PlaySound::at(
                     &effect.sound,
                     space::xray_direction(effect.position),
                 ));
             }
         }
+        for op in &frame.object_particles {
+            let key = (zone_idx, op.id, op.particles.clone());
+            if !op.start {
+                if let Some(entity) = object_particles.remove(&key) {
+                    effects_out.stop_particles.write(StopParticles {
+                        entity,
+                        deferred: true,
+                    });
+                }
+                continue;
+            }
+            if op.particles.is_empty() || object_particles.contains_key(&key) {
+                continue;
+            }
+            let Some(on) = by_id.get(&op.id).and_then(|&idx| felt.get(idx)) else {
+                continue;
+            };
+            let place = Transform::from_translation(space::from_xray_position(on.object.centre));
+            let owner = commands
+                .spawn((place, DespawnOnExit(AppState::Playing)))
+                .id();
+            object_particles.insert(key, owner);
+            effects_out.play_particles.write(PlayParticles {
+                effect: op.particles.clone(),
+                transform: place,
+                keep: false,
+                follow: Some(on.entity),
+                entity: Some(owner),
+                script_handle: None,
+            });
+        }
         for artefact in &frame.artefacts {
+            if !artefact.particles.is_empty() {
+                effects_out.play_particles.write(PlayParticles::at(
+                    &artefact.particles,
+                    Transform::from_translation(space::from_xray_position(artefact.position)),
+                ));
+            }
             if !artefact.sound.is_empty() {
-                sounds.write(PlaySound::at(
+                effects_out.sounds.write(PlaySound::at(
                     &artefact.sound,
                     space::xray_direction(artefact.position),
                 ));
@@ -1037,6 +1141,7 @@ mod tests {
                 mass: 10.0,
                 ..ZoneObject::default()
             },
+            entity: body,
             bodies: vec![body],
             flesh: Some(42),
         });

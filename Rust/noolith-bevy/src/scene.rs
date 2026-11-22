@@ -15,6 +15,7 @@ use bevy::mesh::{Indices, PrimitiveTopology, VertexAttributeValues};
 use bevy::prelude::*;
 use noolith_data::level::LevelLight;
 use noolith_data::level::{ManifestError, read_level_manifest};
+use noolith_data::level_spawn::{StaticParticle, read_static_particles};
 use noolith_data::mesh::{
     BlendMode, MATERIAL_ADDITIVE, MATERIAL_MODULATE, Mesh as Nmesh, MeshBone, MeshMaterial,
     NmeshSection, read_nmesh,
@@ -182,6 +183,8 @@ pub struct LevelScene {
     pub items: Vec<PlacedItem>,
     /// The anomalies, as level.spawn has them.
     pub zones: Vec<spawn::SpawnZone>,
+    /// The static particle effects of `level.ps_static`.
+    pub static_particles: Vec<StaticParticle>,
     /// The way the sunlight goes, downwards.
     pub sun: Vec3,
     /// Its lights (the sun and the lamps), as level.json has them.
@@ -218,6 +221,7 @@ impl LevelScene {
             physic: Vec::new(),
             items: Vec::new(),
             zones: Vec::new(),
+            static_particles: Vec::new(),
             sun: Vec3::NEG_Y,
             lights: Vec::new(),
             grass: None,
@@ -1016,6 +1020,9 @@ pub fn load(
     }
     progress("collision", cells, cells);
     builder.scene.grass = builder.grass(&folder, level);
+    if let Ok(bytes) = fs::read(folder.join("level.ps_static")) {
+        builder.scene.static_particles = read_static_particles(&bytes);
+    }
     let missing = std::mem::take(&mut builder.missing_textures);
     if !missing.is_empty() {
         let shown: Vec<&str> = missing.iter().take(5).map(String::as_str).collect();

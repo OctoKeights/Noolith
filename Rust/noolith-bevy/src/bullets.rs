@@ -21,6 +21,7 @@ use noolith_game::bullets::{Creature, Flights, Met, Tracer};
 
 use crate::game::{Game, GameFrame, WeaponFrame};
 use crate::models::AnimatedModel;
+use crate::particles::PlayParticles;
 use crate::people::{Flesh, Hurt};
 use crate::sound::{LevelSurfaces, PlaySound};
 use crate::{AppState, space};
@@ -125,6 +126,7 @@ impl Tracer for Rays<'_, '_> {
 
 /// A frame of the bullets' flight: what each meets is pushed, if the physics
 /// moves it, and sounds as it is struck.
+#[allow(clippy::too_many_arguments)]
 fn fly(
     time: Res<Time>,
     mut bullets: ResMut<Bullets>,
@@ -132,6 +134,7 @@ fn fly(
     mut rays: Rays,
     mut bodies: Query<Forces>,
     mut sounds: MessageWriter<PlaySound>,
+    mut particles: MessageWriter<PlayParticles>,
     mut hurts: MessageWriter<Hurt>,
 ) {
     if bullets.0.is_empty() {
@@ -165,6 +168,20 @@ fn fly(
         if let Some(sound) = &hit.sound {
             sounds.write(PlaySound::at(sound, point));
         }
+        if let Some(effect) = &hit.particles {
+            let normal = space::xray_direction(hit.normal).normalize_or_zero();
+            let where_at = if normal == Vec3::ZERO {
+                Transform::from_translation(point)
+            } else {
+                let up = if normal.y.abs() > 0.999 {
+                    Vec3::Z
+                } else {
+                    Vec3::Y
+                };
+                Transform::from_translation(point).looking_to(normal, up)
+            };
+            particles.write(PlayParticles::at(effect, where_at));
+        }
         debug!(
             "Noolith: a bullet struck at {point}: {}, {}",
             hit.sound.as_deref().unwrap_or("no sound"),
@@ -194,6 +211,7 @@ mod tests {
             .insert_resource(avian3d::prelude::Gravity(Vec3::ZERO))
             .init_resource::<WeaponFrame>()
             .add_message::<PlaySound>()
+            .add_message::<PlayParticles>()
             .add_message::<Hurt>()
             .init_resource::<Bullets>()
             .add_systems(Update, (fire, fly).chain());

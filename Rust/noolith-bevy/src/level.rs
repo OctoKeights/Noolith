@@ -48,6 +48,7 @@ use crate::lamps;
 use crate::loading::LevelChoice;
 use crate::materials::{self, DrawSettings, Drawn, MaterialAssets, Raster};
 use crate::models;
+use crate::particles::LevelStaticParticles;
 use crate::physics::{self, PhysicModel, PlacedPhysic, ShellOrigin};
 use crate::player::LevelStart;
 use crate::scene::{LevelScene, Look, ModelScene, Piece, PlacedItem, PlacedModel};
@@ -321,6 +322,7 @@ fn take_level(
         })
         .collect();
     commands.insert_resource(LevelZones(scene.zones));
+    commands.insert_resource(LevelStaticParticles(scene.static_particles));
     commands.insert_resource(LevelData {
         images,
         meshes,

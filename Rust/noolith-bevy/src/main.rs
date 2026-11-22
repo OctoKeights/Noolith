@@ -47,6 +47,7 @@ mod loading;
 mod materials;
 mod menu;
 mod models;
+mod particles;
 mod people;
 mod physics;
 mod picture;
@@ -93,6 +94,7 @@ use loading::{LevelChoice, LoadingPlugin, StartCharacter};
 use materials::MaterialsPlugin;
 use menu::MenuPlugin;
 use models::ModelsPlugin;
+use particles::ParticlesPlugin;
 use people::PeoplePlugin;
 use physics::PhysicObjectsPlugin;
 use player::PlayerPlugin;
@@ -362,6 +364,7 @@ fn main() -> AppExit {
             ItemsPlugin,
             ScriptsPlugin,
             PeoplePlugin,
+            ParticlesPlugin,
             script_effects::ScriptEffectsPlugin,
             AnomaliesPlugin,
         ))

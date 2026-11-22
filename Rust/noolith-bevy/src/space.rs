@@ -8,7 +8,7 @@
 //! y up, z forward, in metres.
 
 use bevy::math::{EulerRot, Mat3, Mat4, Quat, Vec3};
-use bevy::prelude::Transform;
+use bevy::prelude::{GlobalTransform, Transform};
 use noolith_data::level_spawn::{xray_angles_to_unreal, xray_rotations_to_unreal};
 
 /// A direction, from Unreal space to Bevy's.
@@ -115,6 +115,23 @@ pub fn instance(matrix: &[f32; 12]) -> Transform {
         linear.z_axis.extend(0.0),
         translation.extend(1.0),
     ))
+}
+
+/// A Bevy world transform back as X-Ray's row-major 4x4 `Fmatrix` (rows `i`,
+/// `j`, `k` and `c`, in metres), preserving scale as well as rotation
+/// (`ANoolithParticles::XrayTransform`).
+pub fn to_xray_matrix(transform: &GlobalTransform) -> [f32; 16] {
+    let affine = transform.affine();
+    let i = to_xray_direction(affine.matrix3.x_axis.into());
+    let j = to_xray_direction(affine.matrix3.y_axis.into());
+    let k = to_xray_direction((-affine.matrix3.z_axis).into());
+    let c = xray_position(affine.translation.into());
+    [
+        i[0], i[1], i[2], 0.0, //
+        j[0], j[1], j[2], 0.0, //
+        k[0], k[1], k[2], 0.0, //
+        c[0], c[1], c[2], 1.0,
+    ]
 }
 
 #[cfg(test)]
@@ -226,5 +243,16 @@ mod tests {
         let bevy = tangent([axis[0], axis[1], axis[2], sign]);
         let bitangent = direction(normal).cross(Vec3::new(bevy[0], bevy[1], bevy[2])) * bevy[3];
         assert!(near(bitangent, direction(unreal.to_array())));
+    }
+
+    #[test]
+    fn xray_matrix_round_trips_through_bevy_transform() {
+        let xray =
+            noolith_data::level_spawn::xray_angles_to_unreal(&[0.3, -0.7, 0.2], &[4.0, 5.0, -6.0]);
+        let bevy = GlobalTransform::from(instance(&xray));
+        let back = noolith_data::level_spawn::xray_matrix_to_unreal(&to_xray_matrix(&bevy));
+        for (a, b) in xray.iter().zip(back.iter()) {
+            assert!((a - b).abs() < 1e-3, "{xray:?} != {back:?}");
+        }
     }
 }

@@ -48,6 +48,7 @@ use crate::materials::{DrawSettings, MaterialAssets};
 use crate::models::{
     self, AnimatedModel, Animates, ModelAssets, Placing, RuntimeModel, RuntimeModels,
 };
+use crate::particles::PlayParticles;
 use crate::player::{Player, follow_player};
 use crate::scripts::Scripts;
 use crate::shell::Shell;
@@ -106,7 +107,9 @@ impl Plugin for HandsPlugin {
             )
             .add_systems(
                 Update,
-                flash.after(GameFrame).run_if(in_state(AppState::Playing)),
+                (shot_particles, flash)
+                    .after(GameFrame)
+                    .run_if(in_state(AppState::Playing)),
             )
             .add_systems(
                 PostUpdate,
@@ -545,6 +548,49 @@ fn fire_point(
     match on_model {
         Some(drawn) => eye.translation + (drawn - eye.translation) / HANDS_NEAR,
         None => eye.translation + *eye.forward() * BARREL,
+    }
+}
+
+/// Spawns muzzle flame, smoke and ejected shell particles when the weapon in
+/// hand fires (`UNoolithPlayerHudComponent::ShowShot`, `NoolithPlayerHud.cpp`).
+fn shot_particles(
+    game: Option<NonSend<Game>>,
+    frame: Res<WeaponFrame>,
+    hands: Res<Hands>,
+    cameras: Query<&Transform, (With<Camera3d>, With<LevelPart>)>,
+    models: Query<&AnimatedModel>,
+    bones: Query<&GlobalTransform>,
+    mut particles: MessageWriter<PlayParticles>,
+) {
+    let out = &frame.0;
+    if !out.shot {
+        return;
+    }
+    let (Some(game), Some(eye)) = (game, cameras.iter().next()) else {
+        return;
+    };
+    let hud = game.player.hud().borrow();
+    let Some(current) = hud.current() else {
+        return;
+    };
+    let item = hands.item.and_then(|item| models.get(item).ok());
+    let muzzle = fire_point(current, item, &bones, eye);
+    let forward = Transform::from_translation(muzzle).looking_to(*eye.forward(), *eye.up());
+    for effect in [&out.flame_particles, &out.smoke_particles] {
+        if !effect.is_empty() {
+            particles.write(PlayParticles::at(effect, forward));
+        }
+    }
+    if !out.shell_particles.is_empty()
+        && !current.shell_bone.is_empty()
+        && let Some(drawn) = item
+            .and_then(|item| item.joint(&current.shell_bone))
+            .and_then(|bone| bones.get(bone).ok())
+            .map(|bone| bone.transform_point(space::from_xray_position(current.shell_point)))
+    {
+        let shell_at = eye.translation + (drawn - eye.translation) / HANDS_NEAR;
+        let eject = Transform::from_translation(shell_at).looking_to(*eye.right(), *eye.up());
+        particles.write(PlayParticles::at(&out.shell_particles, eject));
     }
 }
 
