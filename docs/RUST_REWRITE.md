@@ -54,11 +54,12 @@ and its logic moves into the core as the Bevy port needs it.
   Each comes from its own repository, held to one commit (`rev` in `noolith-data/Cargo.toml`;
   ogg_nrp, without one, comes from where theora_nrp takes it, so that the two are one crate):
   cargo downloads it the first time it builds, and `Cargo.lock` holds it there.
-- **No unsafe code, but where Rust meets C.** `noolith-data`, the converter, the parity tool,
-  `ogg_nrp` and `theora_nrp` forbid it (`#![forbid(unsafe_code)]`). `noolith-ffi` (the C
-  interface, going) and `noolith-script` (LuaJIT) can't do without it: there, every unsafe
-  block has a `SAFETY:` comment and every unsafe function a `# Safety` section, which Clippy
-  checks.
+- **No unsafe code, but where Rust meets C.** `noolith-data`, `noolith-game`, `noolith-bevy`,
+  the converter, the parity tool, `ogg_nrp` and `theora_nrp` forbid it
+  (`#![forbid(unsafe_code)]`). `noolith-script` (LuaJIT) can't do without it: there, every
+  unsafe block has a `SAFETY:` comment and every unsafe function a `# Safety` section, which
+  Clippy checks. (`noolith-ffi`, the former C interface for Unreal, was deleted once Stage 9 of
+  the Bevy port completed.)
 - **Clippy and rustfmt are clean.** Both run on every push that touches `Rust/`
   (`.github/workflows`), Clippy with its warnings as errors.
 - **Game text is bytes.** The games' files are single-byte text, not UTF-8. A game string is a

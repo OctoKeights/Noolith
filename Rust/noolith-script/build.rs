@@ -1,8 +1,7 @@
 // Links LuaJIT. `NOOLITH_LUAJIT_LIB_DIR` names the folder with the static
 // library (libluajit.a, or luajit.lib or lua51.lib on Windows). It is linked
-// into the programs built here, but not bundled into a static library built on
-// this crate (noolith-ffi), so a program linking that library links LuaJIT
-// once, its own.
+// with `-bundle` so downstream binaries (such as `noolith-bevy`, which compiles
+// LuaJIT itself on Windows) link LuaJIT once.
 //
 // With `NOOLITH_LUAJIT_EXTERNAL=1` and no `NOOLITH_LUAJIT_LIB_DIR`, the engine
 // is built and no LuaJIT is linked: the program linking it has one. Unreal's

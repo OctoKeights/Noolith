@@ -7,11 +7,10 @@ front end's plan is in [docs/BEVY_FRONT_END.md](../docs/BEVY_FRONT_END.md).
 | Crate | Purpose |
 |---|---|
 | `noolith-data` | X-Ray's formats, configs and game rules: the port of `Converter/NoolithData` |
-| `noolith-game` | The game's own logic for the front end: settings and installs, the level's contents, the player's movement, bullets, health and the scripts' sounds |
+| `noolith-game` | The game's own logic for the front end: settings and installs, levels, animation, physics, the player, sound, UI batching, particles and console tools |
 | `noolith-script` | The script engine: LuaJIT running the games' Lua scripts, with the A-Life simulation |
 | `noolith-converter` | The converter's command line (`NoolithConverter`), with the C++ one's commands, output and exit codes |
 | `noolith-parity` | Prints what the Rust makes of a game file, to compare with the C++ (`parity.sh`) |
-| `noolith-ffi` | The C interface built for the Unreal version; its logic is moving into the crates above, and it will then be removed |
 | `noolith-bevy` | The game itself, on Bevy: a workspace of its own, as Bevy comes from crates.io |
 
 `noolith-data` uses no third-party crates: only the standard library and these ports, each in

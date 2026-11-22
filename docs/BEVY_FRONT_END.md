@@ -33,10 +33,9 @@ by Solari, Bevy's real-time path tracer.
     (`noolith-data`, `noolith-script`), where `cargo test` checks them without a GPU.
   - `noolith-bevy` turns their results into Bevy entities, meshes, materials, sounds and UI,
     and passes input back.
-- **`noolith-ffi` goes.** It is the C interface Unreal was to use. Its game logic moves into
-  the core as each piece of the port needs it: the script host, the player's game, zones from
-  spawn objects, the GPU particles' bookkeeping and the converter's host. Once nothing is left
-  in it, the crate is deleted.
+- **`noolith-ffi` retired (23 November).** It was the C interface Unreal was to use; once all of
+  its game logic moved into `noolith-data`, `noolith-game` and `noolith-script` across stages 1
+  to 9, the crate was deleted.
 - **Spaces:**
   - The converted data keeps the converter's space (Unreal's: cm, X forward, Y right, Z up),
     so the Rust and C++ converters still write the same bytes.

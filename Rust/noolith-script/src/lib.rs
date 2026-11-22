@@ -7,8 +7,8 @@
 //! It is built only when LuaJIT is to hand (`NOOLITH_LUAJIT_LIB_DIR`, see
 //! `build.rs`).
 
-// One of the two crates (with noolith-ffi) where unsafe code is allowed, as
-// this is where Rust meets C. Every unsafe block says why it is sound, and
+// The only crate in the workspace where unsafe code is allowed, as this is
+// where Rust meets LuaJIT's C API. Every unsafe block says why it is sound, and
 // every unsafe function what its callers have to keep to.
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 

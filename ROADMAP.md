@@ -475,9 +475,8 @@ Nothing in the game uses them yet.
 
 ## After the port: what the games still need
 
-Once stage 9 of the Bevy port (`tools` and retiring `noolith-ffi`)
-catch up with what Unreal had, completion proceeds game by game in order of closeness to a full
-loop (`docs/PLAYTHROUGH_GAPS.md`):
+Now that all nine stages of the Bevy port are done and `noolith-ffi` is retired, completion
+proceeds game by game in order of closeness to a full loop (`docs/PLAYTHROUGH_GAPS.md`):
 
 1. **First vertical slice — *Call of Pripyat*:** closest to a start-to-end playthrough (zero
    missing script exports on Zaton's start, unified `CUIActorMenu` and `CUIPdaWnd` layouts):

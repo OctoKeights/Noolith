@@ -21,7 +21,7 @@ Rust Book, the Rust API Guidelines and RFC 430), as Noolith's rules below adapt 
   class or function) it is a port of, so that a difference found by the parity check can be
   traced, but its code is shaped as Rust, not as the C++.
 - **The repository's rules** (`CLAUDE.md`): small commits, each pushed; nothing from the games;
-  quiet logs; `#![forbid(unsafe_code)]` everywhere but `noolith-ffi` and `noolith-script`.
+  quiet logs; `#![forbid(unsafe_code)]` everywhere but `noolith-script`.
 
 ## Dependencies
 
@@ -86,7 +86,7 @@ module named in it.
 | All | On the 2024 edition (Nov 2026) |
 | `noolith-data` | Done ([details](#noolith-data)) |
 | `noolith-script` | Safety & re-entrancy hardened ([details](#noolith-script)); typed error & splitting pass open |
-| `noolith-ffi` | Skipped (retires once `particles_gpu` moves in stage 8) |
+| `noolith-ffi` | Retired and deleted (23 Nov 2026) once all nine Bevy stages completed |
 | `noolith-converter` | |
 | `noolith-parity` | |
 | `ogg_nrp`, `theora_nrp` | Moved to their own repositories (22 Nov 2026): clippy's pedantic group and every public item documented there, their APIs still libogg's and libtheora's |
