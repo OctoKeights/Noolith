@@ -102,6 +102,8 @@ struct Anomaly {
     blowout_light: Option<ZoneLight>,
     /// A visual zone's model.
     model: Option<Entity>,
+    /// Its model's name and place while it's being read.
+    model_wanted: Option<(String, Transform)>,
 }
 
 /// A zone's light: a point light, or a glowing ball under Solari; where it
@@ -190,8 +192,8 @@ impl Plugin for AnomaliesPlugin {
 }
 
 /// The level's zones (`AddLevelZones`, `ANoolithZone::Setup`), set up with
-/// the game's configs once its game is open, a visual zone's model in its
-/// idle cycle.
+/// the game's configs once its game is open; and a visual zone's model in its
+/// idle cycle, once it has been read off the main thread.
 #[allow(clippy::too_many_arguments)]
 fn set_up(
     mut commands: Commands,
@@ -204,11 +206,46 @@ fn set_up(
     mut library: ResMut<RuntimeModels>,
     mut assets: ModelAssets,
 ) {
+    // The visual zones' models, as each is read on a worker thread.
+    let settings = level::draw_settings(&shell, *rendering);
+    for anomaly in &mut anomalies.zones {
+        let Some((visual, place)) = anomaly
+            .model_wanted
+            .take_if(|(visual, _)| library.ask(&choice.game_dir, visual, "anomaly model"))
+        else {
+            continue;
+        };
+        let Some(model) = library.get(&choice.game_dir, &visual, "anomaly model", &mut assets)
+        else {
+            continue;
+        };
+        let mut animator = Animator::new(model.scene.skeleton.clone(), model.scene.sets.clone());
+        if !animator.play(anomaly.zone.startup_animation()) {
+            animator.play_idle();
+        }
+        let placing = Placing {
+            place,
+            shadows: true,
+            hold_root: true,
+            hidden: &[],
+        };
+        let (model, _) = models::spawn_runtime(
+            &mut commands,
+            &model,
+            animator,
+            placing,
+            &settings,
+            &mut assets.materials,
+        );
+        commands
+            .entity(model)
+            .insert(DespawnOnExit(AppState::Playing));
+        anomaly.model = Some(model);
+    }
     let (Some(zones), Some(game)) = (zones, game) else {
         return;
     };
     commands.remove_resource::<LevelZones>();
-    let settings = level::draw_settings(&shell, *rendering);
     let ini = game.player.system_ini();
     for spawn in &zones.0 {
         let mut zone = Zone::default();
@@ -236,35 +273,10 @@ fn set_up(
             spawn.kind,
             zone.position()
         );
+        // A visual zone's model: asked for now, read off the main thread.
         let visual = &spawn.state.visual;
-        let model = (!visual.is_empty())
-            .then(|| library.get(&choice.game_dir, visual, "anomaly model", &mut assets))
-            .flatten()
-            .map(|model| {
-                let mut animator =
-                    Animator::new(model.scene.skeleton.clone(), model.scene.sets.clone());
-                if !animator.play(zone.startup_animation()) {
-                    animator.play_idle();
-                }
-                let placing = Placing {
-                    place: space::instance(&spawn.transform),
-                    shadows: true,
-                    hold_root: true,
-                    hidden: &[],
-                };
-                let (model, _) = models::spawn_runtime(
-                    &mut commands,
-                    &model,
-                    animator,
-                    placing,
-                    &settings,
-                    &mut assets.materials,
-                );
-                commands
-                    .entity(model)
-                    .insert(DespawnOnExit(AppState::Playing));
-                model
-            });
+        let model_wanted =
+            (!visual.is_empty()).then(|| (visual.clone(), space::instance(&spawn.transform)));
         anomalies.zones.push(Anomaly {
             zone,
             entity,
@@ -272,7 +284,8 @@ fn set_up(
             idle_owner: None,
             idle_light: None,
             blowout_light: None,
-            model,
+            model: None,
+            model_wanted,
         });
     }
     info!("Noolith: {} anomalies", anomalies.zones.len());
