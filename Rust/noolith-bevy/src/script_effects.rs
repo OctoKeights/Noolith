@@ -184,6 +184,13 @@ impl Plugin for ScriptEffectsPlugin {
     fn build(&self, app: &mut App) {
         embedded_asset!(app, "shaders/script_post.wesl");
         app.add_plugins(FullscreenMaterialPlugin::<ScriptPost>::default())
+            .init_resource::<SoundOwners>()
+            .add_systems(
+                OnExit(AppState::Playing),
+                |mut owners: ResMut<SoundOwners>| {
+                    owners.0.clear();
+                },
+            )
             .add_systems(
                 Update,
                 (play_sounds, post_process)
@@ -193,20 +200,22 @@ impl Plugin for ScriptEffectsPlugin {
     }
 }
 
+/// The entities each of the scripts' sounds plays from, by its handle. A level's
+/// go with it (as its scripts' handles start again on the next).
+#[derive(Resource, Default)]
+struct SoundOwners(HashMap<u32, Vec<Entity>>);
+
 /// The scripts' sounds this frame (`Tick`): the stopped go, the changed are
 /// retuned, and the parts whose turn has come play.
 fn play_sounds(
     mut commands: Commands,
     scripts: Option<NonSend<Scripts>>,
-    mut owners: Local<HashMap<u32, Vec<Entity>>>,
+    mut owners: ResMut<SoundOwners>,
     mut plays: MessageWriter<PlaySound>,
     mut retunes: MessageWriter<RetuneSound>,
 ) {
-    let Some(scripts) = scripts else {
-        // A new level, new scripts: their sounds went with the last.
-        owners.clear();
-        return;
-    };
+    let Some(scripts) = scripts else { return };
+    let owners = &mut owners.0;
     let board = scripts.sound_board();
     let place = |play: &SoundPlay| {
         play.positioned
