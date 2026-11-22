@@ -16,9 +16,9 @@ Every game in both editions: Shadow of Chernobyl, Clear Sky and Call of Pripyat,
 
 ## Build (Windows, Visual Studio 2022)
 
-Either open the `Converter` folder in Visual Studio (**File → Open → Folder**; Visual Studio picks up `CMakeLists.txt` automatically), or from a Developer PowerShell:
+Either open the `Converter` folder in Visual Studio (**File → Open → Folder**; Visual Studio picks up `CMakeLists.txt` automatically), or from a Developer Command Prompt:
 
-```powershell
+```
 cmake -S . -B build -G "Visual Studio 17 2022"
 cmake --build build --config Release
 ctest --test-dir build -C Release
@@ -48,8 +48,8 @@ NoolithConverter convert  <game-folder> <out-dir> [options] the full install-tim
 
 The normal way to run it, for each install:
 
-```powershell
-.\build\NoolithConverter\Release\NoolithConverter.exe convert "C:\Program Files (x86)\GOG Galaxy\Games\S.T.A.L.K.E.R. Call of Pripyat" ..\ConvertedData\cop_original
+```
+build\NoolithConverter\Release\NoolithConverter.exe convert "C:\Program Files (x86)\GOG Galaxy\Games\S.T.A.L.K.E.R. Call of Pripyat" ..\ConvertedData\cop_original
 ```
 
 ## What `convert` produces
@@ -71,17 +71,17 @@ Patterns use `*` and `?` and ignore case, e.g. `"levels\zaton\*"` or `"*.ogf"`.
 
 Example: index every detected install:
 
-```powershell
-.\build\NoolithConverter\Release\NoolithConverter.exe index out
+```
+build\NoolithConverter\Release\NoolithConverter.exe index out
 ```
 
 ## Converting textures
 
-```powershell
-.\build\NoolithConverter\Release\NoolithConverter.exe textures "C:\Program Files (x86)\GOG Galaxy\Games\S.T.A.L.K.E.R. Call of Pripyat" ..\ConvertedData\cop_original
+```
+build\NoolithConverter\Release\NoolithConverter.exe textures "C:\Program Files (x86)\GOG Galaxy\Games\S.T.A.L.K.E.R. Call of Pripyat" ..\ConvertedData\cop_original
 ```
 
-Writes one `.ntex` per texture (same folders as in the game, e.g. `textures/wood/wood_board1.ntex`, `levels/zaton/lmap#1_1.ntex`) and a `textures.json` index with each texture's format, role (diffuse, bump, lightmap, ...), sRGB flag and its bump/detail/material parameters. `.ntex` keeps the original GPU-compressed data, so there's no quality loss. The format is documented in `NoolithData/include/NoolithData/Texture.h`, and the Unreal loader in `Source/Noolith/NoolithTextureLoader.cpp` reads it.
+Writes one `.ntex` per texture (same folders as in the game, e.g. `textures/wood/wood_board1.ntex`, `levels/zaton/lmap#1_1.ntex`) and a `textures.json` index with each texture's format, role (diffuse, bump, lightmap, ...), sRGB flag and its bump/detail/material parameters. `.ntex` keeps the original GPU-compressed data, so there's no quality loss. The format is documented in `NoolithData/include/NoolithData/Texture.h`, and `Rust/noolith-bevy/src/textures.rs` loads it into Bevy.
 
 Folder names under `ConvertedData` follow `<soc|cs|cop>_<original|ee>`, which is what the Unreal version's `noolith.Game` setting expected.
 
@@ -100,6 +100,7 @@ Shadow of Chernobyl's original archives have encrypted file tables. The reader t
 - [x] Animations (OMF → `.nanim`)
 - [x] Levels (geometry, trees, collision, lights)
 - [x] Configs, scripts and text re-encoded to UTF-8
-- [ ] Cube and volume textures in the game (Bevy); sky and weather
-- [ ] Skeletal meshes and animation playback in the game (Bevy)
-- [ ] Sounds, particles, details (grass), level spawn data
+- [x] Cube textures in the game (Bevy); sky and weather
+- [x] Skeletal meshes, animation playback and bone physics in the game (Bevy)
+- [x] Sounds, reverb, details (grass) and level spawn data in the game (Bevy)
+- [ ] Volume textures and particle effects in the game (Bevy)
