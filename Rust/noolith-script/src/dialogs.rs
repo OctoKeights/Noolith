@@ -15,7 +15,7 @@
 //! signals for it (`TalkSignal`), as the data crate's talk expects.
 
 use crate::alife::Arg;
-use crate::engine::{Core, LogLevel};
+use crate::engine::{Core, LogLevel, SoundPlay};
 use crate::engine_class::{ClassBuilder, ScriptClass};
 use crate::exports::{QUIET, quiet};
 use crate::exports_objects::{ObjectHandle, this};
@@ -48,6 +48,8 @@ pub struct Dialogs {
     /// while it is at work.
     seen: Cell<(bool, u16, u16)>,
     break_disabled: Cell<bool>,
+    /// The voice sound of the last spoken phrase (`CUITalkWnd::m_sound`), or 0.
+    voice: Cell<u32>,
     random: Cell<u32>,
 }
 
@@ -62,6 +64,7 @@ impl Default for Dialogs {
             talk: RefCell::new(talk),
             seen: Cell::new((false, 0xFFFF, 0xFFFF)),
             break_disabled: Cell::new(false),
+            voice: Cell::new(0),
             random: Cell::new(0x0254_5F49),
         }
     }
@@ -661,11 +664,16 @@ impl Core {
             if let Some(window) = game.get_talk_wnd() {
                 let talk_wnd = window.as_any().downcast_ref::<TalkWnd>();
                 if let Some(talk_wnd) = talk_wnd {
-                    let core = CorePtr::new(self);
+                    let stop_core = CorePtr::new(self);
                     *talk_wnd.tw().on_stop.borrow_mut() =
-                        Some(Rc::new(move || core.get().stop_talk()));
+                        Some(Rc::new(move || stop_core.get().stop_talk()));
+                    let trade_core = CorePtr::new(self);
                     *talk_wnd.tw().on_trade.borrow_mut() = Some(Rc::new(move || {
-                        core.get().start_trade(partner_id);
+                        trade_core.get().start_trade(partner_id);
+                    }));
+                    let phrase_core = CorePtr::new(self);
+                    *talk_wnd.tw().on_phrase.borrow_mut() = Some(Rc::new(move |text, actor| {
+                        phrase_core.get().play_phrase_voice(partner_id, text, actor);
                     }));
                 }
                 let trade = partner.borrow().trade_enabled;
@@ -684,11 +692,50 @@ impl Core {
 
     /// Ends the talk, with the trade over it and the talk window.
     pub fn stop_talk(&self) {
+        self.stop_phrase_voice();
         self.stop_trade();
         self.tell_talk(TalkSignal::Stop);
         if self.has_game_ui() {
             self.game_ui().hide_talk();
         }
+    }
+
+    /// Stops any phrase voiceover still playing (`CUITalkWnd::m_sound`).
+    fn stop_phrase_voice(&self) {
+        let old = self.dialogs.voice.replace(0);
+        if old != 0 {
+            self.host().stop_sound(old, false);
+        }
+    }
+
+    /// `CUITalkWnd::PlaySnd`: plays `characters_voice\dialogs\<text>` at the
+    /// speaker's head when the other person speaks a voiced line.
+    fn play_phrase_voice(&self, partner_id: u16, text: &str, actor: bool) {
+        if actor || text.is_empty() {
+            return;
+        }
+        let name = format!("characters_voice\\dialogs\\{text}");
+        if self.host().sound_length(&name) == 0 {
+            return;
+        }
+        self.stop_phrase_voice();
+        let head = self.find_object(partner_id).and_then(|object| {
+            let p = object.try_borrow().ok()?.position();
+            Some([p.x, p.y + 1.8, p.z])
+        });
+        let play = match head {
+            Some(position) => SoundPlay {
+                name,
+                positioned: true,
+                position,
+                ..SoundPlay::default()
+            },
+            None => SoundPlay {
+                name,
+                ..SoundPlay::default()
+            },
+        };
+        self.dialogs.voice.set(self.host().start_sound(&play));
     }
 
     /// Returns a speaker's name as the talk window shows it (`SpeakerName`: the

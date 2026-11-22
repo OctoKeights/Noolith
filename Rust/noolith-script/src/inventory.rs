@@ -151,9 +151,16 @@ impl Core {
         // supplies, something picked up).
         let all = player.borrow().inventory.all();
         for item in all {
-            let (item_id, section, condition, rounds) = {
+            let (item_id, section, condition, rounds, ammo_type, addons) = {
                 let i = item.borrow();
-                (i.id, i.section.clone(), i.condition, i.ammo)
+                (
+                    i.id,
+                    i.section.clone(),
+                    i.condition,
+                    i.ammo,
+                    i.ammo_type,
+                    i.addons,
+                )
             };
             if self.actor_items.borrow().server_of.contains_key(&item_id) {
                 continue;
@@ -186,6 +193,8 @@ impl Core {
                 }
                 if o.kind.is(Kind::Weapon) {
                     o.ammo_elapsed = rounds.max(0) as u16;
+                    o.ammo_type = ammo_type.max(0) as u8;
+                    o.addon_flags = addons;
                 }
                 if o.kind.is(Kind::Ammo) {
                     o.ammo_left = rounds.max(0) as u16;
@@ -198,7 +207,8 @@ impl Core {
             taken.push(object_id);
         }
 
-        // Pairs one side of which is gone.
+        // Pairs both sides of which stay keep the player's live wear and rounds;
+        // pairs one side of which is gone are unpaired.
         let pairs = self.actor_items.borrow().server_of.clone();
         for (item_id, object_id) in pairs {
             let item = player.borrow().inventory.find(item_id);
@@ -212,7 +222,20 @@ impl Core {
             let held = object
                 .as_ref()
                 .is_some_and(|object| object.borrow().parent_id == ACTOR);
-            if item.is_some() && held {
+            if let (Some(item), Some(object)) = (&item, object.as_ref().filter(|_| held)) {
+                let i = item.borrow();
+                let mut o = object.borrow_mut();
+                if o.kind.is(Kind::Item) {
+                    o.condition = i.condition;
+                }
+                if o.kind.is(Kind::Weapon) {
+                    o.ammo_elapsed = i.ammo.max(0) as u16;
+                    o.ammo_type = i.ammo_type.max(0) as u8;
+                    o.addon_flags = i.addons;
+                }
+                if o.kind.is(Kind::Ammo) {
+                    o.ammo_left = i.ammo.max(0) as u16;
+                }
                 continue;
             }
             if let Some(item) = &item {
@@ -1426,19 +1449,26 @@ impl Core {
         }
         let (person, dead, is_box, closed, can_take) = {
             let o = object.borrow();
+            let person = o.kind.is_trader();
+            let is_box = o.kind.is(Kind::InventoryBox);
             (
-                o.kind.is_trader(),
+                person,
                 o.kind.is(Kind::Creature) && !o.alive(),
-                o.kind.is(Kind::InventoryBox),
-                o.trader.dead_body_closed,
-                o.trader.dead_body_can_take,
+                is_box,
+                if is_box {
+                    o.closed
+                } else {
+                    person && o.trader.dead_body_closed
+                },
+                if is_box {
+                    o.can_take
+                } else {
+                    !person || o.trader.dead_body_can_take
+                },
             )
         };
-        // A box, or someone dead whose body isn't closed (`deadbody_closed_status`).
-        if !is_box && !dead {
-            return false;
-        }
-        if person && closed {
+        // A box, or someone dead, unless closed (`nonscript_usable` / `deadbody_closed_status`).
+        if (!is_box && !dead) || closed {
             return false;
         }
         self.stop_search();
@@ -1459,7 +1489,7 @@ impl Core {
         let things = Rc::new(HeldThings {
             core: CorePtr::new(self),
             owner: partner_id,
-            can_take: !person || can_take,
+            can_take,
             person,
             name,
             community,
@@ -1824,6 +1854,19 @@ mod tests {
             player.borrow().inventory.find_section("bread").is_none()
                 && player.borrow().condition.health > 0.5
         );
+        // Rounds fired and wear accrued on the player's side reach the server object.
+        {
+            let mut p = pistol.borrow_mut();
+            p.ammo = 3;
+            p.condition = 0.25;
+            p.addons = 5;
+        }
+        engine.core().sync_actor_inventory();
+        {
+            let server = engine.alife().unwrap().object(gun as u16).unwrap();
+            let o = server.borrow();
+            assert_eq!((o.ammo_elapsed, o.condition, o.addon_flags), (3, 0.25, 5));
+        }
         // What the player loses on their own side, the actor's object goes with.
         player.borrow_mut().inventory.remove(&pistol);
         engine.core().sync_actor_inventory();

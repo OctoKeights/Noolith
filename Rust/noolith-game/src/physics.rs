@@ -1086,7 +1086,10 @@ impl HangingLampState {
             out.colour_animator = r.string_z();
             out.range = r.f32()?;
             out.flags = r.u16()?;
-            out.startup_animation = r.string_z();
+            let lamp_animation = r.string_z();
+            if !lamp_animation.is_empty() {
+                out.startup_animation = lamp_animation;
+            }
             out.fixed_bones = r.string_z();
             out.health = r.f32()?;
             if version > 55 {
@@ -1516,5 +1519,34 @@ mod tests {
         assert!((colour[0] - 2.0).abs() < 1e-4 && (colour[1] - 0.4317).abs() < 1e-3);
         assert_eq!(colour[2], 0.0);
         assert!(HangingLampState::read(&state[..40], 128).is_none());
+
+        // An empty lamp animation leaves the skeleton's startup animation intact.
+        let mut skel_state = object("dynamics\\light\\lamp_01");
+        zeros(&mut skel_state, "swing");
+        skel_state.push(0);
+        skel_state.extend(0xFFFFu16.to_le_bytes());
+        skel_state.extend(0xFFFF_FFFFu32.to_le_bytes());
+        skel_state.extend(1.0f32.to_le_bytes());
+        zeros(&mut skel_state, "");
+        skel_state.extend(8.0f32.to_le_bytes());
+        skel_state.extend(lamp::PHYSIC.to_le_bytes());
+        zeros(&mut skel_state, ""); // empty lamp animation
+        zeros(&mut skel_state, "hook");
+        skel_state.extend(1.0f32.to_le_bytes());
+        for value in [0.1f32, 0.0, 0.0] {
+            skel_state.extend(value.to_le_bytes());
+        }
+        zeros(&mut skel_state, "");
+        zeros(&mut skel_state, "");
+        zeros(&mut skel_state, "");
+        skel_state.extend(1.0f32.to_le_bytes());
+        zeros(&mut skel_state, "");
+        skel_state.extend(0.0f32.to_le_bytes());
+        zeros(&mut skel_state, "");
+        for value in [0.0f32, 0.0, 0.0] {
+            skel_state.extend(value.to_le_bytes());
+        }
+        let skel_read = HangingLampState::read(&skel_state, 128).unwrap();
+        assert_eq!(skel_read.startup_animation, "swing");
     }
 }

@@ -199,8 +199,14 @@ pub fn register_objects(lua: &mut Lua) -> Result<(), String> {
         .function(
             "story_id",
             f!(|s| {
-                this(s)?;
-                number(s, f64::from(0xFFFF_FFFFu32))
+                let (core, object) = this_core(s)?;
+                let id = object.try_borrow().map_err(|_| QUIET.to_string())?.desc.id;
+                let story = core
+                    .alife()
+                    .and_then(|alife| alife.object(id))
+                    .and_then(|server| server.try_borrow().ok().map(|o| o.story_id))
+                    .unwrap_or(0xFFFF_FFFF);
+                number(s, f64::from(story))
             }),
         )
         .function(
@@ -457,9 +463,16 @@ pub fn register_objects(lua: &mut Lua) -> Result<(), String> {
             },
             None,
         )
-        .function("is_paused", |s| boolean(s, false))
-        // The game pauses itself around the menu.
-        .function("pause", nothing)
+        .function("is_paused", |s| {
+            let paused = s.core().is_some_and(|core| core.host().is_paused());
+            boolean(s, paused)
+        })
+        .function("pause", |s| {
+            if let Some(core) = s.core() {
+                core.host().set_paused(s.boolean(2));
+            }
+            Ok(0)
+        })
         .function("time_global", |s| {
             let v = s.core().map_or(0, |core| core.host().time_global());
             number(s, f64::from(v))
