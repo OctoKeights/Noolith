@@ -45,6 +45,7 @@ use noolith_game::health::Health;
 use noolith_game::physics::{PhysicsLibrary, Shell, ShellSettings, posed};
 use noolith_script::alife::ALifeSwitch;
 
+use crate::environment::LevelEnvironment;
 use crate::game::Game;
 use crate::level::{self, Rendering};
 use crate::loading::LevelChoice;
@@ -168,9 +169,12 @@ fn hit_body((min, max): ([f32; 3], [f32; 3])) -> (Collider, Transform) {
 
 /// The hits taken and the wounds bled this frame: who dies of them has its
 /// death go to the simulation, and its model is to fall limp.
+#[allow(clippy::too_many_arguments)]
 fn take_hits(
     mut commands: Commands,
     time: Res<Time>,
+    environment: Option<Res<LevelEnvironment>>,
+    shell: Res<Settings>,
     mut hurts: MessageReader<Hurt>,
     mut healths: NonSendMut<Healths>,
     scripts: Option<NonSend<Scripts>>,
@@ -186,8 +190,12 @@ fn take_hits(
         }
     }
     let dt = time.delta_secs();
+    // The game's clock, as fast as the weather's.
+    let time_factor = environment.map_or(noolith_game::health::TIME_FACTOR, |environment| {
+        environment.time_factor(&shell)
+    });
     for (&id, health) in &mut healths.0 {
-        if health.update(dt) {
+        if health.update(dt, time_factor) {
             died.push(id);
         }
     }

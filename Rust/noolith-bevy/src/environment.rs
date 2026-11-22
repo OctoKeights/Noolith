@@ -89,6 +89,12 @@ impl LevelEnvironment {
         self.environment.time()
     }
 
+    /// Game seconds per real second: the Game time speed setting, or else the
+    /// game's own.
+    pub fn time_factor(&self, shell: &Shell) -> f32 {
+        self.environment.time_factor(clock_settings(shell))
+    }
+
     /// The game's weathers, by name.
     pub fn weathers(&self) -> Vec<String> {
         self.environment.names()

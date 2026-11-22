@@ -12,8 +12,9 @@ use std::rc::Rc;
 use noolith_data::game::combat::{ArmorFormula, BoneProtections, EntityCondition, Hit};
 use noolith_data::ini::Ini;
 
-/// How much faster than the real one the game's clock runs for bleeding and
-/// healing (Unreal's `TimeFactor`).
+/// How much faster than the real one the games' clock runs, as their
+/// alife.ltx has it (Unreal's fixed `TimeFactor`): the clock to wind bleeding
+/// and healing on by where the game's own isn't known.
 pub const TIME_FACTOR: f32 = 10.0;
 /// How often the clock is wound on (s): bleeding and healing are slow.
 const TICK: f32 = 0.25;
@@ -80,9 +81,10 @@ impl Health {
         self.died()
     }
 
-    /// `dt` real seconds go by (`TickComponent`): wounds bleed, health comes
-    /// back. True if it died of it.
-    pub fn update(&mut self, dt: f32) -> bool {
+    /// `dt` real seconds go by (`TickComponent`), with the game's clock running
+    /// `time_factor` times as fast: wounds bleed, health comes back. True if it
+    /// died of it.
+    pub fn update(&mut self, dt: f32, time_factor: f32) -> bool {
         if self.dead {
             return false;
         }
@@ -90,7 +92,7 @@ impl Health {
         if self.since < TICK {
             return false;
         }
-        self.condition.update(self.since * TIME_FACTOR);
+        self.condition.update(self.since * time_factor.max(0.0));
         self.since = 0.0;
         self.died()
     }
@@ -159,7 +161,7 @@ mod tests {
         assert_eq!(health.killer(), 0, "the actor shot it");
         // Dead, it dies no more.
         assert!(!health.apply_hit(&shot(5.0)));
-        assert!(!health.update(10.0));
+        assert!(!health.update(10.0, TIME_FACTOR));
     }
 
     #[test]
@@ -169,10 +171,24 @@ mod tests {
         health.apply_hit(&shot(0.2));
         let hurt = health.condition.health;
         // Less than a tick: nothing yet.
-        assert!(!health.update(0.1));
+        assert!(!health.update(0.1, TIME_FACTOR));
         assert_eq!(health.condition.health, hurt);
-        health.update(0.2);
+        health.update(0.2, TIME_FACTOR);
         assert!(health.condition.health < hurt, "it bled");
+    }
+
+    #[test]
+    fn a_faster_clock_bleeds_faster() {
+        let ini = game();
+        let bleed = |time_factor: f32| {
+            let mut health = Health::load(&ini, "stalker").expect("a stalker");
+            health.apply_hit(&shot(0.2));
+            let hurt = health.condition.health;
+            health.update(0.3, time_factor);
+            hurt - health.condition.health
+        };
+        let (game, faster) = (bleed(TIME_FACTOR), bleed(TIME_FACTOR * 6.0));
+        assert!(faster > game * 5.0, "{game} then {faster}");
     }
 
     #[test]
