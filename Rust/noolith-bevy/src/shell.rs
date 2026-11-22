@@ -12,8 +12,9 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use bevy::prelude::*;
+use noolith_data::texture_enhance::GpuTextureFn;
 use noolith_game::installs::{self, ConvertRequest};
-use noolith_game::progress::{LineKind, LogLevel, Progress};
+use noolith_game::progress::{LineKind, LoadTimes, LogLevel, Progress};
 use noolith_game::settings::Settings;
 
 use crate::AppState;
@@ -34,6 +35,8 @@ pub struct Shell {
     /// The folder of the converted games (`noolith.DataRoot`).
     pub data_root: PathBuf,
     pub progress: Arc<Progress>,
+    pub load_times: Arc<LoadTimes>,
+    gpu_textures: Option<Arc<GpuTextureFn>>,
     converting: Arc<AtomicBool>,
     notice: Notice,
     /// The games converted again before loading a level this session: once a
@@ -71,13 +74,15 @@ pub fn run_conversion(
     request: &ConvertRequest,
     folders: &[String],
     data_root: &Path,
+    gpu_textures: Option<Arc<GpuTextureFn>>,
     progress: &Progress,
 ) -> bool {
     let found = installs::detect(folders);
     match installs::select(target, &found) {
         Ok(selected) => selected.iter().fold(true, |all, install| {
             let out = data_root.join(install.name());
-            installs::convert_one(install, &out, request, progress) && all
+            installs::convert_one_with_gpu(install, &out, request, gpu_textures.clone(), progress)
+                && all
         }),
         Err(message) => {
             progress.log(LogLevel::Warning, &format!("Noolith: {message}"));
@@ -101,11 +106,15 @@ impl Shell {
             LogLevel::Info => info!("{line}"),
             LogLevel::Warning => warn!("{line}"),
         });
+        let load_times = Arc::new(LoadTimes::new());
+        load_times.set_enabled(settings.is_on("noolith.LoadTimes"));
         Shell {
             settings,
             settings_path,
             data_root,
             progress: Arc::new(progress),
+            load_times,
+            gpu_textures: None,
             converting: Arc::new(AtomicBool::new(false)),
             notice: Arc::new(Mutex::new(None)),
             converted_before_loading: HashSet::new(),
@@ -144,6 +153,11 @@ impl Shell {
         self.data_root.join(game)
     }
 
+    /// Supplies the GPU texture enhance callback (`gpu_textures.rs`).
+    pub fn set_gpu_textures(&mut self, gpu: Arc<GpuTextureFn>) {
+        self.gpu_textures = Some(gpu);
+    }
+
     /// Converts a game by name, a game folder or "all", in the background.
     /// False if a conversion is running already.
     pub fn convert(&self, target: &str, request: ConvertRequest) -> bool {
@@ -155,11 +169,23 @@ impl Shell {
         let target = target.to_owned();
         let folders = self.settings.game_folders().to_vec();
         let data_root = self.data_root.clone();
+        let gpu_textures = self
+            .settings
+            .is_on("noolith.GpuTextures")
+            .then(|| self.gpu_textures.clone())
+            .flatten();
         let progress = Arc::clone(&self.progress);
         let notice = Arc::clone(&self.notice);
         std::thread::spawn(move || {
             let _clear = clear;
-            if !run_conversion(&target, &request, &folders, &data_root, &progress) {
+            if !run_conversion(
+                &target,
+                &request,
+                &folders,
+                &data_root,
+                gpu_textures,
+                &progress,
+            ) {
                 report_to(
                     &notice,
                     &progress,
@@ -173,10 +199,23 @@ impl Shell {
 
     /// What the conversion's thread needs to run one where it is, for the
     /// loading screen's thread.
-    pub fn conversion_parts(&self) -> (Vec<String>, PathBuf, Arc<Progress>, Arc<AtomicBool>) {
+    #[allow(clippy::type_complexity)]
+    pub fn conversion_parts(
+        &self,
+    ) -> (
+        Vec<String>,
+        PathBuf,
+        Option<Arc<GpuTextureFn>>,
+        Arc<Progress>,
+        Arc<AtomicBool>,
+    ) {
         (
             self.settings.game_folders().to_vec(),
             self.data_root.clone(),
+            self.settings
+                .is_on("noolith.GpuTextures")
+                .then(|| self.gpu_textures.clone())
+                .flatten(),
             Arc::clone(&self.progress),
             Arc::clone(&self.converting),
         )
@@ -251,6 +290,9 @@ fn update_screen_lines(
     lines: Single<(Entity, &mut Node), With<ScreenLines>>,
     mut shown: Local<Vec<(String, Color)>>,
 ) {
+    shell
+        .load_times
+        .set_enabled(shell.settings.is_on("noolith.LoadTimes"));
     let (entity, mut node) = lines.into_inner();
     // The loading screen shows the task itself.
     let display = if *state.get() == AppState::Loading {

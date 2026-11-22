@@ -37,6 +37,7 @@ mod fog;
 mod game;
 mod game_menu;
 mod game_ui;
+mod gpu_textures;
 mod grass;
 mod hands;
 mod items;
@@ -85,6 +86,7 @@ use fog::FogPlugin;
 use game::{GamePlugin, StartWeapon};
 use game_menu::GameMenuPlugin;
 use game_ui::GameUiPlugin;
+use gpu_textures::GpuTexturesPlugin;
 use grass::GrassPlugin;
 use hands::HandsPlugin;
 use items::ItemsPlugin;
@@ -349,6 +351,7 @@ fn main() -> AppExit {
             TestRunPlugin,
         ))
         .add_plugins((
+            GpuTexturesPlugin,
             TorchPlugin,
             SoundPlugin,
             ModelsPlugin,

@@ -8,7 +8,7 @@
 use std::path::PathBuf;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use bevy::prelude::*;
 use noolith_data::conversion::DataState;
@@ -40,7 +40,10 @@ pub struct LevelChoice {
 type Outcome = (Result<LevelScene, String>, bool);
 
 #[derive(Resource)]
-struct LoadJob(Arc<Mutex<Option<Outcome>>>);
+struct LoadJob {
+    outcome: Arc<Mutex<Option<Outcome>>>,
+    started: Instant,
+}
 
 #[derive(Component)]
 struct LoadingScreen {
@@ -95,7 +98,10 @@ fn start_loading(
     let choice = choice.clone();
     let character = character.0.clone();
     let tried = shell.converted_before_loading.contains(&choice.game);
-    let (folders, data_root, progress, converting) = shell.conversion_parts();
+    let (folders, data_root, gpu_textures, progress, converting) = shell.conversion_parts();
+    let load_times = Arc::clone(&shell.load_times);
+    load_times.set_enabled(shell.settings.is_on("noolith.LoadTimes"));
+    let started = Instant::now();
     let result = Arc::new(Mutex::new(None));
     let out = Arc::clone(&result);
     std::thread::spawn(move || {
@@ -131,7 +137,14 @@ fn start_loading(
                     );
                 }
                 let request = ConvertRequest::steps(steps);
-                run_conversion(&choice.game, &request, &folders, &data_root, &progress);
+                run_conversion(
+                    &choice.game,
+                    &request,
+                    &folders,
+                    &data_root,
+                    gpu_textures.clone(),
+                    &progress,
+                );
                 converting.store(false, Ordering::SeqCst);
                 converted = true;
                 if installs::data_status(&choice.game_dir, true).state == DataState::Outdated {
@@ -148,10 +161,33 @@ fn start_loading(
             }
         }
         let task = progress.begin(&format!("Loading {}", choice.level));
+        let stage_clock: Mutex<(String, Instant)> = Mutex::new((String::new(), Instant::now()));
         let update = |stage: &str, done: usize, total: usize| {
+            if load_times.is_enabled()
+                && let Ok(mut guard) = stage_clock.lock()
+                && guard.0 != stage
+            {
+                let now = Instant::now();
+                if !guard.0.is_empty() {
+                    load_times.add(
+                        &format!("stage {}", guard.0),
+                        now.duration_since(guard.1).as_secs_f64(),
+                    );
+                }
+                *guard = (stage.to_owned(), now);
+            }
             progress.update(task, stage, done as i64, total as i64);
         };
         let level = scene::load(&choice.game_dir, &choice.level, character.as_ref(), &update);
+        if load_times.is_enabled()
+            && let Ok(guard) = stage_clock.lock()
+            && !guard.0.is_empty()
+        {
+            load_times.add(
+                &format!("stage {}", guard.0),
+                guard.1.elapsed().as_secs_f64(),
+            );
+        }
         match &level {
             Ok(scene) => progress.end(
                 task,
@@ -170,7 +206,10 @@ fn start_loading(
             *out = Some((level.map_err(|error| error.to_string()), converted));
         }
     });
-    commands.insert_resource(LoadJob(result));
+    commands.insert_resource(LoadJob {
+        outcome: result,
+        started,
+    });
 }
 
 /// The screen: a dark field, the level's name, and at the bottom the stage, a
@@ -297,12 +336,18 @@ fn finish_loading(
     mut shell: ResMut<Shell>,
     mut next: ResMut<NextState<AppState>>,
 ) {
-    let Some((level, converted)) = job.0.lock().ok().and_then(|mut out| out.take()) else {
+    let Some((level, converted)) = job.outcome.lock().ok().and_then(|mut out| out.take()) else {
         return;
     };
+    let wall = job.started.elapsed().as_secs_f64();
     commands.remove_resource::<LoadJob>();
     if converted {
         shell.converted_before_loading.insert(choice.game.clone());
+    }
+    if shell.load_times.is_enabled() {
+        shell
+            .load_times
+            .log_and_reset(&shell.progress, &format!("Loading {}", choice.level), wall);
     }
     match level {
         Ok(scene) => {
