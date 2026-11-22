@@ -29,9 +29,10 @@ use std::fs;
 use std::path::Path;
 
 use noolith_data::game::anomaly::{ZoneKind, zone_kind_of};
+use noolith_data::game::server_entities::read_level_changer_state;
 use noolith_data::game::server_entities::{ZoneSpawnState, read_zone_spawn_state};
 use noolith_data::ini::Ini;
-use noolith_data::level_spawn::{SpawnObject, read_level_spawn};
+use noolith_data::level_spawn::{SpawnObject, read_level_spawn, xray_angles_to_unreal};
 
 use crate::environment::config_dir;
 use crate::physics::{HangingLampState, PhysicObjectState, ShellSettings};
@@ -309,16 +310,52 @@ pub fn read(root: &Path, level: &str) -> Option<LevelSpawn> {
     let config = system
         .is_file()
         .then(|| Ini::load_file(&system.to_string_lossy()));
-    Some(sort(&objects, level, config.as_ref(), |key| {
+    let mut spawn = sort(&objects, level, config.as_ref(), |key| {
         root.join(format!("{key}.nmesh")).is_file()
-    }))
+    });
+    if spawn.player_start.is_none() {
+        spawn.player_start = arrival(root, level);
+    }
+    Some(spawn)
+}
+
+/// Where the player arrives on a level that has no start of its own (an
+/// underground level, entered only from another): the spot a level changer
+/// on another level of the game takes the player to. The first such changer
+/// by its level's name, for the same start each time.
+pub fn arrival(root: &Path, level: &str) -> Option<PlayerStart> {
+    let mut levels: Vec<_> = fs::read_dir(root.join("levels"))
+        .ok()?
+        .flatten()
+        .map(|entry| entry.path())
+        .collect();
+    levels.sort();
+    levels.iter().find_map(|folder| {
+        let bytes = fs::read(folder.join("level.spawn")).ok()?;
+        read_level_spawn(&bytes)
+            .iter()
+            .filter(|object| object.section.to_lowercase().starts_with("level_changer"))
+            .find_map(|object| changer_start(object, level))
+    })
+}
+
+/// The player's start a level changer gives, if it leads to `level`.
+fn changer_start(object: &SpawnObject, level: &str) -> Option<PlayerStart> {
+    let changer = read_level_changer_state(&object.state, object.version)?;
+    if !changer.level.eq_ignore_ascii_case(level) {
+        return None;
+    }
+    let m = xray_angles_to_unreal(&changer.next_angles, &changer.next_position);
+    Some(PlayerStart {
+        position: [m[9], m[10], m[11]],
+        yaw: m[1].atan2(m[0]).to_degrees(),
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use noolith_data::ini::NoFiles;
-    use noolith_data::level_spawn::xray_angles_to_unreal;
 
     fn object(section: &str, strings: &[&str], position: [f32; 3]) -> SpawnObject {
         SpawnObject {

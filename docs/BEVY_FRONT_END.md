@@ -492,7 +492,9 @@ a GPU without ray tracing, or to compare the two.
 
 `--camera <x,y,z,yaw,pitch>` starts the player flying, its eyes at a place in the game's own
 space (metres, y up), turned to the right and up by degrees. Without it, the player stands at
-the level's player start, or on the ground nearest the middle of a level that has none.
+the level's player start. A level without one (one entered only from another, such as
+jupiter_underground) starts where a level changer on another level of the game brings the
+player; failing that, on the ground nearest the middle of the level.
 
 `--screenshot <file.png>` saves a screenshot of the level (or of the menu, with no level
 given) some seconds after it shows, once no shader is still compiling, and quits;
@@ -613,8 +615,7 @@ Solari is still experimental, so some of what's missing is Bevy's and some is th
   its lighting gives every surface.
 - **Other textures:** volume textures aren't drawn.
 - **Sun blockers:** the hulls X-Ray puts over underground levels to keep the sun out (their
-  "NO SUN" boxes) are drawn, and stood on: a level without a player start in its
-  level.spawn (jupiter_underground) puts the player on the ground nearest its middle from
-  above, which is the hull's top.
+  "NO SUN" boxes) are drawn, and can be stood on: a player who lands on the level from above
+  (a level with no start and no level changer leading to it) lands on the hull's top.
 - **Memory:** meshes are kept in both Bevy's main world and its render world, which doubles
   what they take.

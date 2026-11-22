@@ -321,9 +321,85 @@ pub fn read_zone_spawn_state(
     read().is_ok()
 }
 
+/// Where a level changer takes the player: the level and its spot
+/// (`CSE_ALifeLevelChanger`).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct LevelChangerState {
+    /// X-Ray space (metres).
+    pub next_position: [f32; 3],
+    /// X-Ray's angles (radians: pitch, yaw, roll).
+    pub next_angles: [f32; 3],
+    /// The level it leads to, such as "jupiter_underground".
+    pub level: String,
+    /// The named point on it (`level_point_to_change`), if any.
+    pub point: String,
+}
+
+/// `CSE_ALifeLevelChanger::STATE_Read` (xrServer_Objects_ALife.cpp), from a
+/// spawn object's own data. `None` for data that ends too early, or a changer
+/// older than version 34, which keeps no spot.
+pub fn read_level_changer_state(data: &[u8], version: u16) -> Option<LevelChangerState> {
+    if version < 34 {
+        return None;
+    }
+    let read = || -> Result<LevelChangerState, ShapeError> {
+        let mut r = ByteReader::new(data);
+        // `CSE_ALifeSpaceRestrictor`: the object, its shapes and its restrictor type.
+        read_alife_object_state(&mut r, version, &mut AlifeObjectState::default())?;
+        read_shapes(&mut r)?;
+        if version > 74 {
+            r.u8()?;
+        }
+        let mut out = LevelChangerState::default();
+        r.u16()?; // the next game vertex
+        r.u32()?; // the next level vertex
+        out.next_position = [r.f32()?, r.f32()?, r.f32()?];
+        out.next_angles = if version <= 53 {
+            [0.0, r.f32()?, 0.0]
+        } else {
+            [r.f32()?, r.f32()?, r.f32()?]
+        };
+        out.level = r.string_z();
+        out.point = r.string_z();
+        Ok(out)
+    };
+    read().ok()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_level_changer() {
+        // Version 128: the object (as the zone's below, no custom data), no shapes,
+        // a restrictor type; then the next vertices, the spot and its angles, and
+        // the level and point.
+        let mut data = Vec::new();
+        data.extend_from_slice(&7u16.to_le_bytes());
+        data.extend_from_slice(&1.5f32.to_le_bytes());
+        data.extend_from_slice(&1u32.to_le_bytes());
+        data.extend_from_slice(&1234u32.to_le_bytes());
+        data.extend_from_slice(&0u32.to_le_bytes());
+        data.push(0);
+        data.extend_from_slice(&u32::MAX.to_le_bytes());
+        data.extend_from_slice(&u32::MAX.to_le_bytes());
+        data.push(0);
+        data.push(3);
+        data.extend_from_slice(&5u16.to_le_bytes());
+        data.extend_from_slice(&77u32.to_le_bytes());
+        for f in [10.0f32, -2.0, 30.5, 0.0, 1.25, 0.0] {
+            data.extend_from_slice(&f.to_le_bytes());
+        }
+        data.extend_from_slice(b"jupiter_underground\0start\0\x01");
+        let changer = read_level_changer_state(&data, 128).expect("a level changer");
+        assert_eq!(changer.next_position, [10.0, -2.0, 30.5]);
+        assert_eq!(changer.next_angles, [0.0, 1.25, 0.0]);
+        assert_eq!(changer.level, "jupiter_underground");
+        assert_eq!(changer.point, "start");
+        assert!(read_level_changer_state(&data[..20], 128).is_none());
+        assert!(read_level_changer_state(&data, 33).is_none());
+    }
 
     #[test]
     fn a_call_of_pripyat_zone() {
