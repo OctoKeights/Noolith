@@ -87,7 +87,7 @@ Lines are those of the Unreal files on `unreal-last`, headers included.
 | `NoolithAssetSubsystem` | 1,384 | Where converted data is; the game picked; what to convert before a level loads; textures, materials and meshes loaded and cached | `noolith-game::installs`, `loading.rs` (done); asset caches with the level | 1, 2 |
 | `NoolithConversion`, `NoolithProgress` | 1,194 | Installs found (GOG, Steam, Epic, folders added); converting in the background; progress and time estimates | `noolith-game::installs`, `::progress`, `shell.rs` (done; `FNoolithLoadTimes` and `RunOnGameThread` when a stage needs them) | 1 |
 | `NoolithSettings` | 166 | Noolith's settings, saved | `noolith-game::settings`: `Settings.ini` in the user's settings folder (done) | 1 |
-| `NoolithMenuGameMode`, `NoolithLevelMenu`, `NoolithDebugHUD` | 918 | Noolith's own menu (Play, Install, Settings, Quit); the level picker; textures on screen | `menu.rs`, `ui.rs`, `level.rs`'s corner, `noolith-game::games` (done but for the picker's drop-down and the games' own main menus, stage 7); textures on screen with the console | 1, 9 |
+| `NoolithMenuGameMode`, `NoolithLevelMenu`, `NoolithDebugHUD` | 918 | Noolith's own menu (Play, Install, Settings, Quit); the level picker; textures on screen | `menu.rs`, `ui.rs`, `level.rs`'s corner, `noolith-game::games` (done, with each game's own Main menu button on Play; the picker's drop-down left out as Play lists the levels); textures on screen with the console | 1, 7, 9 |
 | `NoolithLoadingScreen`, `NoolithTestBootstrap`, `NoolithGameMode` | 642 | The loading screen; the level chosen at start (command line, menu) | `loading.rs`, the app's states in `main.rs` (done; the test models and commands with the tools) | 1, 9 |
 | `NoolithLevelActor`, `NoolithMeshLoader`, `NoolithTextureLoader`, `NoolithMeshInfo` | 2,471 | A level from `level.json`: cells, trees, collision, lights, `level.spawn` props and player start, static particles, zones | `noolith-game::spawn`, `::collision`, `scene.rs`, `level.rs` (cells, trees, their materials, lamps, grass, props, player start and collision done; static particles to come) | 2 |
 | `NoolithMaterialBuilder` | 1,088 | The base materials: opaque, masked, foliage, terrain (four detail textures by mask), water, glass, grass, sky, particles | `noolith-game::materials`, `materials.rs` and `shaders/` (done for the level's surfaces and the sky; particles in stage 8, the torch's light in stage 4) | 2 |
@@ -99,14 +99,14 @@ Lines are those of the Unreal files on `unreal-last`, headers included.
 | `NoolithPhysics` | 894 | Bone physics from `physics.json`; physic objects, doors, hanging lamps | `noolith-game::physics`, `physics.rs`, on Avian (done but for breaking joints and the game materials' friction) | 3 |
 | `NoolithCharacter` | 897 | First-person walking, jumping, crouching, sprinting, flying, noclip; held until the level is built | `noolith-game::player`, `player.rs` (done; its hands with theirs) | 4 |
 | `NoolithPlayerHud` | 473 | The hands and the item in them, playing the core's motions | `hands.rs` (done, the shot's flash of light too; its flame, smoke and shells with the particles, stage 8) | 4 |
-| `NoolithItems` | 388 | Items lying in the level, picked up and dropped | `items.rs` (the level's own, picked up: done; dropped and thrown-out ones with the UI and the anomalies, stages 7 and 6) | 4 |
+| `NoolithItems` | 388 | Items lying in the level, picked up and dropped | `items.rs` (done: the level's own, picked up, thrown out by anomalies, and dropped from the inventory) | 4, 6, 7 |
 | `NoolithCombat` | 512 | The health of people and monsters; bullets flown as traces; deaths | `noolith-game::bullets`, `bullets.rs` (the bullets, done); `noolith-game::health`, `people.rs` (the health and the deaths, done) | 4 |
 | `NoolithSound` | 936 | Decoded `.ogg` as 3D sounds; footsteps; reverb from `level.snd_env` or the space around | `noolith-game::sound`, `::reverb`, `sound.rs` (done; the reverb is Noolith's own, as Bevy's audio has none) | 5 |
-| `NoolithScripting`, `NoolithScriptEngine` (NoolithScript) | 2,790 | The script engine per game; a new game at level load; the actor's binder every frame; the weapon, hands and UI through the engine | `scripts.rs`, on `noolith-script` (LuaJIT in the build): the engine, the new game and the actor done; the UI with stage 7 | 6 |
+| `NoolithScripting`, `NoolithScriptEngine` (NoolithScript) | 2,790 | The script engine per game; a new game at level load; the actor's binder every frame; the weapon, hands and UI through the engine | `scripts.rs`, on `noolith-script` (LuaJIT in the build): done (with `game_ui`) | 6, 7 |
 | `NoolithScriptEffects` | 389 | The scripts' `sound_object` and `particles_object` | `noolith-game::script_sounds`, `script_effects.rs` (the sounds and the post-process effectors: done; the particles with stage 8) | 6 |
 | `NoolithPopulation`, `NoolithServerEntities` | 1,200 | The game's config and characters; A-Life objects online as models walking the level graph | `people.rs` (online, walking, the dead as corpses, their health: done) | 6 |
 | `NoolithAnomalies` | 881 | Zones with their particles, sounds, lights and blowouts | `anomalies.rs` (the zones, what they do to the player and to what else is in them, sounds, lights, the visual zones' models: done; particles with stage 8) | 6 |
-| `NoolithGameUi` | 1,544 | X-Ray's UI drawn from the core's draw list; mouse and keys; videos; saved games; the games' main menu, HUD, PDA, inventory | `game_ui` | 7 |
+| `NoolithGameUi` | 1,544 | X-Ray's UI drawn from the core's draw list; mouse and keys; videos; saved games; the games' main menu, HUD, PDA, inventory | `noolith-game::game_ui`, `game_ui/` (done) | 7 |
 | `NoolithParticles`, `NoolithGpuParticles`, `NoolithParticles.usf` | 3,629 | `particles.xr` effects simulated on the GPU (or the CPU) and drawn as sprites | `particles`: the core's CPU simulation first, then a compute shader | 8 |
 | `NoolithGpuTextures`, `NoolithTextures.usf` | 520 | The converter's texture enhance pass on the GPU | the CPU path in the core; a compute shader later | 9 |
 | `NoolithTestRunner`, `NoolithTestLevelBuilder` | 867 | `noolith.Test`: convert, load, screenshot, commands, quit, for unattended checks | `--test` options; a console | 9 |
@@ -409,15 +409,59 @@ When the game no longer needs the comparisons with the C++, the C++ core goes (S
     `FullscreenMaterial`): double vision, grey, a colour's gain and offset, and noise.
     Their blur and colour maps aren't drawn, and a deferred stop doesn't fade out. On
     Zaton's start the PDA's new-objective chime plays.
-  - Still to come: talking to them and searching the dead (stage 7), bullets hitting the
-    player (when the people shoot), and the scripts' particles (stage 8).
+  - Still to come: bullets hitting the player (when the people shoot), and the scripts'
+    particles (stage 8).
   - The people's models are read on worker threads the first time one comes online
     (`RuntimeModels::ask`), where Unreal read them on the game's thread, a hitch of 80 to
     370 ms each: until its model is there, one coming online waits, and the frames go on.
     On Zaton's start four are read at once in some 1.2 s.
-  - Until the games' UI is drawn (stage 7), the keys don't go through it: the weapon's keys
-    reach the actor by the game's default bindings, and the inventory, PDA and the rest
-    don't open (they'd take the keys, unseen).
+- **Stage 7, the game's UI (22 November):**
+  - In the core (`noolith-game::game_ui`, `noolith-script::game_host`, `noolith-data::texture`):
+    `build_quad_batches` turns the UI core's `DrawQuad` list (`1024x768` UI space) into vertex
+    and index buffers grouped by texture, blend mode and scissor rectangle, with 90-degree UV
+    quarter-turns, clockwise quad rotation, mirrored whole-texture UVs and sRGB-to-linear vertex
+    colours; `scissor_pixels` clips to the camera's viewport; `parse_console_command` and
+    `new_game_level` decode the menus' `start`, `save`, `load`, `load_last_save`, `disconnect`
+    and `quit` commands; `usable_in_view` picks the person, corpse, stash or scripted prop in
+    front of the eye (`PersonInView`); `MenuMusic` and `DeathMenuTimer` run the main menu's
+    tracks and the four-second wait after death; `GameHost` reads `.ntex` header sizes and
+    restores saved game dates.
+  - Drawing and video (`game_ui/render.rs`, `shaders/game_ui.wesl`, the port of
+    `SNoolithGameUi`): a single render pass over the active camera (`Core2d` on the launcher,
+    `Core3d` over the tone-mapped level, right before Bevy's own `ui_pass` so Noolith's loading
+    screen, settings overlay and status lines stay on top), with normal and additive
+    (`hud\add-alpha`) blending, hardware scissor rects, `.ntex` UI atlases and bitmap fonts,
+    `$white`, and Theora `.ogm` (and `#alpha.ogm`) surfaces decoded into dynamic `Image`s,
+    looping on menus and holding the final frame on `CUISequencer` tutorial films.
+  - Menus, HUD, dialogs, input and saved games (`game_ui/mod.rs`, `scripts.rs`, `menu.rs`,
+    `game_menu.rs`, the port of `UNoolithGameUiSubsystem`):
+    - Each scripted game on Play has a **Main menu** button that starts its scripts without a
+      level and opens its `MAIN_MNU` (`ui_main_menu.script`), hiding Noolith's launcher, playing
+      its menu music (`<track>.ogg` or split `<track>_l`/`_r.ogg`), and saving its options and
+      key bindings to `User/<game>/user.ltx`. Quit returns to Noolith's launcher.
+    - In a scripted level, `Escape` opens the game's own pause menu over the paused level
+      (pausing scripts, A-Life, the actor, the weather's clock and Avian's `Time<Physics>`),
+      while `F10` and the corner's **Settings** button open Noolith's own path-tracing and
+      picture settings (`Escape` still opens them in a level with no scripts). Death opens the
+      game's menu after four seconds.
+    - Saved games (`Saves/<game>/*.scop` or `*.sav`, plus `F5` quick-save and `F9` quick-load)
+      save and restore the level, where the player's feet stand and look, the game's date, time
+      of day, weather and difficulty, the actor's inventory and condition, and the levels'
+      items.
+    - Over a level, the HUD (health, stamina, ammo, crosshair, scope overlay hiding the hands,
+      pick-up icon and use tips), inventory (`I`, with items thrown out spawned into the level),
+      PDA (`P`), talk, trade, corpse and stash search (`F` before floor item pick-up), scripted
+      `use_object` callbacks, and `game.start_tutorial` sequences run with `1024x768` mouse,
+      wheel, DIK key press/release/hold and text input, unlocking the cursor while a menu or
+      dialog is open.
+  - Checked by CI: headless Bevy tests (`game_ui/tests.rs`, `game_ui/render.rs`) run a scripted
+    `MAIN_MNU` through LuaJIT into `GameUiDrawList`, start a new game on `Enter`, round-trip a
+    `.scop` saved game across pose, inventory and world items, pause and unpause
+    `Time<Physics>`, and open the menu four seconds after death.
+  - **Try:** on Play, click **Main menu** beside `cop_original` (its background video, music,
+    Options and New game), or in Zaton press `I` for the inventory, `P` for the PDA, `F` to
+    talk to stalkers at Skadovsk or search a body or stash, `F5` and `F9` to quick-save and
+    quick-load, `Escape` for the game's pause menu, and `F10` for Noolith's settings.
 
 ## Running it
 
@@ -440,13 +484,15 @@ The game opens on Noolith's menu:
 - **Install games** lists the games found through GOG, Steam and Epic. A game they don't know
   (Anomaly, a copy installed by hand) is added with the folder box. Convert converts it in
   the background, with its progress in the top-left corner.
-- **Play** lists every converted level by game.
+- **Play** lists every converted level by game, with a **Main menu** button beside each game
+  that has scripts to open the game's own main menu.
 - **Settings** has Noolith's settings, saved as they change: among them path tracing, eye
   adaptation and exposure, the picture's finish (bloom, sharpening, saturation and contrast),
   the field of view, the volumes, and the game's scripts and A-Life.
-- In a level, Escape opens the settings over it, and Escape again (or Back to the game) closes
-  them: what changed is drawn from where you are. The corner's Main menu button, or Main menu
-  in the settings, goes back.
+- In a level, `Escape` opens the game's own pause menu (Save, Load, Options, Quit), and `F10`
+  (or the corner's **Settings** button; `Escape` too in a level without scripts) opens Noolith's
+  settings over the level: what changed is drawn from where you are. The corner's **Launcher**
+  button goes straight back to Noolith's menu.
 
 Converted games are kept in the nearest `ConvertedData` folder above the program or the
 current folder: the repository's own, when it runs from here. With none, they go to
@@ -477,15 +523,18 @@ game's own systems took of a frame, what the GPU and the renderer spent on each 
 
 Controls:
 
-- The mouse looks round (the game holds the cursor; Escape lets it go, with the settings).
+- The mouse looks round (the game holds the cursor; menus and dialogs let it go).
 - `W` `A` `S` `D` walk, `Shift` sprints, `Space` jumps and `Ctrl` crouches.
 - `F2` flies and lands again: `Space` or `E` up, `Ctrl` or `Q` down, `Shift` faster. `F3`
   flies through walls. (They stand in for Unreal's `noolith.Fly` and `noolith.Noclip` until
   the console is ported.)
 - `L` switches the torch.
-- The weapon's keys are the game's own defaults (`configs/default_controls.ltx`): `1` to `6`
-  take a slot's weapon out or put it away, the left mouse button fires, the right aims, `R`
-  reloads, `9` and `0` change the fire mode. `F` picks up the item you look at.
+- The game's keys follow `configs/default_controls.ltx` and any bindings saved in `user.ltx`:
+  `1` to `6` take a slot's weapon out or put it away, the left mouse button fires, the right
+  aims, `R` reloads, `9` and `0` change the fire mode, `I` opens the inventory, `P` opens the
+  PDA, `F` talks, searches a body or stash, or picks up the item you look at, `F5` quick-saves,
+  `F9` loads the latest save, `Escape` opens the game's pause menu, and `F10` opens Noolith's
+  settings.
 
 `--raster` draws with Bevy's ordinary lighting and shadow maps in place of Solari. Use it on
 a GPU without ray tracing, or to compare the two.

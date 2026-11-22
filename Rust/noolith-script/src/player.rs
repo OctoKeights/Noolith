@@ -647,12 +647,19 @@ impl PlayerGame {
         std::mem::take(&mut *self.dropped.borrow_mut())
     }
 
-    /// `SetWorldLevel`: sets the level whose items are lying about.
+    /// `SetWorldLevel`: sets the level whose items are lying about, queuing any
+    /// previously dropped items on this level for the front end to spawn.
     pub fn set_world_level(&self, level: &str) {
-        self.world
-            .borrow_mut()
-            .set_level(&noolith_data::text::lower(level));
-        self.dropped.borrow_mut().clear();
+        let mut world = self.world.borrow_mut();
+        world.set_level(&noolith_data::text::lower(level));
+        let restored: Vec<u32> = world
+            .items()
+            .iter()
+            .filter(|w| w.spawn_key.is_empty())
+            .map(|w| w.id)
+            .collect();
+        drop(world);
+        *self.dropped.borrow_mut() = restored;
         self.pickup_candidate.set(0);
     }
 

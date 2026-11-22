@@ -39,8 +39,8 @@ use crate::game_menu::GameMenu;
 use crate::items::ItemsFrame;
 use crate::loading::LevelChoice;
 use crate::people::People;
-use crate::player::{Player, PlayerMoves};
-use crate::scripts::{self, Scripts, ScriptsFrame};
+use crate::player::Player;
+use crate::scripts::{self, Scripts};
 use crate::shell::Shell;
 use crate::sound::{ActiveSoundGame, PlaySound, SoundOf};
 use crate::test_run::TestRun;
@@ -118,19 +118,8 @@ impl Plugin for GameUiPlugin {
             .add_systems(
                 Update,
                 open_game_main_menu
-                    .before(GameUiCommands)
+                    .before(tick_game_ui)
                     .run_if(in_state(AppState::Menu)),
-            )
-            .add_systems(
-                Update,
-                run_pending_commands
-                    .in_set(GameUiCommands)
-                    .before(PlayerMoves)
-                    .before(ScriptsFrame)
-                    .before(GameFrame)
-                    .run_if(|state: Res<State<AppState>>| {
-                        matches!(state.get(), AppState::Menu | AppState::Playing)
-                    }),
             )
             .add_systems(
                 Update,
@@ -141,7 +130,8 @@ impl Plugin for GameUiPlugin {
             )
             .add_systems(
                 Update,
-                tick_game_ui
+                (tick_game_ui, run_pending_commands.in_set(GameUiCommands))
+                    .chain()
                     .after(ItemsFrame)
                     .run_if(|state: Res<State<AppState>>| {
                         matches!(state.get(), AppState::Menu | AppState::Playing)
@@ -401,6 +391,7 @@ fn load_saved_game(
             game_res.player.set_actor_json(None, &saved.actor);
         }
         game_res.player.set_world_json(&saved.world);
+        game_res.player.set_world_level(&saved.level);
     }
 
     let feet = space::position([
@@ -982,3 +973,6 @@ fn cleanup_playing_ui(
     *paused = GamePaused(false);
     sync_physics_pause(&mut physics_time, false);
 }
+
+#[cfg(test)]
+mod tests;

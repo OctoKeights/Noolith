@@ -432,6 +432,15 @@ fn prepare_scripts(world: &mut World, mut frames: Local<u32>) {
 /// on. The scripts are started here if the level loaded before they could
 /// be.
 fn bring_actor(world: &mut World) {
+    if matches!(
+        *world.resource::<NextState<AppState>>(),
+        NextState::Pending(_)
+    ) || world
+        .get_non_send::<Scripts>()
+        .is_some_and(|scripts| scripts.actor)
+    {
+        return;
+    }
     let placed = {
         let mut players = world.query::<(&Player, &Transform)>();
         players
@@ -443,13 +452,13 @@ fn bring_actor(world: &mut World) {
     let Some((position, direction)) = placed else {
         return;
     };
-    let saved = world.remove_resource::<LoadedSave>();
     if !world.resource::<ScriptsTried>().0 {
         world.resource_mut::<ScriptsTried>().0 = true;
         if let Some(scripts) = prepare(world) {
             world.insert_non_send(scripts);
         }
     }
+    let saved = world.remove_resource::<LoadedSave>();
     let (weathers, weather, time_of_day) = match world.get_resource::<LevelEnvironment>() {
         Some(environment) => (
             environment.weathers(),
