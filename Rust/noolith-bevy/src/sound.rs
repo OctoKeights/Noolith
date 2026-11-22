@@ -286,19 +286,23 @@ struct LevelStatics {
     reach: HashMap<String, Option<f32>>,
 }
 
+/// How far a sound is heard, without decoding it: X-Ray's distances are in the
+/// comment at the file's start.
+fn reach_of(reach: &mut HashMap<String, Option<f32>>, game: &Path, sound: &str) -> Option<f32> {
+    *reach.entry(sound.to_owned()).or_insert_with(|| {
+        let mut start = Vec::new();
+        File::open(game.join(sound_file(sound)))
+            .ok()?
+            .take(64 * 1024)
+            .read_to_end(&mut start)
+            .ok()?;
+        Some(read_ogg_params(&start).max_dist)
+    })
+}
+
 impl LevelStatics {
-    /// How far a sound is heard, without decoding it: X-Ray's distances are
-    /// in the comment at the file's start.
     fn reach(&mut self, game: &Path, sound: &str) -> Option<f32> {
-        *self.reach.entry(sound.to_owned()).or_insert_with(|| {
-            let mut start = Vec::new();
-            File::open(game.join(sound_file(sound)))
-                .ok()?
-                .take(64 * 1024)
-                .read_to_end(&mut start)
-                .ok()?;
-            Some(read_ogg_params(&start).max_dist)
-        })
+        reach_of(&mut self.reach, game, sound)
     }
 }
 
@@ -788,14 +792,31 @@ fn static_sounds(
         }
     }
     let game = &choice.game_dir;
-    let is_playing = |index: usize| statics.playing[index].is_some();
-    let length = |sound: &str| {
+    let positions: Vec<Vec3> = statics
+        .sounds
+        .sounds()
+        .iter()
+        .map(|s| space::from_xray_position(s.position))
+        .collect();
+    let LevelStatics {
+        sounds: static_sounds,
+        playing,
+        reach,
+    } = statics;
+    let is_playing = |index: usize| playing[index].is_some();
+    let length = |index: usize, sound: &str| {
+        // Out-of-hearing sounds wait without being read and Vorbis-decoded on
+        // the main thread.
+        let max_dist = reach_of(reach, game, sound)?;
+        if positions[index].distance(ears) > max_dist {
+            return None;
+        }
         let sound = sounds.load(game, sound).ok().flatten()?;
         Some(sound.seconds())
     };
     let volume_setting =
         shell.settings.get("noolith.SoundVolume") * shell.settings.get("noolith.AmbientVolume");
-    for command in statics.sounds.update(now, game_ms, is_playing, length) {
+    for command in static_sounds.update(now, game_ms, is_playing, length) {
         let (index, looped) = match command {
             StaticCommand::Stop { index } => {
                 if let Some(entity) = statics.playing[index].take() {

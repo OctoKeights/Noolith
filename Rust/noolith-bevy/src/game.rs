@@ -108,9 +108,14 @@ fn open_game(world: &mut World) {
 }
 
 /// Leaving the level lets go of the trigger.
-fn leave_level(game: Option<NonSend<Game>>, mut frame: ResMut<WeaponFrame>) {
+fn leave_level(
+    game: Option<NonSend<Game>>,
+    scripts: Option<NonSend<Scripts>>,
+    mut frame: ResMut<WeaponFrame>,
+) {
+    let core = scripts.as_deref().map(|scripts| scripts.engine.core());
     if let Some(game) = game {
-        game.player.release_weapon(None);
+        game.player.release_weapon(core);
     }
     frame.0 = WeaponFrameOut::default();
 }
@@ -118,8 +123,10 @@ fn leave_level(game: Option<NonSend<Game>>, mut frame: ResMut<WeaponFrame>) {
 /// The keys and the mouse's buttons pressed and let go, as X-Ray's
 /// `IInputReceiver` gets them. Noolith's menu takes them while it's open
 /// (and the trigger is let go), and an unattended run has none.
+#[allow(clippy::too_many_arguments)]
 fn poll_keys(
     game: Option<NonSend<Game>>,
+    scripts: Option<NonSend<Scripts>>,
     keyboard: Res<ButtonInput<KeyCode>>,
     mouse: Res<ButtonInput<MouseButton>>,
     menu: Res<GameMenu>,
@@ -128,14 +135,15 @@ fn poll_keys(
     input: Res<PlayerInput>,
 ) {
     let Some(game) = game else { return };
+    let core = scripts.as_deref().map(|scripts| scripts.engine.core());
     // The scripts' scenes take the player's keys (`level.disable_input`).
     if menu.open || test.is_some() || !input.enabled {
         if (menu.open && menu.is_changed()) || (!input.enabled && input.is_changed()) {
-            game.player.release_weapon(None);
+            game.player.release_weapon(core);
         } else if !menu.open {
             // The command line holds the trigger or aims (a weapon taken in
             // hand lets go of both, so they are held again each frame).
-            let actor = game.player.actor_for(None);
+            let actor = game.player.actor_for(core);
             if start.fire {
                 actor.borrow_mut().weapon_key("wpn_fire", true);
             }
@@ -155,7 +163,7 @@ fn poll_keys(
                 .map(|&button| keys::dik_of_button(button)),
         );
     for dik in released.filter(|&dik| dik != 0) {
-        game.player.game_key(None, dik, false);
+        game.player.game_key(core, dik, false);
     }
     let pressed = keyboard
         .get_just_pressed()
@@ -166,7 +174,7 @@ fn poll_keys(
                 .map(|&button| keys::dik_of_button(button)),
         );
     for dik in pressed.filter(|&dik| dik != 0) {
-        game.player.game_key(None, dik, true);
+        game.player.game_key(core, dik, true);
     }
 }
 
@@ -220,7 +228,14 @@ fn update_actor(
         crouch: player.rules.crouched,
         accelerated: motion.running || motion.sprinting,
     };
-    let out = game.update_weapon(core, dt, xray(eye), player.rules.view(), shooter, 0.0);
+    let view_fov = cameras
+        .iter()
+        .find_map(|projection| match projection {
+            Projection::Perspective(perspective) => Some(perspective.fov.to_degrees()),
+            _ => None,
+        })
+        .unwrap_or(0.0);
+    let out = game.update_weapon(core, dt, xray(eye), player.rules.view(), shooter, view_fov);
     for sound in &out.sounds {
         // The player's own weapon: in the head.
         sounds.write(PlaySound {

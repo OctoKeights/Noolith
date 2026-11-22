@@ -49,6 +49,7 @@ use crate::models::{
     self, AnimatedModel, Animates, ModelAssets, Placing, RuntimeModel, RuntimeModels,
 };
 use crate::player::{Player, follow_player};
+use crate::scripts::Scripts;
 use crate::shell::Shell;
 use crate::{AppState, space};
 
@@ -274,6 +275,7 @@ fn spawn_model(
 fn sync_hands(
     mut commands: Commands,
     game: Option<NonSend<Game>>,
+    scripts: Option<NonSend<Scripts>>,
     frame: Res<WeaponFrame>,
     choice: Res<LevelChoice>,
     shell: Res<Shell>,
@@ -287,13 +289,14 @@ fn sync_hands(
     (time, players): (Res<Time>, Query<&Player>),
 ) {
     let Some(game) = game else { return };
+    let core = scripts.as_deref().map(|scripts| scripts.engine.core());
     let hands = &mut *hands;
     let mut hud = game.player.hud().borrow_mut();
     let current: Option<Rc<HudItemDesc>> = hud.current().filter(|_| hud.visible()).cloned();
     // level.show_weapon(false) is a scene the scripts play without the hands,
     // and the scope's picture over the screen hides them too
     // (CWeapon::need_renderable). Their motions still run their course.
-    let hidden = !PlayerGame::weapon_shown(None) || frame.0.scope_shown;
+    let hidden = !PlayerGame::weapon_shown(core) || frame.0.scope_shown;
     let settings = level::draw_settings(&shell, *rendering);
     if hands.drawn_with != Some(settings) {
         // Drawn another way now: made again with the level's new materials.

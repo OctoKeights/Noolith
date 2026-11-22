@@ -361,13 +361,14 @@ impl StaticSounds {
 
     /// What to start and stop at a time (`now`, real seconds) of the game's
     /// day (`game_ms`). `playing` says whether a sound is being heard, and
-    /// `seconds` how long one is (`None` if it can't be had).
+    /// `seconds` how long one is (`None` if it is out of hearing or can't be
+    /// had).
     pub fn update(
         &mut self,
         now: f64,
         game_ms: f32,
         playing: impl Fn(usize) -> bool,
-        mut seconds: impl FnMut(&str) -> Option<f64>,
+        mut seconds: impl FnMut(usize, &str) -> Option<f64>,
     ) -> Vec<StaticCommand> {
         let mut commands = Vec::new();
         for index in 0..self.sounds.len() {
@@ -410,7 +411,7 @@ impl StaticSounds {
                 looped: !whole,
             });
             self.states[index] = if whole {
-                let length = seconds(&sound.sound).unwrap_or(1.0);
+                let length = seconds(index, &sound.sound).unwrap_or(1.0);
                 StaticState {
                     next_time: now + length + self.between(sound.pause),
                     stop_time: f64::MAX,
@@ -800,32 +801,34 @@ mod static_sounds {
             index: 0,
             looped: true,
         };
-        assert_eq!(sounds.update(0.0, 0.0, |_| false, |_| None), [start]);
-        assert!(sounds.update(0.5, 0.0, |_| true, |_| None).is_empty());
+        assert_eq!(sounds.update(0.0, 0.0, |_| false, |_, _| None), [start]);
+        assert!(sounds.update(0.5, 0.0, |_| true, |_, _| None).is_empty());
         // It stopped (out of hearing): again, but not within the second.
-        assert!(sounds.update(0.9, 0.0, |_| false, |_| None).is_empty());
-        assert_eq!(sounds.update(1.1, 0.0, |_| false, |_| None), [start]);
+        assert!(sounds.update(0.9, 0.0, |_| false, |_, _| None).is_empty());
+        assert_eq!(sounds.update(1.1, 0.0, |_| false, |_, _| None), [start]);
         // Its file is missing: not again.
         sounds.failed(0, 1.1);
-        assert!(sounds.update(100.0, 0.0, |_| false, |_| None).is_empty());
+        assert!(sounds.update(100.0, 0.0, |_| false, |_, _| None).is_empty());
     }
 
     #[test]
     fn a_sound_is_heard_in_its_hours() {
         // From 06:00 to 07:00.
         let mut sounds = StaticSounds::new(vec![sound([21_600_000, 25_200_000], [0, 0], [0, 0])]);
-        assert!(sounds.update(0.0, 0.0, |_| false, |_| None).is_empty());
+        assert!(sounds.update(0.0, 0.0, |_| false, |_, _| None).is_empty());
         assert_eq!(
-            sounds.update(1.0, 21_600_000.0, |_| false, |_| None).len(),
+            sounds
+                .update(1.0, 21_600_000.0, |_| false, |_, _| None)
+                .len(),
             1
         );
         assert!(
             sounds
-                .update(2.0, 22_000_000.0, |_| true, |_| None)
+                .update(2.0, 22_000_000.0, |_| true, |_, _| None)
                 .is_empty()
         );
         assert_eq!(
-            sounds.update(3.0, 25_200_000.0, |_| true, |_| None),
+            sounds.update(3.0, 25_200_000.0, |_| true, |_, _| None),
             [StaticCommand::Stop { index: 0 }]
         );
     }
@@ -838,13 +841,19 @@ mod static_sounds {
             index: 0,
             looped: false,
         };
-        assert_eq!(sounds.update(10.0, 0.0, |_| false, |_| Some(3.0)), [once]);
+        assert_eq!(
+            sounds.update(10.0, 0.0, |_| false, |_, _| Some(3.0)),
+            [once]
+        );
         assert!(
             sounds
-                .update(14.9, 0.0, |_| false, |_| Some(3.0))
+                .update(14.9, 0.0, |_| false, |_, _| Some(3.0))
                 .is_empty()
         );
-        assert_eq!(sounds.update(17.1, 0.0, |_| false, |_| Some(3.0)), [once]);
+        assert_eq!(
+            sounds.update(17.1, 0.0, |_| false, |_, _| Some(3.0)),
+            [once]
+        );
     }
 
     #[test]
@@ -855,14 +864,14 @@ mod static_sounds {
             index: 0,
             looped: true,
         };
-        assert_eq!(sounds.update(0.0, 0.0, |_| false, |_| None), [looping]);
-        assert!(sounds.update(4.9, 0.0, |_| true, |_| None).is_empty());
+        assert_eq!(sounds.update(0.0, 0.0, |_| false, |_, _| None), [looping]);
+        assert!(sounds.update(4.9, 0.0, |_| true, |_, _| None).is_empty());
         assert_eq!(
-            sounds.update(5.0, 0.0, |_| true, |_| None),
+            sounds.update(5.0, 0.0, |_| true, |_, _| None),
             [StaticCommand::Stop { index: 0 }]
         );
-        assert!(sounds.update(5.5, 0.0, |_| false, |_| None).is_empty());
-        assert_eq!(sounds.update(6.0, 0.0, |_| false, |_| None), [looping]);
+        assert!(sounds.update(5.5, 0.0, |_| false, |_, _| None).is_empty());
+        assert_eq!(sounds.update(6.0, 0.0, |_| false, |_, _| None), [looping]);
     }
 }
 

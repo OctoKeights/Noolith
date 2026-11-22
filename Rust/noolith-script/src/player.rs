@@ -525,19 +525,16 @@ impl PlayerGame {
     }
 
     /// `ReleaseWeapon`: the fire key is let go (through the game's UI, which holds
-    /// the keys, when the scripts run).
+    /// the keys, when it is active).
     pub fn release_weapon(&self, core: Option<&Core>) {
-        match core {
-            Some(core) => {
-                if core.game_actor().is_some() {
-                    core.game_ui().release_weapon();
-                }
-            }
-            None => {
-                if let Some(actor) = self.actor() {
-                    actor.borrow_mut().release_weapon();
-                }
-            }
+        if let Some(core) =
+            core.filter(|core| core.is_game_ui_active() && core.game_actor().is_some())
+        {
+            core.game_ui().release_weapon();
+            return;
+        }
+        if let Some(actor) = self.actor() {
+            actor.borrow_mut().release_weapon();
         }
     }
 
@@ -605,12 +602,13 @@ impl PlayerGame {
         core.game_ui().on_game_key(dik, down)
     }
 
-    /// `GameUiKey` with or without the scripts: with them it is [`Self::game_ui_key`]
-    /// (the game's UI and the player's own bindings). Without, the weapon's keys
-    /// reach the actor by the game's default bindings, the use key is noted (for
-    /// what's lying about to be picked up), and the other keys do nothing.
+    /// `GameUiKey` with or without the game's UI: when the game's UI is active it
+    /// is [`Self::game_ui_key`] (the game's UI and the player's own bindings).
+    /// Otherwise, the weapon's keys reach the actor by the game's default bindings,
+    /// the use key is noted (for what's lying about to be picked up), and the other
+    /// keys do nothing.
     pub fn game_key(self: &Rc<Self>, core: Option<&Core>, dik: i32, down: bool) -> bool {
-        if let Some(core) = core {
+        if let Some(core) = core.filter(|core| core.is_game_ui_active()) {
             return self.game_ui_key(core, dik, down);
         }
         let action = self.default_keys.bind_of_key(dik);
@@ -620,7 +618,7 @@ impl PlayerGame {
             }
             return down;
         }
-        !action.is_empty() && self.actor_for(None).borrow_mut().weapon_key(&action, down)
+        !action.is_empty() && self.actor_for(core).borrow_mut().weapon_key(&action, down)
     }
 
     pub fn is_game_dialog_open(core: &Core) -> bool {

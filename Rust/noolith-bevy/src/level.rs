@@ -47,11 +47,11 @@ use crate::lamps;
 use crate::loading::LevelChoice;
 use crate::materials::{self, DrawSettings, Drawn, MaterialAssets, Raster};
 use crate::models;
-use crate::physics::{self, PhysicModel, PlacedPhysic};
+use crate::physics::{self, PhysicModel, PlacedPhysic, ShellOrigin};
 use crate::player::LevelStart;
 use crate::scene::{LevelScene, Look, ModelScene, Piece, PlacedItem, PlacedModel};
 use crate::shell::Shell;
-use crate::{AppState, ui};
+use crate::{AppState, space, ui};
 
 /// The sun's illuminance: Unreal's noolith.SunIntensity, 10 lux for the
 /// weather's sun colour of 1 (NoolithEnvironment.cpp). The game's lights are
@@ -117,6 +117,11 @@ struct LevelData {
 #[derive(Resource)]
 pub struct LevelZones(pub Vec<noolith_game::spawn::SpawnZone>);
 
+/// Marks the first body of `LevelData::physic[index]`, so redrawing the level
+/// keeps doors, crates and barrels where they moved to.
+#[derive(Component)]
+struct LevelPhysic(usize);
+
 /// The settings a level is spawned with. When they change, it is spawned
 /// again (once Noolith's menu in the level is closed).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -125,17 +130,26 @@ struct SpawnSettings {
     lamps: Option<LampSettings>,
     /// The game's sky, not Bevy's atmosphere.
     game_sky: bool,
+    /// `noolith.LevelProps`: the props of `level.spawn`.
+    props: bool,
 }
 
 /// What the level's materials are drawn with now, for what comes into it
 /// after it is spawned too (the player's hands).
 pub fn draw_settings(shell: &Shell, rendering: Rendering) -> DrawSettings {
     let settings = &shell.settings;
+    let defaults = ShininessSettings::default();
     DrawSettings {
         raster: rendering.raster,
-        shininess: ShininessSettings {
-            shininess: settings.get("noolith.Shininess"),
-            ..ShininessSettings::default()
+        shininess: if defaults.matte {
+            // While `matte` is on, `Shininess` changes nothing in the
+            // materials, so moving its slider shouldn't respawn the level.
+            defaults
+        } else {
+            ShininessSettings {
+                shininess: settings.get("noolith.Shininess"),
+                ..defaults
+            }
         },
         terrain_detail_scale: settings.get("noolith.TerrainDetailScale"),
     }
@@ -152,6 +166,7 @@ impl SpawnSettings {
                 shadows: settings.is_on("noolith.LampShadows"),
                 fade: noolith_game::lamps::DEFAULT_FADE,
             }),
+            props: settings.is_on("noolith.LevelProps"),
         }
     }
 }
@@ -322,11 +337,12 @@ fn forget_level(mut commands: Commands, mut spawned: ResMut<Spawned>) {
 #[allow(clippy::too_many_arguments)]
 fn spawn_level(
     mut commands: Commands,
-    data: Res<LevelData>,
+    mut data: ResMut<LevelData>,
     shell: Res<Shell>,
     rendering: Res<Rendering>,
     mut spawned: ResMut<Spawned>,
     parts: Query<Entity, With<LevelPart>>,
+    moved_physic: Query<(&LevelPhysic, &Transform, Option<&ShellOrigin>)>,
     cameras: Query<&Transform, (With<Camera3d>, With<LevelPart>)>,
     mut grass: Option<ResMut<LevelGrass>>,
     unit_ball: Option<Res<lamps::UnitBall>>,
@@ -350,7 +366,33 @@ fn spawn_level(
                 "path tracing"
             }
         );
+        // Keep physics props and items where they moved to before despawning.
+        for (index, at, origin) in &moved_physic {
+            if let Some(placed) = data.physic.get_mut(index.0) {
+                placed.transform = match origin {
+                    Some(origin) => {
+                        *at * Transform::from_matrix(Mat4::from(
+                            origin.0.compute_affine().inverse(),
+                        ))
+                    }
+                    None => *at,
+                };
+            }
+        }
+        if let Some(game) = game.as_deref() {
+            let world = game.player.world().borrow();
+            for item in &mut data.items {
+                if let Some(found) = world
+                    .items()
+                    .iter()
+                    .find(|w| !item.spawn_key.is_empty() && w.spawn_key == item.spawn_key)
+                {
+                    item.physic.transform.translation = space::from_xray_position(found.position);
+                }
+            }
+        }
     }
+    let data = &*data;
     spawned.0 = Some(settings);
     // Where the camera was: the player puts it at its eyes (player.rs).
     let camera = cameras.iter().next().copied();
@@ -364,7 +406,11 @@ fn spawn_level(
         .map(|look| materials::draw(look, &data.images, &settings.draw, &mut material_assets))
         .collect();
     let raster = settings.draw.raster;
-    for piece in &data.pieces {
+    for piece in data
+        .pieces
+        .iter()
+        .filter(|piece| settings.props || !piece.prop)
+    {
         let drawn = &looks[piece.look];
         let mesh = &data.meshes[piece.mesh];
         let mut entity = commands.spawn((
@@ -399,7 +445,11 @@ fn spawn_level(
             ));
         }
     }
-    for placed in &data.animated {
+    for placed in data
+        .animated
+        .iter()
+        .filter(|placed| settings.props || !placed.prop)
+    {
         models::spawn(
             &mut commands,
             &data.models[placed.model],
@@ -415,12 +465,18 @@ fn spawn_level(
         let id = game
             .as_deref()
             .and_then(|game| items::register(game, item))?;
-        Some((&item.physic, Some((id, item.section.as_str()))))
+        Some((None, &item.physic, Some((id, item.section.as_str()))))
     });
-    let moved = data.physic.iter().map(|object| (object, None)).chain(lying);
+    let props_physic = data
+        .physic
+        .iter()
+        .enumerate()
+        .filter(|_| settings.props)
+        .map(|(index, object)| (Some(index), object, None));
+    let moved = props_physic.chain(lying);
     let mut placed = 0;
     let ball = unit_ball.as_ref().map(|ball| &ball.0);
-    for (object, item) in moved {
+    for (physic_index, object, item) in moved {
         let drawing = physics::Drawing {
             meshes: &data.meshes,
             looks: &looks,
@@ -434,6 +490,9 @@ fn spawn_level(
         };
         let model = &data.physic_models[object.model];
         let parts = physics::spawn(&mut commands, model, object, &drawing, &mut light_assets);
+        if let (Some(index), Some(&first)) = (physic_index, parts.first()) {
+            commands.entity(first).insert(LevelPhysic(index));
+        }
         if let Some((id, section)) = item {
             items::mark(&mut commands, parts, id, section, model);
             placed += 1;
@@ -466,7 +525,7 @@ fn spawn_level(
         sky,
         denoise,
     };
-    spawn_view(&mut commands, &data, view, &mut media);
+    spawn_view(&mut commands, data, view, &mut media);
 }
 
 /// How the view is spawned.

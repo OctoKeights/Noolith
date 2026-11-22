@@ -31,10 +31,14 @@ use noolith_game::animation::model_key;
 use noolith_game::physics::{PhysicsLibrary, Shell, ShellSettings};
 
 use crate::game::{Game, GameFrame};
-use crate::models::RuntimeModels;
+use crate::level::{self, Rendering};
+use crate::loading::LevelChoice;
+use crate::models::{ModelAssets, RuntimeModels};
 use crate::physics::{self, PhysicModel, RuntimeDrawing};
 use crate::player::Player;
 use crate::scene::PlacedItem;
+use crate::scripts::Scripts;
+use crate::shell::Shell as GameShell;
 use crate::sound::PlaySound;
 use crate::{AppState, space};
 
@@ -60,14 +64,29 @@ pub struct LyingItem {
     pub artefact: bool,
 }
 
+/// The game's bone physics, read the first time an item is dropped into the
+/// level.
+#[derive(Resource, Default)]
+struct DroppedPhysics(Option<Option<std::sync::Arc<PhysicsLibrary>>>);
+
 pub struct ItemsPlugin;
 
 impl Plugin for ItemsPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(
-            Update,
-            pick_up.after(GameFrame).run_if(in_state(AppState::Playing)),
-        );
+        app.init_resource::<DroppedPhysics>()
+            .add_systems(
+                OnExit(AppState::Playing),
+                |mut physics: ResMut<DroppedPhysics>| {
+                    physics.0 = None;
+                },
+            )
+            .add_systems(
+                Update,
+                (spawn_dropped, pick_up)
+                    .chain()
+                    .after(GameFrame)
+                    .run_if(in_state(AppState::Playing)),
+            );
     }
 }
 
@@ -136,15 +155,34 @@ pub fn throw_out(
     let id = world
         .borrow_mut()
         .add_new(section, &space::xray_position(at));
-    let model = throwing.library.get(
-        throwing.game_dir,
-        &visual,
-        "item model",
-        throwing.drawing.assets,
-    );
-    let Some(model) = model else {
+    if !spawn_world_item(commands, &ini, id, section, &visual, at, push, throwing) {
         world.borrow_mut().take(id);
         return None;
+    }
+    debug!("Noolith: {section} thrown out at {at}");
+    Some(id)
+}
+
+/// Spawns the model and physics of an item already registered in the game's
+/// `World` as `id`. Returns `false` if its model could not be read.
+#[allow(clippy::too_many_arguments)]
+fn spawn_world_item(
+    commands: &mut Commands,
+    ini: &noolith_data::ini::Ini,
+    id: u32,
+    section: &str,
+    visual: &str,
+    at: Vec3,
+    push: Vec3,
+    throwing: &mut Throwing,
+) -> bool {
+    let Some(model) = throwing.library.get(
+        throwing.game_dir,
+        visual,
+        "item model",
+        throwing.drawing.assets,
+    ) else {
+        return false;
     };
     let mass = ini
         .read_string(section, "ph_mass")
@@ -156,7 +194,7 @@ pub fn throw_out(
     };
     let shell = throwing
         .physics
-        .and_then(|physics| physics.find(&model_key(&visual)))
+        .and_then(|physics| physics.find(&model_key(visual)))
         .and_then(|bones| {
             Shell::of_model(
                 &model.scene.skeleton,
@@ -183,8 +221,71 @@ pub fn throw_out(
         bounds: model.scene.bounds,
     };
     mark(commands, parts, id, section, &physic_model);
-    debug!("Noolith: {section} thrown out at {at}");
-    Some(id)
+    true
+}
+
+/// Spawns items the player or the scripts dropped since the last frame.
+#[allow(clippy::too_many_arguments)]
+fn spawn_dropped(
+    mut commands: Commands,
+    game: Option<NonSend<Game>>,
+    choice: Option<Res<LevelChoice>>,
+    shell: Option<Res<GameShell>>,
+    rendering: Option<Res<Rendering>>,
+    mut dropped_physics: ResMut<DroppedPhysics>,
+    library: Option<ResMut<RuntimeModels>>,
+    assets: Option<ModelAssets>,
+) {
+    let Some(game) = game else { return };
+    let dropped = game.player.take_dropped();
+    if dropped.is_empty() {
+        return;
+    }
+    let (Some(choice), Some(shell), Some(rendering), Some(mut library), Some(mut assets)) =
+        (choice, shell, rendering, library, assets)
+    else {
+        return;
+    };
+    let physics = dropped_physics
+        .0
+        .get_or_insert_with(|| PhysicsLibrary::read(&choice.game_dir).map(std::sync::Arc::new));
+    let settings = level::draw_settings(&shell, *rendering);
+    let ini = game.player.system_ini().clone();
+    let mut throwing = Throwing {
+        game_dir: &choice.game_dir,
+        library: &mut library,
+        physics: physics.as_deref(),
+        drawing: RuntimeDrawing {
+            settings: &settings,
+            shell: &shell,
+            assets: &mut assets,
+        },
+    };
+    for id in dropped {
+        let found = game
+            .player
+            .world()
+            .borrow()
+            .find(id)
+            .map(|item| (item.section.clone(), item.position));
+        let Some((section, position)) = found else {
+            continue;
+        };
+        let Some(visual) = ini.read_string(&section, "visual").map(str::to_owned) else {
+            continue;
+        };
+        let at = space::from_xray_position(position);
+        spawn_world_item(
+            &mut commands,
+            &ini,
+            id,
+            &section,
+            &visual,
+            at,
+            Vec3::ZERO,
+            &mut throwing,
+        );
+    }
 }
 
 /// The frame of the items (`Tick` and `UpdatePickup`): their places go into
@@ -195,6 +296,7 @@ fn pick_up(
     mut commands: Commands,
     time: Res<Time>,
     game: Option<NonSend<Game>>,
+    scripts: Option<NonSend<Scripts>>,
     players: Query<(&Player, &Transform)>,
     items: Query<(&LyingItem, &Transform)>,
     query: SpatialQuery,
@@ -205,6 +307,7 @@ fn pick_up(
     let (Some(game), Ok((player, place))) = (game, players.single()) else {
         return;
     };
+    let core = scripts.as_deref().map(|scripts| scripts.engine.core());
     let game = &game.player;
     if player.rules.waiting {
         return;
@@ -248,13 +351,13 @@ fn pick_up(
         }
     };
     let candidate = game.update_pickup(
-        None,
+        core,
         space::xray_position(feet),
         space::xray_position(eye),
         player.rules.view(),
         &visible,
     );
-    if game.take_use_request() && candidate != 0 && game.pick_up(None, candidate) {
+    if game.take_use_request() && candidate != 0 && game.pick_up(core, candidate) {
         if let Some((item, _)) = items.iter().find(|(item, _)| item.id == candidate) {
             for &part in &item.parts {
                 commands.entity(part).despawn();

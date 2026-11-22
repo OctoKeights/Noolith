@@ -119,6 +119,8 @@ pub struct Piece {
     pub mesh: usize,
     pub look: usize,
     pub transform: Transform,
+    /// Placed from `level.spawn` (switched with the Level props setting).
+    pub prop: bool,
 }
 
 /// What a .nmesh became: a mesh and look for each section, and its bounds
@@ -150,6 +152,7 @@ pub struct PlacedModel {
     pub model: usize,
     pub transform: Transform,
     pub motion: String,
+    pub prop: bool,
 }
 
 /// One of the level's own items, lying where level.spawn has it: the object
@@ -805,6 +808,7 @@ pub fn load(
                 mesh,
                 look,
                 transform: Transform::IDENTITY,
+                prop: false,
             });
         }
     }
@@ -827,6 +831,7 @@ pub fn load(
                     mesh,
                     look,
                     transform,
+                    prop: false,
                 });
             }
         }
@@ -852,6 +857,7 @@ pub fn load(
                         model,
                         transform: space::instance(instance),
                         motion: String::new(),
+                        prop: true,
                     });
                 }
                 continue;
@@ -873,6 +879,7 @@ pub fn load(
                         mesh,
                         look,
                         transform,
+                        prop: true,
                     });
                 }
                 if let Some((centre, collider)) = &block {
@@ -979,6 +986,7 @@ pub fn load(
                     transform: Transform::from_translation(ground + ahead * 3.0)
                         .looking_to(-ahead, Vec3::Y),
                     motion: motion.clone(),
+                    prop: false,
                 });
             }
             (None, _) => builder.scene.problems.push(format!(

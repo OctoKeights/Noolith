@@ -156,6 +156,9 @@ struct Anomalies {
     done: Done,
     /// The bodies lifted, by id.
     lifted: HashMap<u32, Lift>,
+    /// How many no-gravity zones each felt id is inside right now, so leaving
+    /// one while overlapping another keeps gravity off.
+    no_gravity: HashMap<u32, usize>,
     /// The game's bone physics, read the first time an artefact is thrown.
     physics: Option<Option<Arc<PhysicsLibrary>>>,
     /// What the visual zones' models were last drawn with.
@@ -471,6 +474,7 @@ fn run(
         felt,
         cells,
         done,
+        no_gravity,
         ..
     } = &mut *anomalies;
     if zones.is_empty() || dt <= 0.0 {
@@ -617,7 +621,8 @@ fn run(
             }
             // A no-gravity zone: floating, slowly down.
             for gravity in frame.gravity.iter().filter(|gravity| gravity.id == ACTOR) {
-                player.rules.gravity_scale = if gravity.on { 1.0 } else { PLAYER_NO_GRAVITY };
+                let inside = update_no_gravity(no_gravity, ACTOR, gravity.on);
+                player.rules.gravity_scale = if inside { PLAYER_NO_GRAVITY } else { 1.0 };
             }
             // An ameba zone: no faster than it lets.
             for limit in frame.speed_limits.iter().filter(|limit| limit.id == ACTOR) {
@@ -710,6 +715,7 @@ fn apply(
         by_id,
         done,
         lifted,
+        no_gravity,
         ..
     } = &mut *anomalies;
     let now = time.elapsed_secs();
@@ -758,13 +764,14 @@ fn apply(
         }
     }
     for gravity in done.gravity.drain(..) {
+        let inside = update_no_gravity(no_gravity, gravity.id, gravity.on);
         let Some(felt) = felt_by(gravity.id) else {
             continue;
         };
         for &body in &felt.bodies {
             commands
                 .entity(body)
-                .try_insert(GravityScale(if gravity.on { 1.0 } else { 0.0 }));
+                .try_insert(GravityScale(if inside { 0.0 } else { 1.0 }));
         }
     }
     // Telekinesis: drawn toward the point, floating there.
@@ -837,6 +844,26 @@ fn throw_artefacts(
             push,
             &mut throwing,
         );
+    }
+}
+
+/// Tracks how many no-gravity zones `id` is inside (`on` means normal gravity
+/// restored on exit, `!on` means no-gravity entered). Returns whether `id` is
+/// still inside at least one no-gravity zone.
+fn update_no_gravity(counts: &mut HashMap<u32, usize>, id: u32, normal_gravity: bool) -> bool {
+    if normal_gravity {
+        if let Some(count) = counts.get_mut(&id) {
+            *count = count.saturating_sub(1);
+            if *count == 0 {
+                counts.remove(&id);
+                return false;
+            }
+            return true;
+        }
+        false
+    } else {
+        *counts.entry(id).or_insert(0) += 1;
+        true
     }
 }
 
@@ -980,6 +1007,16 @@ fn shine(
 mod tests {
     use super::*;
     use noolith_data::game::combat::Hit;
+
+    #[test]
+    fn overlapping_no_gravity_zones_keep_gravity_off_until_the_last_is_left() {
+        let mut counts = HashMap::new();
+        assert!(update_no_gravity(&mut counts, ACTOR, false));
+        assert!(update_no_gravity(&mut counts, ACTOR, false));
+        assert!(update_no_gravity(&mut counts, ACTOR, true));
+        assert!(!update_no_gravity(&mut counts, ACTOR, true));
+        assert!(!update_no_gravity(&mut counts, ACTOR, true));
+    }
 
     /// A world with one body the zones feel (id 5, 10 kg), as someone's
     /// corpse (id 42 among the people).
