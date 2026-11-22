@@ -42,13 +42,26 @@ impl Core {
     /// (`CInventoryOwner::reinit` makes them from the game's [trade] factors), and
     /// the scripts' `buy_condition` and `sell_condition` narrow them.
     pub fn with_trade_terms<R>(&self, id: u16, f: impl FnOnce(&mut TradeParameters) -> R) -> R {
-        let mut traders = self.trade.traders.borrow_mut();
-        let terms = traders.entry(id).or_insert_with(|| {
-            let mut terms = TradeParameters::default();
-            terms.load_defaults(&self.system_ini().borrow());
-            terms
-        });
-        f(terms)
+        let needs_init = self
+            .trade
+            .traders
+            .try_borrow()
+            .is_ok_and(|traders| !traders.contains_key(&id));
+        if needs_init {
+            let mut defaults = TradeParameters::default();
+            defaults.load_defaults(&self.system_ini().borrow());
+            if let Ok(mut traders) = self.trade.traders.try_borrow_mut() {
+                traders.entry(id).or_insert(defaults);
+            }
+        }
+        if let Ok(mut traders) = self.trade.traders.try_borrow_mut()
+            && let Some(terms) = traders.get_mut(&id)
+        {
+            return f(terms);
+        }
+        let mut fallback = TradeParameters::default();
+        fallback.load_defaults(&self.system_ini().borrow());
+        f(&mut fallback)
     }
 
     /// Returns a trader's `buy_item_condition_factor`: they buy nothing in a worse

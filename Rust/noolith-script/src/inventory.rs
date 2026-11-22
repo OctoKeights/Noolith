@@ -915,7 +915,9 @@ impl SearchPartner for HeldThings {
 
     fn items(&self) -> Vec<ItemRef> {
         // The items they hold now. The ones shown before stay the same items.
-        let core = self.core.get();
+        let Some(core) = self.core.upgrade() else {
+            return Vec::new();
+        };
         let catalogue = core
             .game_actor()
             .and_then(|player| player.borrow().inventory.catalogue().cloned());
@@ -945,7 +947,9 @@ impl SearchPartner for HeldThings {
     }
 
     fn take(&self, item: &ItemRef) {
-        let core = self.core.get();
+        let Some(core) = self.core.upgrade() else {
+            return;
+        };
         let found = self
             .shown
             .borrow()
@@ -964,7 +968,9 @@ impl SearchPartner for HeldThings {
     }
 
     fn give(&self, item: &ItemRef) -> bool {
-        let core = self.core.get();
+        let Some(core) = self.core.upgrade() else {
+            return false;
+        };
         let Some(alife) = core.alife().filter(|_| self.can_take) else {
             return false;
         };
@@ -1012,7 +1018,10 @@ impl TraderThings {
         if info.quest_item {
             return false;
         }
-        let system = self.core.get().system_ini();
+        let Some(core) = self.core.upgrade() else {
+            return false;
+        };
+        let system = core.system_ini();
         let system = system.borrow();
         system
             .read_string(&info.section, "can_trade")
@@ -1022,12 +1031,15 @@ impl TraderThings {
     /// `trade_manager.get_buy_discount` and `get_sell_discount` (the games'
     /// scripts; 1 where there's none).
     fn read_discounts(&self) {
+        let Some(core) = self.core.upgrade() else {
+            return;
+        };
         let read = |function: &str| {
             let code = format!(
                 "if trade_manager and trade_manager.{function} then return trade_manager.{function}({}) end return 1",
                 self.owner
             );
-            match self.core.get().run_string(&code) {
+            match core.run_string(&code) {
                 Ok(results) if !results.is_empty() => atof(&results[0]) as f32,
                 _ => 1.0,
             }
@@ -1049,7 +1061,9 @@ impl TradePartner for TraderThings {
     }
 
     fn items(&self) -> Vec<ItemRef> {
-        let core = self.core.get();
+        let Some(core) = self.core.upgrade() else {
+            return Vec::new();
+        };
         let catalogue = core
             .game_actor()
             .and_then(|player| player.borrow().inventory.catalogue().cloned());
@@ -1091,7 +1105,9 @@ impl TradePartner for TraderThings {
     }
 
     fn money(&self) -> i32 {
-        let core = self.core.get();
+        let Some(core) = self.core.upgrade() else {
+            return -1;
+        };
         let trader = core
             .alife()
             .and_then(|alife| alife.object(self.owner))
@@ -1103,7 +1119,9 @@ impl TradePartner for TraderThings {
     }
 
     fn price(&self, item: &ItemRef, they_buy: bool) -> i32 {
-        let core = self.core.get();
+        let Some(core) = self.core.upgrade() else {
+            return 0;
+        };
         let Some(alife) = core.alife() else { return 0 };
         let i = item.borrow();
         if i.info.is_none() {
@@ -1114,7 +1132,7 @@ impl TradePartner for TraderThings {
         } else {
             TradeDeal::Sell
         };
-        let attitude = alife.general_goodwill(core, self.owner, ACTOR);
+        let attitude = alife.general_goodwill(&core, self.owner, ACTOR);
         let discount = if they_buy {
             self.buy_discount.get()
         } else {
@@ -1134,7 +1152,9 @@ impl TradePartner for TraderThings {
     }
 
     fn buys(&self, item: &ItemRef) -> bool {
-        let core = self.core.get();
+        let Some(core) = self.core.upgrade() else {
+            return false;
+        };
         let i = item.borrow();
         let Some(info) = i.info.clone() else {
             return false;
@@ -1161,7 +1181,9 @@ impl TradePartner for TraderThings {
         actor_gets: i32,
         actor_pays: i32,
     ) {
-        let core = self.core.get();
+        let Some(core) = self.core.upgrade() else {
+            return;
+        };
         let (Some(alife), Some(player)) = (core.alife(), core.game_actor()) else {
             return;
         };
@@ -1353,7 +1375,7 @@ impl Core {
             // was traded may open some.
             let core = CorePtr::new(self);
             *game.on_trade_closed.borrow_mut() = Some(Rc::new(move || {
-                let core = core.get();
+                let Some(core) = core.upgrade() else { return };
                 core.ui_state.trade.borrow_mut().take();
                 if core.talk_active() {
                     core.talk_need_update_questions();
@@ -1501,7 +1523,9 @@ impl Core {
             let game = self.game_ui();
             let core = CorePtr::new(self);
             *game.on_search_closed.borrow_mut() = Some(Rc::new(move || {
-                core.get().ui_state.search.borrow_mut().take();
+                if let Some(core) = core.upgrade() {
+                    core.ui_state.search.borrow_mut().take();
+                }
             }));
             game.show_search(Some(things));
         }

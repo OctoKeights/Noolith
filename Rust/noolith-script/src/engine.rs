@@ -393,6 +393,7 @@ const AUTO_LOAD_TABLE: &CStr = c"XRAY_AutoLoadMetaTable";
 
 /// The engine as the functions it gives the scripts see it.
 pub struct Core {
+    self_weak: std::cell::OnceCell<std::rc::Weak<Core>>,
     host: Rc<dyn Host>,
     l: *mut lua_State,
     data_dir: String,
@@ -487,7 +488,15 @@ unsafe fn push_text(l: *mut lua_State, text: &str) {
     // has.
     unsafe {
         let bytes = to_game_bytes(text);
-        lua_pushlstring(l, bytes.as_ptr().cast(), bytes.len());
+        let mut stack_buf = [0u8; 256];
+        if bytes.len() <= stack_buf.len() {
+            let len = bytes.len();
+            stack_buf[..len].copy_from_slice(&bytes);
+            drop(bytes);
+            lua_pushlstring(l, stack_buf.as_ptr().cast(), len);
+        } else {
+            lua_pushlstring(l, bytes.as_ptr().cast(), bytes.len());
+        }
     }
 }
 
@@ -565,6 +574,10 @@ impl Stack {
 }
 
 impl Core {
+    pub(crate) fn weak(&self) -> std::rc::Weak<Core> {
+        self.self_weak.get().cloned().unwrap_or_default()
+    }
+
     pub fn host(&self) -> &dyn Host {
         &*self.host
     }
@@ -630,7 +643,12 @@ impl Core {
 
     /// Gives the console's variables (`CConsole`) to `f`, borrowed for the call.
     pub fn with_console<R>(&self, f: impl FnOnce(&mut Console) -> R) -> R {
-        f(&mut self.console.borrow_mut())
+        if let Ok(mut console) = self.console.try_borrow_mut() {
+            f(&mut console)
+        } else {
+            let mut fallback = Console::new();
+            f(&mut fallback)
+        }
     }
 
     /// Runs a command as the console the scripts see: the variables, the commands
@@ -1310,9 +1328,10 @@ fn require_loader(stack: &mut Stack) -> Result<i32, String> {
 /// The script engine: a Lua state with the engine's exports, over a converted
 /// game's folder.
 pub struct Engine {
-    // The state goes before the core its registry points at.
+    // `lua` drops before `core`, so the `Rc<Core>` allocation stays valid until
+    // `lua_close` finishes.
     lua: Lua,
-    core: Box<Core>,
+    core: Rc<Core>,
 }
 
 impl Drop for Engine {
@@ -1328,6 +1347,11 @@ impl Drop for Engine {
         if self.core.is_profiling() {
             // SAFETY: the engine's own Lua state, which lives as long as the engine does.
             unsafe { luaJIT_profile_stop(self.core.state()) };
+        }
+        // SAFETY: clearing the registry pointer before `lua_close` runs finalizers.
+        unsafe {
+            lua_pushnil(self.core.l);
+            lua_setfield(self.core.l, LUA_REGISTRYINDEX, ENGINE_KEY.as_ptr());
         }
     }
 }
@@ -1363,7 +1387,8 @@ impl Engine {
         let mut lua = Lua::new();
         let l = lua.raw();
         let data_dir_copy = data_dir.clone();
-        let mut core = Box::new(Core {
+        let core = Rc::new(Core {
+            self_weak: std::cell::OnceCell::new(),
             host: Rc::from(host),
             l,
             data_dir,
@@ -1410,10 +1435,12 @@ impl Engine {
             planner_missing: RefCell::default(),
             stalker_ids: Cell::new(None),
         });
-        // SAFETY: the new engine's own state, which keeps a pointer to its core: the
-        // core is boxed, and outlives the state.
+        let _ = core.self_weak.set(Rc::downgrade(&core));
+        let core_ptr = Rc::as_ptr(&core);
+        // SAFETY: `core_ptr` comes from `Rc::as_ptr(&core)`, which never moves and
+        // outlives `lua` (and `Engine::drop` clears `ENGINE_KEY` before `lua_close`).
         unsafe {
-            lua_pushlightuserdata(l, (&mut *core as *mut Core).cast::<c_void>());
+            lua_pushlightuserdata(l, core_ptr.cast_mut().cast::<c_void>());
             lua_setfield(l, LUA_REGISTRYINDEX, ENGINE_KEY.as_ptr());
         }
         let mut engine = Engine { lua, core };

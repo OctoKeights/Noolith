@@ -162,7 +162,7 @@ macro_rules! state {
 fn server_of(core: &Core, id: u16, kind: Kind) -> Option<ServerRef> {
     core.alife()?
         .object(id)
-        .filter(|server| server.borrow().kind.is(kind))
+        .filter(|server| server.try_borrow().is_ok_and(|s| s.kind.is(kind)))
 }
 
 /// Returns the object's server object, if it has a trader's part (a person, a
@@ -170,7 +170,7 @@ fn server_of(core: &Core, id: u16, kind: Kind) -> Option<ServerRef> {
 fn trader_of(core: &Core, id: u16) -> Option<ServerRef> {
     core.alife()?
         .object(id)
-        .filter(|server| server.borrow().kind.is_trader())
+        .filter(|server| server.try_borrow().is_ok_and(|s| s.kind.is_trader()))
 }
 
 fn clamp(value: f32, low: f32, high: f32) -> f32 {
@@ -197,23 +197,30 @@ enum Condition {
     Morale,
 }
 
+fn q<T>(_: T) -> String {
+    QUIET.to_string()
+}
+
 fn condition(stack: &mut Stack, which: Condition) -> Result<i32, String> {
     let (core, object) = this_core(stack)?;
-    let id = object.borrow().desc.id;
+    let id = object.try_borrow().map_err(q)?.desc.id;
     let player = core.game_actor().filter(|_| id == 0);
     let value = match (&player, which) {
-        (_, Condition::Morale) => object.borrow().morale,
-        (Some(player), Condition::Health) => player.borrow().condition.health,
-        (Some(player), Condition::PsyHealth) => player.borrow().condition.psy_health,
-        (Some(player), Condition::Power) => player.borrow().condition.power,
-        (Some(player), Condition::Radiation) => player.borrow().condition.radiation,
-        (Some(player), Condition::Bleeding) => player.borrow().condition.bleeding,
-        (None, Condition::Health) => server_of(core, id, Kind::Creature)
-            .map_or(1.0, |creature| creature.borrow().health.max(0.0)),
-        (None, Condition::PsyHealth) => object.borrow().psy_health,
-        (None, Condition::Power) => object.borrow().power,
-        (None, Condition::Radiation) => object.borrow().radiation,
-        (None, Condition::Bleeding) => object.borrow().bleeding,
+        (_, Condition::Morale) => object.try_borrow().map_err(q)?.morale,
+        (Some(player), Condition::Health) => player.try_borrow().map_err(q)?.condition.health,
+        (Some(player), Condition::PsyHealth) => {
+            player.try_borrow().map_err(q)?.condition.psy_health
+        }
+        (Some(player), Condition::Power) => player.try_borrow().map_err(q)?.condition.power,
+        (Some(player), Condition::Radiation) => player.try_borrow().map_err(q)?.condition.radiation,
+        (Some(player), Condition::Bleeding) => player.try_borrow().map_err(q)?.condition.bleeding,
+        (None, Condition::Health) => server_of(core, id, Kind::Creature).map_or(1.0, |creature| {
+            creature.try_borrow().map_or(1.0, |c| c.health.max(0.0))
+        }),
+        (None, Condition::PsyHealth) => object.try_borrow().map_err(q)?.psy_health,
+        (None, Condition::Power) => object.try_borrow().map_err(q)?.power,
+        (None, Condition::Radiation) => object.try_borrow().map_err(q)?.radiation,
+        (None, Condition::Bleeding) => object.try_borrow().map_err(q)?.bleeding,
     };
     number(stack, f64::from(value))
 }
@@ -221,52 +228,53 @@ fn condition(stack: &mut Stack, which: Condition) -> Result<i32, String> {
 fn change_condition(stack: &mut Stack, which: Condition) -> Result<i32, String> {
     let (core, object) = this_core(stack)?;
     let change = stack.number_lenient(2) as f32;
-    let id = object.borrow().desc.id;
+    let id = object.try_borrow().map_err(q)?.desc.id;
     let player = core.game_actor().filter(|_| id == 0);
     match (&player, which) {
         (_, Condition::Morale) => {
-            let mut o = object.borrow_mut();
+            let mut o = object.try_borrow_mut().map_err(q)?;
             o.morale = clamp(o.morale + change, 0.0, 1.0);
         }
         (Some(player), Condition::Health) => {
-            let c = &mut player.borrow_mut().condition;
+            let c = &mut player.try_borrow_mut().map_err(q)?.condition;
             c.health = clamp(c.health + change, 0.0, 1.0);
         }
         (Some(player), Condition::PsyHealth) => {
-            let c = &mut player.borrow_mut().condition;
+            let c = &mut player.try_borrow_mut().map_err(q)?.condition;
             c.psy_health = clamp(c.psy_health + change, 0.0, 1.0);
         }
         (Some(player), Condition::Power) => {
-            let c = &mut player.borrow_mut().condition;
+            let c = &mut player.try_borrow_mut().map_err(q)?.condition;
             c.power = clamp(c.power + change, 0.0, c.max_power);
         }
         (Some(player), Condition::Radiation) => {
-            let c = &mut player.borrow_mut().condition;
+            let c = &mut player.try_borrow_mut().map_err(q)?.condition;
             c.radiation = clamp(c.radiation + change, 0.0, 1.0);
         }
         // `CEntityCondition::ChangeBleeding` heals the wounds (a negative change). The
         // player's are its own.
         (Some(_), Condition::Bleeding) => {}
         (None, Condition::Health) => {
-            if let Some(creature) = server_of(core, id, Kind::Creature) {
-                let mut c = creature.borrow_mut();
+            if let Some(creature) = server_of(core, id, Kind::Creature)
+                && let Ok(mut c) = creature.try_borrow_mut()
+            {
                 c.health = clamp(c.health.max(0.0) + change, 0.0, 1.0);
             }
         }
         (None, Condition::PsyHealth) => {
-            let mut o = object.borrow_mut();
+            let mut o = object.try_borrow_mut().map_err(q)?;
             o.psy_health = clamp(o.psy_health + change, 0.0, 1.0);
         }
         (None, Condition::Power) => {
-            let mut o = object.borrow_mut();
+            let mut o = object.try_borrow_mut().map_err(q)?;
             o.power = clamp(o.power + change, 0.0, 1.0);
         }
         (None, Condition::Radiation) => {
-            let mut o = object.borrow_mut();
+            let mut o = object.try_borrow_mut().map_err(q)?;
             o.radiation = clamp(o.radiation + change, 0.0, 1.0);
         }
         (None, Condition::Bleeding) => {
-            let mut o = object.borrow_mut();
+            let mut o = object.try_borrow_mut().map_err(q)?;
             o.bleeding = clamp(o.bleeding + change, 0.0, 1.0);
         }
     }
@@ -286,12 +294,15 @@ fn relation(stack: &mut Stack) -> Result<i32, String> {
     let Some(alife) = core.alife() else {
         return number(stack, 1.0);
     };
-    let (from_id, to_id) = (object.borrow().desc.id, who.borrow().desc.id);
+    let (from_id, to_id) = (
+        object.try_borrow().map_err(q)?.desc.id,
+        who.try_borrow().map_err(q)?.desc.id,
+    );
     let (from, to) = (alife.object(from_id), alife.object(to_id));
     let person = |server: &Option<ServerRef>| {
         server
             .as_ref()
-            .is_some_and(|server| server.borrow().kind.is_trader())
+            .is_some_and(|server| server.try_borrow().is_ok_and(|s| s.kind.is_trader()))
     };
     let relation = if person(&from) && person(&to) {
         let threshold = |line: &str, fallback: i32| {
@@ -314,7 +325,11 @@ fn relation(stack: &mut Stack) -> Result<i32, String> {
         match (&from, &to) {
             (Some(from), Some(to))
                 if Rc::ptr_eq(from, to)
-                    || from.borrow().section_name == to.borrow().section_name =>
+                    || from
+                        .try_borrow()
+                        .ok()
+                        .zip(to.try_borrow().ok())
+                        .is_some_and(|(a, b)| a.section_name == b.section_name) =>
             {
                 0
             }

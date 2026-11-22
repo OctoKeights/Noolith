@@ -471,11 +471,12 @@ fn hook_script_wnd(core: &Core, window: &Rc<ScriptWnd>) {
     let weak = Rc::downgrade(window);
     let sw = window.sw();
     let w = weak.clone();
+    let c_key = core.clone();
     *sw.on_keyboard.borrow_mut() = Some(Rc::new(move |dik: i32, action: i32| {
-        let Some(window) = w.upgrade() else {
+        let (Some(window), Some(core)) = (w.upgrade(), c_key.upgrade()) else {
             return false;
         };
-        match core.get().call_window_member(
+        match core.call_window_member(
             &*window,
             "OnKeyboard",
             &[Arg::Number(f64::from(dik)), Arg::Number(f64::from(action))],
@@ -487,10 +488,12 @@ fn hook_script_wnd(core: &Core, window: &Rc<ScriptWnd>) {
         }
     }));
     let w = weak.clone();
+    let c_upd = core.clone();
     *sw.on_update.borrow_mut() = Some(Rc::new(move || {
-        let Some(window) = w.upgrade() else { return };
+        let (Some(window), Some(core)) = (w.upgrade(), c_upd.upgrade()) else {
+            return;
+        };
         if core
-            .get()
             .call_window_member(&*window, "Update", &[], Wanted::Nothing)
             .is_none()
         {
@@ -498,11 +501,12 @@ fn hook_script_wnd(core: &Core, window: &Rc<ScriptWnd>) {
         }
     }));
     let w = weak;
+    let c_disp = core;
     *sw.on_dispatch.borrow_mut() = Some(Rc::new(move |cmd: i32, param: i32| {
-        let Some(window) = w.upgrade() else {
+        let (Some(window), Some(core)) = (w.upgrade(), c_disp.upgrade()) else {
             return true;
         };
-        match core.get().call_window_member(
+        match core.call_window_member(
             &*window,
             "Dispatch",
             &[Arg::Number(f64::from(cmd)), Arg::Number(f64::from(param))],
@@ -541,7 +545,7 @@ fn add_callback(s: &mut Stack) -> Result<i32, String> {
         &name,
         msg,
         Some(Rc::new(move || {
-            let core = core.get();
+            let Some(core) = core.upgrade() else { return };
             let l = core.state();
             // SAFETY: the engine's own Lua state, which lives as long as the engine does.
             unsafe {

@@ -36,18 +36,30 @@ pub struct LevelRef(pub Option<u8>);
 impl ScriptClass for LevelRef {}
 
 impl Core {
-    /// Gives the game graph to `f`, read on first use.
+    /// Gives the game graph to `f`, read on first use, without holding a borrow
+    /// of `AiGraphs` across `f`.
     pub fn with_game_graph<R>(&self, f: impl FnOnce(Option<&GameGraph>) -> R) -> R {
-        f(self.graphs().borrow_mut().game())
+        let graph = self
+            .graphs()
+            .try_borrow_mut()
+            .ok()
+            .and_then(|mut graphs| graphs.game_rc());
+        f(graph.as_deref())
     }
 
-    /// Gives the graph of the level the objects are on to `f`.
+    /// Gives the graph of the level the objects are on to `f`, without holding
+    /// a borrow of `AiGraphs` across `f`.
     pub fn with_level_graph<R>(&self, f: impl FnOnce(Option<&LevelGraph>) -> R) -> R {
         let level = self.level_name();
         if level.is_empty() {
             return f(None);
         }
-        f(self.graphs().borrow_mut().level(&level))
+        let graph = self
+            .graphs()
+            .try_borrow_mut()
+            .ok()
+            .and_then(|mut graphs| graphs.level_rc(&level));
+        f(graph.as_deref())
     }
 }
 

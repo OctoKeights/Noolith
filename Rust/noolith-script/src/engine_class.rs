@@ -16,7 +16,7 @@
 
 use crate::class::{self, ClassRep};
 use crate::ffi::*;
-use crate::state::{Lua, RustFunction, Stack, finish};
+use crate::state::{Lua, RustFunction, SCRIPT_ERROR, Stack, finish};
 use noolith_data::text::to_game_bytes;
 use std::any::{Any, TypeId};
 use std::cell::{Cell, UnsafeCell};
@@ -30,12 +30,29 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 /// derived class holds its base as a field and hands it out here, so that the
 /// base's methods work on it.
 pub trait ScriptClass: Any {
-    /// Returns this value as its base class `wanted`, if it has one.
+    /// Returns this value as its base class `wanted`, if it has one directly in
+    /// fields it owns.
     fn base_ref(&self, _wanted: TypeId) -> Option<&dyn Any> {
         None
     }
     fn base_mut(&mut self, _wanted: TypeId) -> Option<&mut dyn Any> {
         None
+    }
+    /// Gives this value as its base class `wanted` (holding any borrow guard
+    /// needed for the duration of `f`), returning true if it matched.
+    fn with_base(&self, wanted: TypeId, f: &mut dyn FnMut(&dyn Any)) -> bool {
+        let Some(base) = self.base_ref(wanted) else {
+            return false;
+        };
+        f(base);
+        true
+    }
+    fn with_base_mut(&mut self, wanted: TypeId, f: &mut dyn FnMut(&mut dyn Any)) -> bool {
+        let Some(base) = self.base_mut(wanted) else {
+            return false;
+        };
+        f(base);
+        true
     }
 }
 
@@ -147,15 +164,21 @@ unsafe fn with_ref<T: ScriptClass, R>(
         holder.borrow.set(holder.borrow.get() + 1);
         let _release = Release(&holder.borrow, 1);
         let value: &dyn ScriptClass = (*holder.value.get()).as_ref();
-        let any: &dyn Any = value;
-        let found = match any.downcast_ref::<T>() {
-            Some(t) => Some(t),
-            None => value
-                .base_ref(TypeId::of::<T>())
-                .and_then(|base| base.downcast_ref::<T>()),
-        };
-        match found {
-            Some(t) => Ok(f(t)),
+        let mut out: Option<R> = None;
+        let mut f = Some(f);
+        if let Some(t) = (value as &dyn Any).downcast_ref::<T>() {
+            out = f.take().map(|f| f(t));
+        } else {
+            value.with_base(TypeId::of::<T>(), &mut |base| {
+                if let Some(t) = base.downcast_ref::<T>()
+                    && let Some(f) = f.take()
+                {
+                    out = Some(f(t));
+                }
+            });
+        }
+        match out {
+            Some(r) => Ok(r),
             None => Err(format!(
                 "argument {index}: a {} expected",
                 class_name::<T>(l)
@@ -182,22 +205,24 @@ unsafe fn with_mut<T: ScriptClass, R>(
         holder.borrow.set(-1);
         let _release = Release(&holder.borrow, -1);
         let value: &mut dyn ScriptClass = (*holder.value.get()).as_mut();
-        // Looked up twice, so that the borrow of the first try has ended before the
-        // second.
-        let direct = {
-            let any: &mut dyn Any = &mut *value;
-            any.is::<T>()
-        };
-        let found = if direct {
-            let any: &mut dyn Any = value;
-            any.downcast_mut::<T>()
+        let direct = (value as &dyn Any).is::<T>();
+        let mut out: Option<R> = None;
+        let mut f = Some(f);
+        if direct {
+            if let Some(t) = (value as &mut dyn Any).downcast_mut::<T>() {
+                out = f.take().map(|f| f(t));
+            }
         } else {
-            value
-                .base_mut(TypeId::of::<T>())
-                .and_then(|base| base.downcast_mut::<T>())
-        };
-        match found {
-            Some(t) => Ok(f(t)),
+            value.with_base_mut(TypeId::of::<T>(), &mut |base| {
+                if let Some(t) = base.downcast_mut::<T>()
+                    && let Some(f) = f.take()
+                {
+                    out = Some(f(t));
+                }
+            });
+        }
+        match out {
+            Some(r) => Ok(r),
             None => Err(format!(
                 "argument {index}: a {} expected",
                 class_name::<T>(l)
@@ -254,18 +279,18 @@ impl Stack {
                     std::any::type_name::<T>()
                 ));
             };
+            let object = class::push_new_instance(self.l, class);
             let holder = Box::new(Holder {
                 value: UnsafeCell::new(Box::new(value)),
                 borrow: Cell::new(0),
             });
-            let object = class::push_new_instance(self.l, class);
             (*object).instance = Box::into_raw(holder).cast();
         }
         Ok(())
     }
 
     /// Pushes a new object of engine class `C` that holds a `T` instead: a `T` that
-    /// hands out a `C` kept somewhere else (through `ScriptClass::base_ref`), as
+    /// hands out a `C` kept somewhere else (through `ScriptClass::with_base`), as
     /// luabind's objects that are references into another object (a server object's
     /// `position`).
     pub fn push_object_as<C: ScriptClass, T: ScriptClass>(
@@ -284,11 +309,11 @@ impl Stack {
                     std::any::type_name::<C>()
                 ));
             };
+            let object = class::push_new_instance(self.l, class);
             let holder = Box::new(Holder {
                 value: UnsafeCell::new(Box::new(value)),
                 borrow: Cell::new(0),
             });
-            let object = class::push_new_instance(self.l, class);
             (*object).instance = Box::into_raw(holder).cast();
         }
         Ok(())
@@ -321,6 +346,7 @@ unsafe extern "C-unwind" fn method_trampoline<T: ScriptClass>(l: *mut lua_State)
     unsafe {
         let function: Method<T> =
             std::mem::transmute::<*mut c_void, Method<T>>(lua_touserdata(l, lua_upvalueindex(1)));
+        let arguments = lua_gettop(l);
         let outcome: Result<c_int, Vec<u8>> = {
             let result = catch_unwind(AssertUnwindSafe(|| {
                 // The object is borrowed for as long as the method runs.
@@ -330,6 +356,14 @@ unsafe extern "C-unwind" fn method_trampoline<T: ScriptClass>(l: *mut lua_State)
             }));
             match result {
                 Ok(Ok(results)) => Ok(results),
+                Ok(Err(message)) if message == SCRIPT_ERROR => {
+                    drop(message);
+                    lua_settop(l, arguments);
+                    if arguments == 0 {
+                        lua_pushnil(l);
+                    }
+                    return lua_error(l);
+                }
                 Ok(Err(message)) => Err(to_game_bytes(&message)),
                 Err(_) => Err(b"a Rust function panicked".to_vec()),
             }
@@ -856,5 +890,29 @@ mod tests {
         }
         // Closing the state collects the rest.
         assert_eq!(DROPPED.with(Cell::get), 11);
+
+        // An error in `__finalize` still drops the engine object, and a failing
+        // derived `__init` still clears the global `super`.
+        DROPPED.with(|d| d.set(0));
+        let mut lua = engine();
+        lua.run_str(
+            "class 'bad_fin' (binder)
+             function bad_fin:__init() super() end
+             function bad_fin:__finalize() error('finalize boom') end
+             do local x = bad_fin() end
+             collectgarbage('collect') collectgarbage('collect')",
+        )
+        .unwrap();
+        assert_eq!(DROPPED.with(Cell::get), 1);
+        assert_eq!(
+            lua.run_str(
+                "class 'bad_init' (binder)
+                 function bad_init:__init() error('init boom') end
+                 local ok = pcall(bad_init)
+                 return ok, type(super)"
+            )
+            .unwrap(),
+            vec![Value::Bool(false), Value::Str("nil".into())]
+        );
     }
 }

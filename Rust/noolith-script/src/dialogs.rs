@@ -665,15 +665,22 @@ impl Core {
                 let talk_wnd = window.as_any().downcast_ref::<TalkWnd>();
                 if let Some(talk_wnd) = talk_wnd {
                     let stop_core = CorePtr::new(self);
-                    *talk_wnd.tw().on_stop.borrow_mut() =
-                        Some(Rc::new(move || stop_core.get().stop_talk()));
+                    *talk_wnd.tw().on_stop.borrow_mut() = Some(Rc::new(move || {
+                        if let Some(core) = stop_core.upgrade() {
+                            core.stop_talk();
+                        }
+                    }));
                     let trade_core = CorePtr::new(self);
                     *talk_wnd.tw().on_trade.borrow_mut() = Some(Rc::new(move || {
-                        trade_core.get().start_trade(partner_id);
+                        if let Some(core) = trade_core.upgrade() {
+                            core.start_trade(partner_id);
+                        }
                     }));
                     let phrase_core = CorePtr::new(self);
                     *talk_wnd.tw().on_phrase.borrow_mut() = Some(Rc::new(move |text, actor| {
-                        phrase_core.get().play_phrase_voice(partner_id, text, actor);
+                        if let Some(core) = phrase_core.upgrade() {
+                            core.play_phrase_voice(partner_id, text, actor);
+                        }
                     }));
                 }
                 let trade = partner.borrow().trade_enabled;
@@ -760,19 +767,27 @@ struct TalkOfCore(CorePtr);
 
 impl TalkSession for TalkOfCore {
     fn active(&self) -> bool {
-        self.0.get().talk_active()
+        self.0.upgrade().is_some_and(|core| core.talk_active())
     }
     fn update(&self) {
-        self.0.get().talk_update();
+        if let Some(core) = self.0.upgrade() {
+            core.talk_update();
+        }
     }
     fn ask(&self, question_id: &str) {
-        self.0.get().talk_ask(question_id);
+        if let Some(core) = self.0.upgrade() {
+            core.talk_ask(question_id);
+        }
     }
     fn answers(&self) -> Vec<Answer> {
-        self.0.get().talk_answers()
+        self.0
+            .upgrade()
+            .map_or_else(Vec::new, |core| core.talk_answers())
     }
     fn questions(&self) -> Vec<Question> {
-        self.0.get().talk_questions()
+        self.0
+            .upgrade()
+            .map_or_else(Vec::new, |core| core.talk_questions())
     }
 }
 

@@ -180,7 +180,15 @@ unsafe fn push_value(l: *mut lua_State, value: &Value) {
             Value::Number(n) => lua_pushnumber(l, *n),
             Value::Str(s) => {
                 let bytes = to_game_bytes(s);
-                lua_pushlstring(l, bytes.as_ptr().cast(), bytes.len());
+                let mut stack_buf = [0u8; 256];
+                if bytes.len() <= stack_buf.len() {
+                    let len = bytes.len();
+                    stack_buf[..len].copy_from_slice(&bytes);
+                    drop(bytes);
+                    lua_pushlstring(l, stack_buf.as_ptr().cast(), len);
+                } else {
+                    lua_pushlstring(l, bytes.as_ptr().cast(), bytes.len());
+                }
             }
         }
     }
@@ -237,8 +245,11 @@ pub(crate) unsafe fn finish(l: *mut lua_State, outcome: Result<c_int, Vec<u8>>) 
         match outcome {
             Ok(results) => results,
             Err(message) => {
-                lua_pushlstring(l, message.as_ptr().cast(), message.len()); // Lua copies it
+                let mut buf = [0u8; 2048];
+                let len = message.len().min(buf.len());
+                buf[..len].copy_from_slice(&message[..len]);
                 drop(message);
+                lua_pushlstring(l, buf.as_ptr().cast(), len); // Lua copies it
                 lua_error(l) // does not return; nothing with a destructor is alive here
             }
         }
@@ -266,6 +277,8 @@ pub const GLOBAL_NAMESPACE: &str = "_G";
 /// closed when dropped.
 pub struct Lua {
     l: *mut lua_State,
+    /// Precompiled `call_member` helper kept in `LUA_REGISTRYINDEX`.
+    call_member_fn: c_int,
     /// What the state knows of its engine classes, reached from Lua's side through
     /// the registry.
     _shared: Box<crate::engine_class::Shared>,
@@ -287,7 +300,20 @@ impl Lua {
             crate::class::open(l);
             let mut shared = Box::<crate::engine_class::Shared>::default();
             crate::engine_class::install_shared(l, &mut *shared);
-            Lua { l, _shared: shared }
+            const CALL_MEMBER_SRC: &[u8] = b"local function rest(object, name, ...) return object[name](object, ...) end return rest(...)";
+            let ok = luaL_loadbuffer(
+                l,
+                CALL_MEMBER_SRC.as_ptr().cast(),
+                CALL_MEMBER_SRC.len(),
+                c"=call_member".as_ptr(),
+            );
+            assert_eq!(ok, 0, "call_member chunk compiles");
+            let call_member_fn = luaL_ref(l, LUA_REGISTRYINDEX);
+            Lua {
+                l,
+                call_member_fn,
+                _shared: shared,
+            }
         }
     }
 
@@ -418,10 +444,7 @@ impl Lua {
         unsafe {
             lua_settop(self.l, 0);
             // The lookup can raise an error too, so it happens inside the protected call.
-            if let Err(error) = self.load(b"local function rest(object, name, ...) return object[name](object, ...) end return rest(...)", "=call_member") {
-                lua_settop(self.l, 0);
-                return Err(error);
-            }
+            lua_rawgeti(self.l, LUA_REGISTRYINDEX, self.call_member_fn);
             lua_rawgeti(self.l, LUA_REGISTRYINDEX, object.0);
             push_value(self.l, &Value::Str(name.to_string()));
             for argument in arguments {

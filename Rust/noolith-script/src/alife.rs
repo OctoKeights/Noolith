@@ -2288,8 +2288,7 @@ impl ALife {
 
     /// Gives the communities and their relations to `f`, read when first needed.
     pub fn with_communities<R>(&self, core: &Core, f: impl FnOnce(&mut Communities) -> R) -> R {
-        let mut communities = self.communities.borrow_mut();
-        let communities = communities.get_or_insert_with(|| {
+        if self.communities.try_borrow().is_ok_and(|c| c.is_none()) {
             let mut table = Communities::default();
             let system = core.system_ini();
             let system = system.borrow();
@@ -2301,9 +2300,19 @@ impl ALife {
             };
             limits("personal_goodwill_limits", &self.personal_limits);
             limits("community_goodwill_limits", &self.community_limits);
-            table
-        });
-        f(communities)
+            drop(system);
+            if let Ok(mut slot) = self.communities.try_borrow_mut() {
+                slot.get_or_insert(table);
+            }
+        }
+        if let Ok(mut communities) = self.communities.try_borrow_mut()
+            && let Some(table) = communities.as_mut()
+        {
+            return f(table);
+        }
+        let mut fallback = Communities::default();
+        fallback.load(&core.system_ini().borrow());
+        f(&mut fallback)
     }
 
     /// `CSE_ALifeTraderAbstract::specific_character`: a trader without one gets its

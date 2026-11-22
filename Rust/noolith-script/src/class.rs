@@ -421,10 +421,13 @@ unsafe extern "C-unwind" fn super_callback(l: *mut lua_State) -> c_int {
         lua_pushvalue(l, lua_upvalueindex(2));
         lua_insert(l, 2);
 
-        lua_call(l, args + 1, 0);
+        let status = lua_pcall(l, args + 1, 0, 0);
 
         lua_pushnil(l);
         lua_setglobal(l, c"super".as_ptr());
+        if status != 0 {
+            return lua_error(l);
+        }
         0
     }
 }
@@ -460,10 +463,13 @@ unsafe extern "C-unwind" fn constructor_dispatcher(l: *mut lua_State) -> c_int {
         lua_pop(l, 1);
         lua_insert(l, 1);
 
-        lua_call(l, args, 0);
+        let status = lua_pcall(l, args, 0, 0);
 
         lua_pushnil(l);
         lua_setglobal(l, c"super".as_ptr());
+        if status != 0 {
+            return lua_error(l);
+        }
 
         // Noolith's check in luabind: an engine class, or a script class built on one,
         // must have its engine object by now. An object without one would fail at its
@@ -581,7 +587,9 @@ unsafe extern "C-unwind" fn destroy_instance(l: *mut lua_State) -> c_int {
             lua_pop(l, 1);
         } else {
             lua_pushvalue(l, 1);
-            lua_call(l, 1, 0);
+            if lua_pcall(l, 1, 0, 0) != 0 {
+                lua_pop(l, 1);
+            }
         }
         let object = lua_touserdata(l, 1).cast::<ObjectRep>();
         if !object.is_null() && !(*object).instance.is_null() {

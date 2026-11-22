@@ -98,15 +98,18 @@ fn inside(stack: &mut Stack) -> Result<i32, String> {
         0.001
     };
     let (id, name) = {
-        let o = object.borrow();
+        let o = object.try_borrow().map_err(|_| QUIET.to_string())?;
         (o.desc.id, o.desc.name.clone())
     };
     let server = core
         .alife()
         .and_then(|alife| alife.object(id))
         .filter(|server| {
-            let kind = server.borrow().kind;
-            kind.is(Kind::Restrictor) || kind.is(Kind::SmartCover) || kind.is(Kind::Climable)
+            server.try_borrow().is_ok_and(|s| {
+                s.kind.is(Kind::Restrictor)
+                    || s.kind.is(Kind::SmartCover)
+                    || s.kind.is(Kind::Climable)
+            })
         });
     let Some(server) = server else {
         core.log(
@@ -115,7 +118,7 @@ fn inside(stack: &mut Stack) -> Result<i32, String> {
         );
         return boolean(stack, false);
     };
-    let s = server.borrow();
+    let s = server.try_borrow().map_err(|_| QUIET.to_string())?;
     let mut shapes = RestrictorShapes::default();
     shapes.set_transform(
         &[s.position.x, s.position.y, s.position.z],
@@ -142,14 +145,15 @@ fn inside(stack: &mut Stack) -> Result<i32, String> {
 fn center(stack: &mut Stack) -> Result<i32, String> {
     let (core, object) = this_core(stack)?;
     let (id, mut center) = {
-        let o = object.borrow();
+        let o = object.try_borrow().map_err(|_| QUIET.to_string())?;
         (o.desc.id, o.position())
     };
-    if let Some(server) = core.alife().and_then(|alife| alife.object(id)) {
-        let kind = server.borrow().kind;
-        if kind.is_trader() {
+    if let Some(server) = core.alife().and_then(|alife| alife.object(id))
+        && let Ok(s) = server.try_borrow()
+    {
+        if s.kind.is_trader() {
             center.y += 0.9;
-        } else if kind.is(Kind::Monster) {
+        } else if s.kind.is(Kind::Monster) {
             center.y += 0.5;
         }
     }
@@ -220,7 +224,8 @@ pub fn register_objects(lua: &mut Lua) -> Result<(), String> {
             "alive",
             f!(|s| {
                 let (core, object) = this_core(s)?;
-                let v = core.object_alive(&object.borrow());
+                let o = object.try_borrow().map_err(|_| QUIET.to_string())?;
+                let v = core.object_alive(&o);
                 boolean(s, v)
             }),
         )
@@ -242,7 +247,8 @@ pub fn register_objects(lua: &mut Lua) -> Result<(), String> {
             "level_vertex_id",
             f!(|s| {
                 let (core, object) = this_core(s)?;
-                let v = core.object_level_vertex(&object.borrow());
+                let o = object.try_borrow().map_err(|_| QUIET.to_string())?;
+                let v = core.object_level_vertex(&o);
                 number(s, f64::from(v))
             }),
         )
@@ -250,7 +256,8 @@ pub fn register_objects(lua: &mut Lua) -> Result<(), String> {
             "game_vertex_id",
             f!(|s| {
                 let (core, object) = this_core(s)?;
-                let v = core.object_game_vertex(&object.borrow());
+                let o = object.try_borrow().map_err(|_| QUIET.to_string())?;
+                let v = core.object_game_vertex(&o);
                 number(s, f64::from(v))
             }),
         )
@@ -286,7 +293,7 @@ pub fn register_objects(lua: &mut Lua) -> Result<(), String> {
             "has_info",
             f!(|s| {
                 let (core, object) = this_core(s)?;
-                let id = object.borrow().desc.id;
+                let id = object.try_borrow().map_err(|_| QUIET.to_string())?.desc.id;
                 let has = core
                     .alife()
                     .is_some_and(|alife| alife.has_info(id, &s.string_lenient(2)));
@@ -297,7 +304,7 @@ pub fn register_objects(lua: &mut Lua) -> Result<(), String> {
             "dont_has_info",
             f!(|s| {
                 let (core, object) = this_core(s)?;
-                let id = object.borrow().desc.id;
+                let id = object.try_borrow().map_err(|_| QUIET.to_string())?.desc.id;
                 let has = core
                     .alife()
                     .is_some_and(|alife| alife.has_info(id, &s.string_lenient(2)));
@@ -566,7 +573,10 @@ pub fn register_objects(lua: &mut Lua) -> Result<(), String> {
         // `CPostprocessAnimator::Stop(1)`: it fades out over a second.
         if let Some(core) = s.core() {
             let id = int(s, 1);
-            let stopped = core.post_effectors.borrow_mut().playing.stop(id, 1.0);
+            let stopped = core
+                .post_effectors
+                .try_borrow_mut()
+                .is_ok_and(|mut e| e.playing.stop(id, 1.0));
             if stopped {
                 core.host().post_process_effector(id, "", false);
             }
@@ -576,9 +586,10 @@ pub fn register_objects(lua: &mut Lua) -> Result<(), String> {
     // (id, factor, speed) moves towards the factor at a speed, and (id, factor)
     // sets it at once.
     namespace_function(lua, "level", "set_pp_effector_factor", |s| {
-        if let Some(core) = s.core() {
+        if let Some(core) = s.core()
+            && let Ok(mut effectors) = core.post_effectors.try_borrow_mut()
+        {
             let (id, factor) = (int(s, 1), s.number_lenient(2) as f32);
-            let mut effectors = core.post_effectors.borrow_mut();
             if s.top() >= 3 {
                 effectors
                     .playing

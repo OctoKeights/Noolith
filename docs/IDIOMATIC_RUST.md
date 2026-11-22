@@ -84,9 +84,9 @@ module named in it.
 | Crate | State |
 |---|---|
 | All | On the 2024 edition (Nov 2026) |
-| `noolith-data` | Done ([details](#noolith-data)). Next: `noolith-script` |
-| `noolith-script` | |
-| `noolith-ffi` | |
+| `noolith-data` | Done ([details](#noolith-data)) |
+| `noolith-script` | Safety & re-entrancy hardened ([details](#noolith-script)); typed error & splitting pass open |
+| `noolith-ffi` | Skipped (retires once `particles_gpu` moves in stage 8) |
 | `noolith-converter` | |
 | `noolith-parity` | |
 | `ogg_nrp`, `theora_nrp` | Moved to their own repositories (22 Nov 2026): clippy's pedantic group and every public item documented there, their APIs still libogg's and libtheora's |
@@ -114,6 +114,21 @@ No function of over a hundred lines and no `allow` is left in `noolith-data`.
   the HUD, the message box, the scroll bar, the drag and drop lists and the fonts split into
   their steps, and one loader for the UI's files), and `compression`, `console` and
   `action_planner`.
+
+### `noolith-script`
+
+- **Memory and FFI safety** (22 Nov 2026): `Engine` owns `Rc<Core>` (with `Rc::as_ptr` in Lua's
+  registry and cleared on drop) and `CorePtr` uses `Weak<Core>` with no `unsafe`; `VectorRef`
+  holds real `Ref`/`RefMut` guards through `ScriptClass::with_base`/`with_base_mut` instead of
+  unguarded borrows; `destroy_instance` runs `__finalize` under `lua_pcall` so throwing
+  finalizers never leak `Holder`; `constructor_dispatcher` and `super_callback` clear `super` on
+  `__init` failure; `method_trampoline` forwards `SCRIPT_ERROR`; `finish` drops `Vec<u8>` before
+  `lua_pushlstring`/`lua_error`; `push_object` allocates the Lua userdata before boxing
+  `Holder`; and `Lua::call_member` caches its compiled helper in the registry.
+- **`RefCell` re-entrancy** (22 Nov 2026): `with_game_graph` and `with_level_graph` clone out
+  `Rc<GameGraph>`/`Rc<LevelGraph>` before calling their closure, `with_communities`,
+  `with_trade_terms` and `with_console` avoid nested/panicking borrows, and object/condition
+  exports use `try_borrow`/`try_borrow_mut`.
 
 ## Notes for the next session
 

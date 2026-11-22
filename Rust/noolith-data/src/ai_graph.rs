@@ -17,6 +17,7 @@ use crate::cpp::{f32_to_i32, f32_to_u32, pop_heap, push_heap};
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::path::Path;
+use std::rc::Rc;
 
 pub const INVALID_VERTEX: u32 = 0xFFFF_FFFF;
 pub const INVALID_GAME_VERTEX: u16 = 0xFFFF;
@@ -1094,9 +1095,9 @@ impl GameGraph {
 pub struct AiGraphs {
     data_dir: String,
     game_tried: bool,
-    game: Option<GameGraph>,
-    level_graphs: BTreeMap<String, Option<LevelGraph>>,
-    cross_tables: BTreeMap<String, Option<CrossTable>>,
+    game: Option<Rc<GameGraph>>,
+    level_graphs: BTreeMap<String, Option<Rc<LevelGraph>>>,
+    cross_tables: BTreeMap<String, Option<Rc<CrossTable>>>,
     warnings: Vec<String>,
 }
 
@@ -1133,7 +1134,7 @@ impl AiGraphs {
         {
             match GameGraph::read(chunk.data()) {
                 Ok(graph) => {
-                    self.game = Some(graph);
+                    self.game = Some(Rc::new(graph));
                     return;
                 }
                 Err(error) => self
@@ -1145,7 +1146,7 @@ impl AiGraphs {
             if let Some(bytes) = read_whole_file(&format!("{}{file}", self.data_dir)) {
                 match GameGraph::read(&bytes) {
                     Ok(graph) => {
-                        self.game = Some(graph);
+                        self.game = Some(Rc::new(graph));
                         return;
                     }
                     Err(error) => self.warnings.push(format!("{}: {error}", &file[1..])),
@@ -1162,7 +1163,7 @@ impl AiGraphs {
         }
         let graph = match read_whole_file(&format!("{}/levels/{key}/level.ai", self.data_dir)) {
             Some(bytes) => match LevelGraph::read(&bytes) {
-                Ok(graph) => Some(graph),
+                Ok(graph) => Some(Rc::new(graph)),
                 Err(error) => {
                     self.warnings.push(format!("{key}/level.ai: {error}"));
                     None
@@ -1191,7 +1192,7 @@ impl AiGraphs {
         }
         let table = read_whole_file(&format!("{}/levels/{key}/level.gct", self.data_dir)).and_then(
             |bytes| match CrossTable::read(&bytes, true) {
-                Ok(table) => Some(table),
+                Ok(table) => Some(Rc::new(table)),
                 Err(error) => {
                     self.warnings.push(format!("{key}/level.gct: {error}"));
                     None
@@ -1204,21 +1205,36 @@ impl AiGraphs {
     fn cross_loaded(&self, key: &str) -> Option<&CrossTable> {
         match self.cross_in_game(key) {
             Some(id) => self.game.as_ref()?.cross_table_of(id),
-            None => self.cross_tables.get(key)?.as_ref(),
+            None => self.cross_tables.get(key)?.as_deref(),
         }
     }
 
     /// Returns the game graph, or none when the game has none readable.
     pub fn game(&mut self) -> Option<&GameGraph> {
         self.load_game();
-        self.game.as_ref()
+        self.game.as_deref()
+    }
+
+    /// Returns a shared handle to the game graph so callers can release any
+    /// borrow of `AiGraphs` before running callbacks.
+    pub fn game_rc(&mut self) -> Option<Rc<GameGraph>> {
+        self.load_game();
+        self.game.clone()
     }
 
     /// Returns a level's graph, if it has one that reads.
     pub fn level(&mut self, level: &str) -> Option<&LevelGraph> {
         let key = lower(level);
         self.load_level(&key);
-        self.level_graphs.get(&key)?.as_ref()
+        self.level_graphs.get(&key)?.as_deref()
+    }
+
+    /// Returns a shared handle to a level's graph so callers can release any
+    /// borrow of `AiGraphs` before running callbacks.
+    pub fn level_rc(&mut self, level: &str) -> Option<Rc<LevelGraph>> {
+        let key = lower(level);
+        self.load_level(&key);
+        self.level_graphs.get(&key)?.clone()
     }
 
     /// Returns a level's cross table: the game graph's own, or else the level's
@@ -1236,7 +1252,7 @@ impl AiGraphs {
         self.load_level(&key);
         self.load_cross(&key);
         (
-            self.level_graphs.get(&key).and_then(Option::as_ref),
+            self.level_graphs.get(&key).and_then(Option::as_deref),
             self.cross_loaded(&key),
         )
     }

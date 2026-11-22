@@ -89,32 +89,35 @@ struct VectorRef {
 }
 
 impl ScriptClass for VectorRef {
-    fn base_ref(&self, wanted: TypeId) -> Option<&dyn Any> {
+    fn with_base(&self, wanted: TypeId, f: &mut dyn FnMut(&dyn Any)) -> bool {
         if wanted != TypeId::of::<Fvector>() {
-            return None;
+            return false;
         }
-        // SAFETY: the reference is used only inside one `Stack::with` (the vector's
-        // functions copy the vector out and put it back), during which nothing else
-        // runs. An object that is being changed right now is refused instead.
-        let object = unsafe { self.object.try_borrow_unguarded() }.ok()?;
-        Some(match self.field {
+        let Ok(object) = self.object.try_borrow() else {
+            return false;
+        };
+        let vec = match self.field {
             VectorField::Position => &object.position,
             VectorField::Angle => &object.angle,
             VectorField::Torso => &object.torso,
-        } as &dyn Any)
+        };
+        f(vec);
+        true
     }
-    fn base_mut(&mut self, wanted: TypeId) -> Option<&mut dyn Any> {
-        if wanted != TypeId::of::<Fvector>() || self.object.try_borrow_mut().is_err() {
-            return None;
+    fn with_base_mut(&mut self, wanted: TypeId, f: &mut dyn FnMut(&mut dyn Any)) -> bool {
+        if wanted != TypeId::of::<Fvector>() {
+            return false;
         }
-        // SAFETY: as above. The object isn't borrowed, and nothing else runs while the
-        // one `Stack::with_mut` this is used in writes the vector.
-        let object = unsafe { &mut *self.object.as_ptr() };
-        Some(match self.field {
+        let Ok(mut object) = self.object.try_borrow_mut() else {
+            return false;
+        };
+        let vec = match self.field {
             VectorField::Position => &mut object.position,
             VectorField::Angle => &mut object.angle,
             VectorField::Torso => &mut object.torso,
-        } as &mut dyn Any)
+        };
+        f(vec);
+        true
     }
 }
 

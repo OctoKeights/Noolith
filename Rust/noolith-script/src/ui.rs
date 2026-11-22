@@ -57,19 +57,18 @@ pub struct UiState {
     pub(crate) trade: RefCell<Option<Rc<crate::inventory::TraderThings>>>,
 }
 
-/// The engine, for what the UI keeps to call later. The UI's parts live in the
-/// engine's `Core` and go with it, so the engine is there whenever they call.
-#[derive(Clone, Copy)]
-pub(crate) struct CorePtr(*const Core);
+/// A weak handle to the engine's `Core`, for UI callbacks and windows that may
+/// outlive a single call (or even the engine itself) without raw pointers.
+#[derive(Clone)]
+pub(crate) struct CorePtr(Weak<Core>);
 
 impl CorePtr {
     pub(crate) fn new(core: &Core) -> CorePtr {
-        CorePtr(core)
+        CorePtr(core.weak())
     }
 
-    pub(crate) fn get(&self) -> &Core {
-        // SAFETY: see above. The engine's `Core` is boxed and doesn't move.
-        unsafe { &*self.0 }
+    pub(crate) fn upgrade(&self) -> Option<Rc<Core>> {
+        self.0.upgrade()
     }
 }
 
@@ -105,7 +104,9 @@ impl Core {
         game.hud_visible.set(self.hud_visible());
         let core = CorePtr::new(self);
         *game.on_night_vision.borrow_mut() = Some(Rc::new(move || {
-            core.get().switch_night_vision();
+            if let Some(core) = core.upgrade() {
+                core.switch_night_vision();
+            }
         }));
         if let Some(warnings) = with_ui(|ui| ui.warnings().to_vec()) {
             for warning in warnings {
@@ -179,11 +180,14 @@ impl Core {
         }
         self.ui_context();
         let menu = Rc::new(MainMenu::new());
-        let core = CorePtr::new(self);
+        let create_core = CorePtr::new(self);
         *menu.create_start_dialog.borrow_mut() =
-            Some(Rc::new(move || core.get().make_start_dialog()));
+            Some(Rc::new(move || create_core.upgrade()?.make_start_dialog()));
+        let destroy_core = CorePtr::new(self);
         *menu.destroy_start_dialog.borrow_mut() = Some(Rc::new(move |_: &Wnd| {
-            let core = core.get();
+            let Some(core) = destroy_core.upgrade() else {
+                return;
+            };
             if let Some(kept) = core.ui_state.start_dialog.take() {
                 // SAFETY: the engine's own state, and a reference it took in that state's
                 // registry.
@@ -372,18 +376,32 @@ impl Core {
     fn make_sequencer(&self) -> Sequencer {
         let core = CorePtr::new(self);
         let mut tutorial = Sequencer::new();
+        let c_call = core.clone();
+        let c_check = core.clone();
+        let c_frame = core.clone();
+        let c_play = core.clone();
+        let c_stop = core.clone();
+        let c_video = core.clone();
+        let c_pause = core.clone();
+        let c_paused = core.clone();
+        let c_shown = core.clone();
+        let c_pda = core;
         tutorial.host = SequencerHost {
             call: Some(Rc::new(move |function: &str| {
-                if let Err(error) = core.get().call_function(function) {
-                    core.get()
-                        .log(LogLevel::Error, &format!("sequence: {error}"));
+                let Some(core) = c_call.upgrade() else { return };
+                if let Err(error) = core.call_function(function) {
+                    core.log(LogLevel::Error, &format!("sequence: {error}"));
                 }
             })),
             check: Some(Rc::new(move |function: &str| {
-                core.get().check_function(function)
+                c_check
+                    .upgrade()
+                    .is_none_or(|core| core.check_function(function))
             })),
             frame: Some(Rc::new(move |function: &str, factor: f32| {
-                let core = core.get();
+                let Some(core) = c_frame.upgrade() else {
+                    return;
+                };
                 let l = core.state();
                 // SAFETY: the engine's own Lua state, which lives as long as the engine does.
                 unsafe {
@@ -397,7 +415,9 @@ impl Core {
                 }
             })),
             play_sound: Some(Rc::new(move |sound: &str| {
-                let core = core.get();
+                let Some(core) = c_play.upgrade() else {
+                    return 0.0;
+                };
                 let length = core.host().sound_length(sound);
                 let handle = core.host().start_sound(&SoundPlay {
                     name: sound.to_string(),
@@ -412,21 +432,31 @@ impl Core {
                 length as f32 / 1000.0
             })),
             stop_sound: Some(Rc::new(move |sound: &str| {
-                let core = core.get();
+                let Some(core) = c_stop.upgrade() else { return };
                 let handle = core.ui_state.tutorial_sounds.borrow_mut().remove(sound);
                 if let Some(handle) = handle {
                     core.host().stop_sound(handle, false);
                 }
             })),
             video_length: Some(Rc::new(move |texture: &str| {
-                core.get().host().video_length(texture)
+                c_video
+                    .upgrade()
+                    .map_or(0.0, |core| core.host().video_length(texture))
             })),
             pause: Some(Rc::new(move |paused: bool| {
-                core.get().host().set_paused(paused)
+                if let Some(core) = c_pause.upgrade() {
+                    core.host().set_paused(paused);
+                }
             })),
-            paused: Some(Rc::new(move || core.get().host().is_paused())),
+            paused: Some(Rc::new(move || {
+                c_paused
+                    .upgrade()
+                    .is_some_and(|core| core.host().is_paused())
+            })),
             game_window_shown: Some(Rc::new(move || {
-                let core = core.get();
+                let Some(core) = c_shown.upgrade() else {
+                    return false;
+                };
                 core.is_game_ui_active()
                     && core
                         .ui_state
@@ -436,7 +466,7 @@ impl Core {
                         .is_some_and(|game| game.any_dialog())
             })),
             show_pda: Some(Rc::new(move |section: &str| {
-                let core = core.get();
+                let Some(core) = c_pda.upgrade() else { return };
                 let Some(game) = core
                     .ui_state
                     .game_ui
