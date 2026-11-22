@@ -27,11 +27,13 @@
   8. particles;
   9. tools.
 
-  As of 22 November 2026, stages 1 to 8 are done (including the games' scripted main menus,
-  HUD, inventory, PDA, talk, trade, search, `.ogm` videos, saved games, and GPU compute / CPU
-  fallback particle effects across levels, anomalies, weapons, impacts and scripts), and stage 9
-  (tools) is next. After stage 9, *Call of Pripyat* is the first full start-to-end
-  playthrough target, followed by *Clear Sky*, *Shadow of Chernobyl* and *Anomaly* (see below).
+  As of 23 November 2026, all nine stages (1 to 9) of the Bevy port are done: the game shell,
+  levels and Solari path tracing, skinned models and Avian physics, the player, weapons and 3D
+  reverb sound, LuaJIT scripting, A-Life and anomalies, the games' UI, videos and saved games,
+  GPU compute / CPU fallback particles, and Stage 9's developer console, `ShowTexture` viewer,
+  unattended `noolith.Test` runner, `LoadTimes` and WGSL GPU texture enhancing. *Call of Pripyat*
+  is now the first full start-to-end playthrough target, followed by *Clear Sky*, *Shadow of
+  Chernobyl* and *Anomaly* (see below).
 
 ## What the Unreal version had (to 19 November 2026)
 

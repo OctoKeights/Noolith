@@ -85,10 +85,10 @@ Lines are those of the Unreal files on `unreal-last`, headers included.
 | Unreal | Lines | What it did | In Bevy | Stage |
 |---|---|---|---|---|
 | `NoolithAssetSubsystem` | 1,384 | Where converted data is; the game picked; what to convert before a level loads; textures, materials and meshes loaded and cached | `noolith-game::installs`, `loading.rs` (done); asset caches with the level | 1, 2 |
-| `NoolithConversion`, `NoolithProgress` | 1,194 | Installs found (GOG, Steam, Epic, folders added); converting in the background; progress and time estimates | `noolith-game::installs`, `::progress`, `shell.rs` (done; `FNoolithLoadTimes` and `RunOnGameThread` when a stage needs them) | 1 |
+| `NoolithConversion`, `NoolithProgress` | 1,194 | Installs found (GOG, Steam, Epic, folders added); converting in the background; progress and time estimates | `noolith-game::installs`, `::progress` (`Progress`, `LoadTimes`), `shell.rs`, `loading.rs` (done) | 1, 9 |
 | `NoolithSettings` | 166 | Noolith's settings, saved | `noolith-game::settings`: `Settings.ini` in the user's settings folder (done) | 1 |
-| `NoolithMenuGameMode`, `NoolithLevelMenu`, `NoolithDebugHUD` | 918 | Noolith's own menu (Play, Install, Settings, Quit); the level picker; textures on screen | `menu.rs`, `ui.rs`, `level.rs`'s corner, `noolith-game::games` (done, with each game's own Main menu button on Play; the picker's drop-down left out as Play lists the levels); textures on screen with the console | 1, 7, 9 |
-| `NoolithLoadingScreen`, `NoolithTestBootstrap`, `NoolithGameMode` | 642 | The loading screen; the level chosen at start (command line, menu) | `loading.rs`, the app's states in `main.rs` (done; the test models and commands with the tools) | 1, 9 |
+| `NoolithMenuGameMode`, `NoolithLevelMenu`, `NoolithDebugHUD` | 918 | Noolith's own menu (Play, Install, Settings, Quit); the level picker; textures on screen | `menu.rs`, `ui.rs`, `level.rs`'s corner, `console.rs` (`ShownTexture`), `noolith-game::games` (done) | 1, 7, 9 |
+| `NoolithLoadingScreen`, `NoolithTestBootstrap`, `NoolithGameMode` | 642 | The loading screen; the level chosen at start (command line, menu) | `loading.rs`, `console.rs`, `test_run.rs`, the app's states in `main.rs` (done) | 1, 9 |
 | `NoolithLevelActor`, `NoolithMeshLoader`, `NoolithTextureLoader`, `NoolithMeshInfo` | 2,471 | A level from `level.json`: cells, trees, collision, lights, `level.spawn` props and player start, static particles, zones | `noolith-game::spawn`, `::collision`, `scene.rs`, `level.rs` (cells, trees, their materials, lamps, grass, props, player start, collision and static particles done) | 2, 8 |
 | `NoolithMaterialBuilder` | 1,088 | The base materials: opaque, masked, foliage, terrain (four detail textures by mask), water, glass, grass, sky, particles | `noolith-game::materials`, `::particles`, `materials.rs`, `particles/` and `shaders/` (done for the level's surfaces, the sky and particles; the torch's light in stage 4) | 2, 8 |
 | `NoolithLamp`, `NoolithTorch` | 376 | The level's lamps; the player's torch from `[torch_definition]` | `noolith-game::lamps`, `::torch`, `lamps.rs`, `torch.rs` (done but for the beam's spot texture) | 2, 4 |
@@ -108,8 +108,8 @@ Lines are those of the Unreal files on `unreal-last`, headers included.
 | `NoolithAnomalies` | 881 | Zones with their particles, sounds, lights and blowouts | `anomalies.rs` (done: the zones, what they do to the player and to what else is in them, sounds, lights, particles and the visual zones' models) | 6, 8 |
 | `NoolithGameUi` | 1,544 | X-Ray's UI drawn from the core's draw list; mouse and keys; videos; saved games; the games' main menu, HUD, PDA, inventory | `noolith-game::game_ui`, `game_ui/` (done) | 7 |
 | `NoolithParticles`, `NoolithGpuParticles`, `NoolithParticles.usf` | 3,629 | `particles.xr` effects simulated on the GPU (or the CPU) and drawn as sprites | `noolith-game::particles`, `particles/`, `shaders/particle.wesl`, `shaders/particles_prep.wesl`, `shaders/particles_sim.wesl` (done: GPU compute simulation and sprite pools, with CPU fallback) | 8 |
-| `NoolithGpuTextures`, `NoolithTextures.usf` | 520 | The converter's texture enhance pass on the GPU | the CPU path in the core; a compute shader later | 9 |
-| `NoolithTestRunner`, `NoolithTestLevelBuilder` | 867 | `noolith.Test`: convert, load, screenshot, commands, quit, for unattended checks | `--test` options; a console | 9 |
+| `NoolithGpuTextures`, `NoolithTextures.usf` | 520 | The converter's texture enhance pass on the GPU | `gpu_textures.rs`, `shaders/texture_enhance.wesl`, with CPU fallback in `noolith-data::texture_enhance` (done) | 9 |
+| `NoolithTestRunner`, `NoolithTestLevelBuilder` | 867 | `noolith.Test`: convert, load, screenshot, commands, quit, for unattended checks | `noolith-game::console`, `console.rs`, `test_run.rs` (`--test`, `--cmd`) (done; editor level builders left out) | 9 |
 | `NoolithNaniteImport`, `NoolithImportedAssets`, `NoolithTextureImport`, `NoolithBaseMaterials` | 637 | Editor imports (Nanite meshes, streaming textures), base material assets | Not ported: Unreal's editor only | |
 
 ## Stages
@@ -159,8 +159,8 @@ When the game no longer needs the comparisons with the C++, the C++ core goes (S
     - the loading screen, which converts a game again first when its data needs it;
     - the level, with its corner and Escape back to the menu;
     - the command line.
-  - Left for later: the level picker's drop-down (the Play page does its job), the games'
-    own main menus (stage 7), and the load times and the test runner (stage 9).
+  - Left out: the level picker's drop-down (the Play page does its job). The games' own main
+    menus (stage 7) and the load times and test runner (stage 9) are done below.
 - **Stage 2, the level (begun 19 November):**
   - In the core (`noolith-game`): which material a surface gets and how shiny it is
     (`materials`), the lamps (`lamps`), the surfaces under the level (`surfaces`) and the
@@ -494,6 +494,38 @@ When the game no longer needs the comparisons with the C++, the C++ core goes (S
     gravitational, burner and electro anomalies), fire a rifle or pistol at walls, metal and
     earth to see muzzle flame, smoke, shells and surface sparks, and toggle **Particles**,
     **GPU particles** and **Particle distance** in Noolith's settings (`F10`).
+- **Stage 9, tools (23 November):**
+  - In the core (`noolith-game::console`, `noolith-game::progress::LoadTimes`,
+    `noolith-game::settings`, `noolith-game::installs`): command tokenization preserving quotes and
+    raw Lua/path tails, `Tab` prefix completion across commands and `noolith.*` settings,
+    `noolith.Test` / `--test` option parsing (`reconvert`, `noplay`, `shot[=s]`, `cmd=[s:]<c>`,
+    `endplay[=s]`, `quit`) and target resolution, `.ntex` batch validation (`audit_textures`),
+    per-stage level load timing (`LoadTimes`, toggled by `noolith.LoadTimes`), and the
+    `gpu_textures` callback hook (`noolith.GpuTextures`).
+  - GPU texture enhancing (`gpu_textures.rs`, `shaders/texture_enhance.wesl`, the port of
+    `NoolithGpuTextures.cpp` and `Shaders/NoolithTextures.usf`): `upscale_cs` (4x4 Catmull-Rom
+    wrapping bicubic), `sharpen_cs` (3x3 unsharp mask and mid-grey contrast), `downsample_cs`
+    (2x2 box-filtered mip chain) and `compress_cs` (range-fit BC1, BC3, BC4 and BC5) run on
+    `RenderDevice` / `RenderQueue` with reusable GPU scratch buffers during background conversions,
+    falling back to `noolith_data::texture_enhance` on the CPU when `noolith.GpuTextures` is off
+    or a texture exceeds device limits.
+  - Developer console, debug texture viewer and unattended runner (`console.rs`, `test_run.rs`,
+    `main.rs`): `` ` `` (`Backquote`) toggles the console overlay (`ArrowUp`/`ArrowDown` history,
+    `Tab` completion, scrollable log), supporting every runtime `noolith.*` command (`Levels`,
+    `ListLevels`, `LoadLevel`, `MainMenu`, `DetectGames`, `Convert`, `AddGame`, `RemoveGame`,
+    `Fly`, `Noclip`, `Goto`, `Time`, `Weather`, `PlaySound`, `SoundEnv`, `ShowTexture` on-screen
+    preview with optional alpha, `TestTextures`, `SpawnModel`, `SpawnCharacter`, `PlayMotion`,
+    `PlayParticles`, `ClearCache`, `Lua`, `CheckScripts`, `ScriptReport`, `ScriptProfileNow`,
+    `ALifeReport`, `ResetScripts`, `Key`, `UiQuads`, `Shot`, `Later`, `EndPlay`, `Test`), every
+    `noolith.*` setting and developer variable (`LoadTimes`, `ScriptProfile`, `ScriptLog`), plus
+    CLI `--cmd <command>` and `--test <spec>`.
+  - Checked by CI and GPU tests: core unit tests (`noolith-game/src/console.rs`, `progress.rs`),
+    headless Bevy console and `ShowTexture` tests (`console.rs`), and GPU vs CPU BC1/BC3/BC4/BC5
+    `enhance_texture` comparison (`gpu_textures.rs`).
+  - **Try:** press `` ` `` in a level or on the menu, type `help`, `noolith.Time 21:30`,
+    `noolith.Weather default_rain`, `noolith.ShowTexture wood/wood_board1`, `noolith.ScriptReport`
+    or `noolith.ALifeReport`, or run `--test "cop_original zaton shot=5 quit"` from the command
+    line.
 
 ## Running it
 
@@ -557,9 +589,10 @@ Controls:
 
 - The mouse looks round (the game holds the cursor; menus and dialogs let it go).
 - `W` `A` `S` `D` walk, `Shift` sprints, `Space` jumps and `Ctrl` crouches.
-- `F2` flies and lands again: `Space` or `E` up, `Ctrl` or `Q` down, `Shift` faster. `F3`
-  flies through walls. (They stand in for Unreal's `noolith.Fly` and `noolith.Noclip` until
-  the console is ported.)
+- `` ` `` (`Backquote`) opens and closes Noolith's developer console (`Tab` completes commands and
+  `noolith.*` settings, `Up` and `Down` recall history, `help` lists them).
+- `F2` (or `noolith.Fly`) flies and lands again: `Space` or `E` up, `Ctrl` or `Q` down, `Shift`
+  faster. `F3` (or `noolith.Noclip`) flies through walls.
 - `L` switches the torch.
 - The game's keys follow `configs/default_controls.ltx` and any bindings saved in `user.ltx`:
   `1` to `6` take a slot's weapon out or put it away, the left mouse button fires, the right
@@ -585,6 +618,10 @@ and `--aim` aims it.
 
 `--character <model>[,<motion>]` puts a skinned model 3 m in front of the player start,
 playing a motion or its idle (Unreal's `noolith.SpawnCharacter`).
+
+`--cmd "<command>"` (repeatable) runs a console command on start (or once the requested level
+enters play), and `--test "<game|all> [level|all] [reconvert] [noplay] [shot[=s]] [cmd=[s:]<c>]
+[endplay[=s]] [quit]"` runs `noolith.Test` unattended.
 
 A run with `--screenshot` takes no keys or mouse: its window is on the screen, and a mouse
 passing over it would turn the view.
