@@ -112,6 +112,11 @@ impl Shell {
         }
     }
 
+    /// Where `Settings.ini` is stored on disk, if known.
+    pub fn settings_path(&self) -> Option<&Path> {
+        self.settings_path.as_deref()
+    }
+
     /// Writes the settings (`FNoolithSettings::Save`).
     pub fn save_settings(&self) {
         if let Some(path) = &self.settings_path

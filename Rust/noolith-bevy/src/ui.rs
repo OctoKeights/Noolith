@@ -51,6 +51,21 @@ pub fn label(text: impl Into<String>, points: f32, colour: Color) -> impl Bundle
 pub struct MenuButton;
 
 pub fn button(text: impl Into<String>, points: f32, width: Option<f32>) -> impl Bundle {
+    styled_button(text, points, width, TEXT)
+}
+
+/// A button whose label is drawn in the menu's accent colour (`Main menu` on
+/// the Play page).
+pub fn accent_button(text: impl Into<String>, points: f32, width: Option<f32>) -> impl Bundle {
+    styled_button(text, points, width, ACCENT)
+}
+
+fn styled_button(
+    text: impl Into<String>,
+    points: f32,
+    width: Option<f32>,
+    colour: Color,
+) -> impl Bundle {
     (
         Button,
         MenuButton,
@@ -67,7 +82,7 @@ pub fn button(text: impl Into<String>, points: f32, width: Option<f32>) -> impl 
         },
         BackgroundColor(BUTTON),
         BorderColor::all(EDGE),
-        children![label(text, points, TEXT)],
+        children![label(text, points, colour)],
     )
 }
 

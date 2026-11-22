@@ -42,6 +42,7 @@ use noolith_game::materials::texture_key;
 
 use crate::fog::GameFog;
 use crate::game_menu::GameMenu;
+use crate::game_ui::{GamePaused, LoadedSave};
 use crate::level::{LevelPart, Rendering, SUN_LUX};
 use crate::loading::LevelChoice;
 use crate::shell::Shell;
@@ -227,18 +228,25 @@ fn start_environment(
     mut commands: Commands,
     choice: Res<LevelChoice>,
     shell: Res<Shell>,
+    saved: Option<Res<LoadedSave>>,
     mut images: ResMut<Assets<Image>>,
 ) {
     let seed = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(1, |since| since.as_nanos() as u64);
-    let environment = match Environment::new(&choice.game_dir, seed) {
+    let mut environment = match Environment::new(&choice.game_dir, seed) {
         Ok(environment) => environment,
         Err(problem) => {
             warn!("Noolith: {problem}, so the level keeps its own sun and Bevy's sky");
             return;
         }
     };
+    if let Some(saved) = saved.as_deref() {
+        environment.set_time(saved.time_of_day);
+        if !saved.weather.is_empty() {
+            environment.set_weather(&saved.weather);
+        }
+    }
     info!("Noolith: {}", environment.describe(clock_settings(&shell)));
     let mut level = LevelEnvironment {
         environment,
@@ -322,13 +330,14 @@ fn run_environment(
     shell: Res<Shell>,
     rendering: Res<Rendering>,
     menu: Res<GameMenu>,
+    paused: Option<Res<GamePaused>>,
     time: Res<Time>,
     mut images: ResMut<Assets<Image>>,
     mut suns: Query<(&mut DirectionalLight, &mut Transform), With<Sun>>,
     mut cameras: LevelCameras,
 ) {
     let level = &mut *level;
-    if !menu.open {
+    if !menu.open && !paused.is_some_and(|p| p.0) {
         level.seconds += time.delta_secs();
         let turned = level
             .environment

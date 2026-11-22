@@ -69,6 +69,10 @@ pub struct LyingItem {
 #[derive(Resource, Default)]
 struct DroppedPhysics(Option<Option<std::sync::Arc<PhysicsLibrary>>>);
 
+/// The items' frame: picking up what is looked at and spawning dropped items.
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub struct ItemsFrame;
+
 pub struct ItemsPlugin;
 
 impl Plugin for ItemsPlugin {
@@ -84,6 +88,7 @@ impl Plugin for ItemsPlugin {
                 Update,
                 (spawn_dropped, pick_up)
                     .chain()
+                    .in_set(ItemsFrame)
                     .after(GameFrame)
                     .run_if(in_state(AppState::Playing)),
             );

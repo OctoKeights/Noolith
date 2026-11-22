@@ -75,14 +75,12 @@ impl GameUiDrawList {
     }
 }
 
-#[allow(dead_code)]
 struct VideoSurface {
     video: TheoraVideo,
     start_secs: f64,
     shown_secs: f64,
 }
 
-#[allow(dead_code)]
 struct UiTextureEntry {
     id: u32,
     handle: Handle<Image>,
@@ -93,7 +91,6 @@ struct UiTextureEntry {
 
 /// Loads and caches converted UI textures (`textures/*.ntex`), `$white`, and
 /// Theora `.ogm` video surfaces (`SNoolithGameUi::Find` and `UpdateVideo`).
-#[allow(dead_code)]
 #[derive(Resource, Default)]
 pub struct UiTextures {
     game_dir: Option<PathBuf>,
@@ -102,7 +99,6 @@ pub struct UiTextures {
     by_id: Vec<AssetId<Image>>,
 }
 
-#[allow(dead_code)]
 impl UiTextures {
     /// Sets the converted game folder UI textures are read from, clearing any
     /// previous game's cached textures while keeping `$white`.
@@ -247,7 +243,6 @@ impl UiTextures {
     }
 }
 
-#[allow(dead_code)]
 fn clamped_sampler() -> ImageSampler {
     ImageSampler::Descriptor(ImageSamplerDescriptor {
         address_mode_u: ImageAddressMode::ClampToEdge,
@@ -257,7 +252,6 @@ fn clamped_sampler() -> ImageSampler {
     })
 }
 
-#[allow(dead_code)]
 fn load_ui_entry(
     game_dir: &Path,
     texture: &str,

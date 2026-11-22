@@ -38,6 +38,7 @@ use noolith_game::player::{
 };
 
 use crate::game_menu::GameMenu;
+use crate::game_ui::{GamePaused, GameUiState};
 use crate::level::LevelPart;
 use crate::scripts::PlayerInput;
 use crate::shell::Shell;
@@ -59,6 +60,8 @@ pub struct LevelStart {
     /// The level's player start: on the ground, and the yaw in X-Ray's space
     /// (radians).
     pub start: Option<(Vec3, f32)>,
+    /// Initial pitch in X-Ray's space (radians), non-zero when loading a save.
+    pub pitch: f32,
     /// The level's bounds.
     pub min: Vec3,
     pub max: Vec3,
@@ -179,7 +182,7 @@ fn spawn_player(mut commands: Commands, start: Res<LevelStart>, players: Query<(
                 pitch,
             )
         }
-        (None, Some((ground, yaw))) => (ground + Vec3::Y * (HALF_HEIGHT + 0.1), yaw, 0.0),
+        (None, Some((ground, yaw))) => (ground + Vec3::Y * (HALF_HEIGHT + 0.1), yaw, start.pitch),
         (None, None) => ((start.min + start.max) / 2.0, 0.0, 0.0),
     };
     commands.spawn((
@@ -245,12 +248,15 @@ fn place_player(
     warn!("Noolith: no ground found to stand on; flying (F2 to walk)");
 }
 
-/// The keys and the mouse, unless Noolith's menu is open or the run is
+/// The keys and the mouse, unless a menu or dialog is open or the run is
 /// unattended.
+#[allow(clippy::too_many_arguments)]
 fn control_player(
     keys: Res<ButtonInput<KeyCode>>,
     mouse: Res<AccumulatedMouseMotion>,
     menu: Res<GameMenu>,
+    game_ui: Option<Res<GameUiState>>,
+    paused: Option<Res<GamePaused>>,
     shell: Res<Shell>,
     test: Option<Res<TestRun>>,
     input: Res<PlayerInput>,
@@ -260,9 +266,14 @@ fn control_player(
         return;
     };
     // An unattended run stands still: its window is on the screen, and a
-    // mouse passing over it would turn the view. The scripts' scenes take the
-    // controls too (`level.disable_input`).
-    if menu.open || test.is_some() || !input.enabled {
+    // mouse passing over it would turn the view. The scripts' scenes and the
+    // game's dialogs/menus take the controls too.
+    if menu.open
+        || game_ui.is_some_and(|ui| ui.captures_input)
+        || paused.is_some_and(|p| p.0)
+        || test.is_some()
+        || !input.enabled
+    {
         player.controls = Controls::default();
         return;
     }
@@ -323,8 +334,10 @@ fn floor_under(
 /// Moves the player a frame: through anything in noclip, sliding along
 /// what's in the way when flying or falling, and along the floor when
 /// walking.
+#[allow(clippy::too_many_arguments)]
 fn move_player(
     time: Res<Time>,
+    paused: Option<Res<GamePaused>>,
     capsules: Res<Capsules>,
     move_and_slide: MoveAndSlide,
     mut players: Query<(&mut Player, &mut Transform)>,
@@ -332,6 +345,9 @@ fn move_player(
     masses: Query<&ComputedMass>,
     mut bodies: Query<Forces>,
 ) {
+    if paused.is_some_and(|p| p.0) {
+        return;
+    }
     let Ok((mut player, mut transform)) = players.single_mut() else {
         return;
     };
@@ -521,22 +537,31 @@ pub fn follow_player(
 }
 
 /// The mouse looks round while the level is played, so the cursor is held
-/// and hidden; Noolith's menu, the other screens and an unattended run let
-/// it go.
+/// and hidden; Noolith's menu, the game's dialogs/menus, the other screens
+/// and an unattended run let it go.
 fn grab_cursor(
     state: Res<State<AppState>>,
     menu: Res<GameMenu>,
+    game_ui: Option<Res<GameUiState>>,
     test: Option<Res<TestRun>>,
     mut windows: Query<(&Window, &mut CursorOptions), With<PrimaryWindow>>,
 ) {
     let Ok((window, mut cursor)) = windows.single_mut() else {
         return;
     };
-    let hold = *state.get() == AppState::Playing && !menu.open && test.is_none() && window.focused;
-    let (mode, visible) = if hold {
-        (CursorGrabMode::Locked, false)
+    let ui_state = game_ui.as_deref().copied().unwrap_or_default();
+    let hold = *state.get() == AppState::Playing
+        && !menu.open
+        && !ui_state.captures_input
+        && test.is_none()
+        && window.focused;
+    let hide_for_menu =
+        !menu.open && test.is_none() && ui_state.menu_active && !ui_state.needs_cursor;
+    let visible = !hold && !hide_for_menu;
+    let mode = if hold {
+        CursorGrabMode::Locked
     } else {
-        (CursorGrabMode::None, true)
+        CursorGrabMode::None
     };
     if cursor.grab_mode != mode || cursor.visible != visible {
         cursor.grab_mode = mode;

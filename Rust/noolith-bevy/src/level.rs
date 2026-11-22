@@ -40,7 +40,8 @@ use noolith_game::materials::ShininessSettings;
 
 use crate::environment::{LevelEnvironment, SkyCubes, Sun};
 use crate::game::Game;
-use crate::game_menu::GameMenu;
+use crate::game_menu::{GameMenu, OpenSettingsMenu};
+use crate::game_ui::LoadedSave;
 use crate::grass::LevelGrass;
 use crate::items;
 use crate::lamps;
@@ -247,9 +248,11 @@ fn choose_rendering(
 
 /// Gives the loaded level's meshes and images to Bevy, to be kept while it's
 /// played.
+#[allow(clippy::too_many_arguments)]
 fn take_level(
     mut commands: Commands,
     start: Res<StartCamera>,
+    saved: Option<Res<LoadedSave>>,
     mut level: ResMut<Level>,
     mut spawned: ResMut<Spawned>,
     mut mesh_assets: ResMut<Assets<Mesh>>,
@@ -277,13 +280,25 @@ fn take_level(
         ));
     }
     debug!("Noolith: {colliders} colliders");
-    commands.insert_resource(LevelStart {
-        view: start.0,
-        start: scene.player_start,
-        min: scene.min,
-        max: scene.max,
-        collision: colliders > 0,
-    });
+    let level_start = match saved.as_deref() {
+        Some(saved) => LevelStart {
+            view: None,
+            start: Some((saved.feet, saved.yaw)),
+            pitch: saved.pitch,
+            min: scene.min,
+            max: scene.max,
+            collision: colliders > 0,
+        },
+        None => LevelStart {
+            view: start.0,
+            start: scene.player_start,
+            pitch: 0.0,
+            min: scene.min,
+            max: scene.max,
+            collision: colliders > 0,
+        },
+    };
+    commands.insert_resource(level_start);
     let meshes: Vec<Handle<Mesh>> = scene
         .meshes
         .into_iter()
@@ -651,8 +666,8 @@ fn spawn_view(
     }
 }
 
-/// The corner: "cop_original / zaton", and the button back to the menu
-/// (`FNoolithLevelMenu::Show`).
+/// The corner: "cop_original / zaton", Noolith's settings button and the
+/// button back to the launcher (`FNoolithLevelMenu::Show`).
 fn spawn_corner(mut commands: Commands, choice: Res<LevelChoice>) {
     let current = format!("{} / {}", choice.game, choice.level);
     commands
@@ -672,12 +687,27 @@ fn spawn_corner(mut commands: Commands, choice: Res<LevelChoice>) {
         ))
         .with_children(|corner| {
             corner.spawn(ui::label(current, 11.0, ui::TEXT));
-            corner.spawn((
-                ui::button("Main menu", 11.0, None),
-                observe(|_: On<Activate>, mut next: ResMut<NextState<AppState>>| {
-                    next.set(AppState::Menu);
-                }),
-            ));
-            corner.spawn(ui::label("Escape: settings", 8.0, ui::DIM));
+            corner
+                .spawn(Node {
+                    column_gap: px(6),
+                    ..default()
+                })
+                .with_children(|buttons| {
+                    buttons.spawn((
+                        ui::button("Settings", 11.0, None),
+                        observe(
+                            |_: On<Activate>, mut open: MessageWriter<OpenSettingsMenu>| {
+                                open.write(OpenSettingsMenu);
+                            },
+                        ),
+                    ));
+                    buttons.spawn((
+                        ui::button("Launcher", 11.0, None),
+                        observe(|_: On<Activate>, mut next: ResMut<NextState<AppState>>| {
+                            next.set(AppState::Menu);
+                        }),
+                    ));
+                });
+            corner.spawn(ui::label("Esc: menu  F10: settings", 8.0, ui::DIM));
         });
 }

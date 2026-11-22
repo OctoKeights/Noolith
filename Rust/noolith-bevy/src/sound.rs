@@ -347,6 +347,7 @@ impl Plugin for SoundPlugin {
             .add_message::<PlaySound>()
             .add_message::<RetuneSound>()
             .init_resource::<Sounds>()
+            .init_resource::<ActiveSoundGame>()
             .init_resource::<LevelAmbient>()
             .add_systems(
                 OnEnter(AppState::Playing),
@@ -363,14 +364,21 @@ impl Plugin for SoundPlugin {
             })
             .add_systems(
                 Update,
+                (play_sounds, stop_orphans, retune_sounds.after(play_sounds)).run_if(
+                    |state: Res<State<AppState>>| {
+                        matches!(state.get(), AppState::Menu | AppState::Playing)
+                    },
+                ),
+            )
+            .add_systems(
+                Update,
                 (
                     wade.before(crate::player::PlayerMoves),
-                    footsteps.after(crate::player::PlayerMoves),
+                    footsteps
+                        .after(crate::player::PlayerMoves)
+                        .before(play_sounds),
                     listen,
                     wake_and_sleep.before(play_sounds),
-                    play_sounds.after(footsteps),
-                    stop_orphans,
-                    retune_sounds.after(play_sounds),
                     static_sounds,
                     ambient_sounds.before(play_sounds),
                     fade_sounds,
@@ -485,18 +493,30 @@ fn footsteps(
 }
 
 /// Starts the sounds asked for.
+#[allow(clippy::too_many_arguments)]
 fn play_sounds(
     mut commands: Commands,
     mut asked: MessageReader<PlaySound>,
-    choice: Res<LevelChoice>,
+    choice: Option<Res<LevelChoice>>,
+    active_game: Res<ActiveSoundGame>,
+    state: Res<State<AppState>>,
     shell: Res<Shell>,
     sounds: Res<Sounds>,
     mut assets: ResMut<Assets<GameSound>>,
     listeners: Query<&GlobalTransform, With<SpatialListener>>,
 ) {
+    let Some(game_dir) = choice
+        .as_ref()
+        .map(|c| c.game_dir.as_path())
+        .or(active_game.0.as_deref())
+    else {
+        asked.clear();
+        return;
+    };
+    let in_playing = *state.get() == AppState::Playing;
     let ears = listeners.iter().next().map(GlobalTransform::translation);
     for play in asked.read() {
-        let sound = match sounds.load(&choice.game_dir, &play.sound) {
+        let sound = match sounds.load(game_dir, &play.sound) {
             Ok(Some(sound)) if !sound.samples.is_empty() => sound,
             Ok(_) => continue,
             Err(problem) => {
@@ -546,8 +566,10 @@ fn play_sounds(
                 spatial_scale: Some(SpatialScale::new(NO_FADE)),
                 ..default()
             },
-            DespawnOnExit(AppState::Playing),
         ));
+        if in_playing {
+            playing.insert(DespawnOnExit(AppState::Playing));
+        }
         if let Some(at) = play.at {
             playing.insert((
                 Transform::from_translation(at),
@@ -643,9 +665,14 @@ fn wake_and_sleep(
     }
 }
 
+/// Converted game folder for 2D UI sounds and music while a game's own main
+/// menu is open outside `AppState::Playing`.
+#[derive(Resource, Clone, Debug, Default)]
+pub struct ActiveSoundGame(pub Option<std::path::PathBuf>);
+
 /// A sound that goes with what it belongs to.
 #[derive(Component)]
-struct SoundOf(Entity);
+pub struct SoundOf(pub Entity);
 
 /// How loud a sound that belongs to something is at a volume of 1: its file's
 /// own volume, by the Sound volume setting.

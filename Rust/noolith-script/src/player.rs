@@ -621,6 +621,15 @@ impl PlayerGame {
         !action.is_empty() && self.actor_for(core).borrow_mut().weapon_key(&action, down)
     }
 
+    /// Returns the action bound to `dik` in the engine's bindings (when running)
+    /// or in the game's `default_controls.ltx`.
+    pub fn bind_of_key(&self, core: Option<&Core>, dik: i32) -> String {
+        match core {
+            Some(core) => core.bindings().borrow().bind_of_key(dik).to_owned(),
+            None => self.default_keys.bind_of_key(dik).to_owned(),
+        }
+    }
+
     pub fn is_game_dialog_open(core: &Core) -> bool {
         core.is_game_ui_active() && core.has_game_ui() && core.game_ui().any_dialog()
     }

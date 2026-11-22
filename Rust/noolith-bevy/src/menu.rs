@@ -1,12 +1,8 @@
-//! Noolith's own menu: Play (every converted level of every game), Install
-//! games (find and convert the installed games, or add a game folder),
-//! Settings (Noolith's settings, saved as they change) and Quit. The port of
-//! `SNoolithMainMenu` (Unreal's NoolithMenuGameMode.cpp, on the `unreal-last`
-//! branch).
-//!
-//! Unreal's Play page also had a "Main menu" button for each game, opening the
-//! game's own main menu (its scripts and UI). That comes with the games' UI,
-//! stage 7 of `docs/BEVY_FRONT_END.md`.
+//! Noolith's own menu: Play (every converted level of every game, and each
+//! game's own scripted Main menu), Install games (find and convert the
+//! installed games, or add a game folder), Settings (Noolith's settings, saved
+//! as they change) and Quit. The port of `SNoolithMainMenu` (Unreal's
+//! NoolithMenuGameMode.cpp, on the `unreal-last` branch).
 
 use std::path::PathBuf;
 
@@ -21,6 +17,7 @@ use noolith_game::games::list_levels;
 use noolith_game::installs::{self, ConvertRequest};
 use noolith_game::settings::{SETTINGS, Setting};
 
+use crate::game_ui::{GameUiState, LoadedSave, OpenGameMainMenu};
 use crate::loading::LevelChoice;
 use crate::shell::{Installed, Shell};
 use crate::{AppState, ui};
@@ -44,6 +41,11 @@ struct MenuState {
     /// The result of the last "Add folder".
     folder_message: String,
 }
+
+/// Root node of Noolith's launcher UI, hidden while a game's own scripted main
+/// menu is on screen.
+#[derive(Component)]
+pub struct MenuRoot;
 
 /// Where the page goes.
 #[derive(Component)]
@@ -82,7 +84,12 @@ impl Plugin for MenuPlugin {
             .add_systems(OnEnter(AppState::Menu), spawn_menu)
             .add_systems(
                 Update,
-                (build_page, update_install_rows, add_folder_on_enter)
+                (
+                    sync_menu_visibility,
+                    build_page,
+                    update_install_rows,
+                    add_folder_on_enter,
+                )
                     .run_if(in_state(AppState::Menu)),
             )
             // In the main menu and in a level's.
@@ -90,11 +97,29 @@ impl Plugin for MenuPlugin {
     }
 }
 
+fn sync_menu_visibility(
+    game_ui: Option<Res<GameUiState>>,
+    mut roots: Query<&mut Node, With<MenuRoot>>,
+) {
+    let wanted = if game_ui.is_some_and(|ui| ui.menu_active) {
+        Display::None
+    } else {
+        Display::Flex
+    };
+    for mut node in &mut roots {
+        if node.display != wanted {
+            node.display = wanted;
+        }
+    }
+}
+
 fn spawn_menu(mut commands: Commands, mut state: ResMut<MenuState>) {
+    commands.remove_resource::<LoadedSave>();
     state.rebuild = true;
     commands.spawn((Camera2d, DespawnOnExit(AppState::Menu)));
     commands
         .spawn((
+            MenuRoot,
             Node {
                 width: percent(100),
                 height: percent(100),
@@ -223,14 +248,34 @@ fn build_play_page(commands: &mut Commands, area: Entity, shell: &Shell) {
             }
         }
         for (game, levels) in games {
-            page.spawn((
-                ui::label(game.clone(), 14.0, ui::TEXT),
-                Node {
-                    margin: UiRect::new(px(0), px(0), px(14), px(4)),
-                    ..default()
-                },
-            ));
             let game_dir = shell.game_dir(&game);
+            let has_scripts = game_dir.join("scripts").is_dir();
+            page.spawn(Node {
+                align_items: AlignItems::Center,
+                column_gap: px(10),
+                margin: UiRect::new(px(0), px(0), px(14), px(4)),
+                ..default()
+            })
+            .with_children(|header| {
+                header.spawn(ui::label(game.clone(), 14.0, ui::TEXT));
+                if has_scripts {
+                    let (menu_game, menu_dir) = (game.clone(), game_dir.clone());
+                    header.spawn((
+                        ui::accent_button("Main menu", 12.0, None),
+                        observe(
+                            move |_: On<Activate>,
+                                  shell: Res<Shell>,
+                                  mut open: MessageWriter<OpenGameMainMenu>| {
+                                shell.save_settings();
+                                open.write(OpenGameMainMenu {
+                                    game: menu_game.clone(),
+                                    game_dir: menu_dir.clone(),
+                                });
+                            },
+                        ),
+                    ));
+                }
+            });
             page.spawn(Node {
                 flex_wrap: FlexWrap::Wrap,
                 column_gap: px(6),
@@ -546,7 +591,7 @@ pub fn build_settings_page(commands: &mut Commands, area: Entity, shell: &Shell)
         }
         page.spawn((
             ui::label(
-                "Settings are saved as they change. In a level, Escape opens them; \
+                "Settings are saved as they change. In a level, F10 opens them; \
                  the level's own apply when you go back to it.",
                 11.0,
                 ui::DIM,

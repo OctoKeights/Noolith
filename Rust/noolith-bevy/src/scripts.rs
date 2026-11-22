@@ -1,40 +1,41 @@
-//! The game's scripts in the level: the script engine for the game being
-//! played, a new game started on it when a level is entered, and the actor's
-//! binder run every frame where the player is. The port of
-//! `UNoolithScriptSubsystem` (NoolithScripting.cpp, on the `unreal-last`
-//! branch).
+//! The game's scripts in the level and on its main menu: the script engine for
+//! the game being played, a new game started on it when a level is entered, and
+//! the actor's binder run every frame where the player is. The port of
+//! `UNoolithScriptSubsystem` (NoolithScripting.cpp) and the host side of
+//! `UNoolithGameUiSubsystem` (NoolithGameUi.cpp), on the `unreal-last` branch.
 //!
 //! The engine is the core's (`noolith_script`), its host the core's
 //! [`GameHost`]: the files, the scripts' clock and the game's time. What the
 //! host asks of the front end is answered here, through a [`Front`] the
-//! systems share with it: the camera, the weathers the game has and the one
-//! on now. What the scripts ask for while they run (another weather, the
-//! player's controls off) is noted there, and done after each call.
+//! systems share with it: the camera, the weathers, the sounds, `user.ltx`,
+//! the saved-games folder, pause state and console commands.
 //!
 //! As X-Ray does when it loads a level, every level entered starts the
 //! scripts from the beginning: a new engine, the game's scripts loaded, a new
 //! game made from all.spawn, the player's game handed to it, and the actor's
-//! object spawned where the player stands. That waits for the player to be
-//! in the level.
-//!
-//! Still to come: the A-Life's people and monsters on the level, the
-//! anomalies, the scripts' sounds and particles, and the game's UI (stage 7),
-//! which the keys then go through.
+//! object spawned where the player stands. Opening a game's own main menu from
+//! Noolith's launcher (`open_for_menu`) starts the scripts without a level or
+//! `all.spawn`.
 
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::Instant;
 
 use bevy::prelude::*;
+use bevy::window::PrimaryWindow;
 
+use noolith_data::file_io::write_file_atomic;
+use noolith_game::game_ui::{UiCommand, parse_console_command, saves_dir_for, user_config_path};
 use noolith_script::alife::ALifeSwitch;
 use noolith_script::engine::{Engine, FrameInfo, Host, LogLevel, SoundPlay};
 use noolith_script::game_host::{GameClock, GameHost};
 use noolith_script::game_object::ObjectSpawn;
 
 use crate::environment::LevelEnvironment;
-use crate::game::{Game, GameFrame};
+use crate::game::{self, Game, GameFrame};
+use crate::game_ui::{GamePaused, LoadedSave};
 use crate::level::LevelPart;
 use crate::loading::LevelChoice;
 use crate::player::{Player, PlayerMoves};
@@ -62,6 +63,17 @@ pub struct Front {
     input_enabled: Cell<Option<bool>>,
     /// The scripts' sounds.
     sounds: SoundBoard,
+    /// UI sounds (`ui\ui_btn_click`, ...) queued since the last frame.
+    ui_sounds: RefCell<Vec<String>>,
+    /// Console commands (`start`, `save`, `load`, `quit`, ...) queued since
+    /// the last frame.
+    commands: RefCell<Vec<UiCommand>>,
+    /// `Device.Pause` from tutorials / sequences.
+    script_paused: Cell<bool>,
+    /// Set by `game_ui` while the game's main menu is open over a level.
+    paused_by_menu: Cell<bool>,
+    saves_dir: PathBuf,
+    user_config: PathBuf,
 }
 
 /// The front end as the engine's host sees it.
@@ -123,14 +135,56 @@ impl Host for BevyFront {
     fn sound_length(&self, name: &str) -> u32 {
         self.0.sounds.length_ms(name)
     }
+    fn play_ui_sound(&self, sound: &str) {
+        if !sound.is_empty() {
+            self.0.ui_sounds.borrow_mut().push(sound.to_owned());
+        }
+    }
+    fn set_paused(&self, paused: bool) {
+        self.0.script_paused.set(paused);
+    }
+    fn is_paused(&self) -> bool {
+        self.0.script_paused.get() || self.0.paused_by_menu.get()
+    }
+    fn read_user_config(&self) -> Option<String> {
+        std::fs::read_to_string(&self.0.user_config).ok()
+    }
+    fn write_user_config(&self, text: &str) {
+        if let Some(parent) = self.0.user_config.parent()
+            && let Err(error) = std::fs::create_dir_all(parent)
+        {
+            warn!("Noolith: can't create {}: {error}", parent.display());
+            return;
+        }
+        if let Err(error) = write_file_atomic(&self.0.user_config, text.as_bytes()) {
+            warn!(
+                "Noolith: can't write {}: {error}",
+                self.0.user_config.display()
+            );
+        }
+    }
+    fn execute_console(&self, command: &str) -> bool {
+        let Some(parsed) = parse_console_command(command) else {
+            return false;
+        };
+        if parsed != UiCommand::Ignored {
+            self.0.commands.borrow_mut().push(parsed);
+        }
+        true
+    }
+    fn saves_dir(&self) -> String {
+        self.0.saves_dir.to_string_lossy().replace('\\', "/")
+    }
 }
 
-/// The game's scripts running in the level being played. The engine is of
-/// one thread, so only the main thread's systems have it.
+/// The game's scripts running in the level being played or on its main menu.
+/// The engine is of one thread, so only the main thread's systems have it.
 pub struct Scripts {
     pub engine: Engine,
     pub clock: Rc<GameClock>,
     front: Rc<Front>,
+    game: String,
+    game_dir: PathBuf,
     /// The actor's object has been brought onto the level.
     actor: bool,
     /// The game has A-Life, and it's on: the people and monsters are its.
@@ -144,6 +198,34 @@ impl Scripts {
     /// The scripts' sounds (script_effects.rs plays them).
     pub fn sound_board(&self) -> &SoundBoard {
         &self.front.sounds
+    }
+
+    pub fn game(&self) -> &str {
+        &self.game
+    }
+
+    pub fn game_dir(&self) -> &Path {
+        &self.game_dir
+    }
+
+    pub fn saves_dir(&self) -> &Path {
+        &self.front.saves_dir
+    }
+
+    pub fn take_ui_sounds(&self) -> Vec<String> {
+        std::mem::take(&mut *self.front.ui_sounds.borrow_mut())
+    }
+
+    pub fn take_commands(&self) -> Vec<UiCommand> {
+        std::mem::take(&mut *self.front.commands.borrow_mut())
+    }
+
+    pub fn is_script_paused(&self) -> bool {
+        self.front.script_paused.get()
+    }
+
+    pub fn set_paused_by_menu(&self, paused: bool) {
+        self.front.paused_by_menu.set(paused);
     }
 }
 
@@ -184,8 +266,10 @@ impl Plugin for ScriptsPlugin {
                     .run_if(in_state(AppState::Playing)),
             )
             .add_systems(Update, prepare_scripts.run_if(in_state(AppState::Loading)))
-            // Off the level, or back to the menu from the loading screen.
+            // Off the level, leaving a menu's scripts to load a level, or back
+            // to the menu from the loading screen.
             .add_systems(OnExit(AppState::Playing), stop_scripts)
+            .add_systems(OnExit(AppState::Menu), stop_scripts)
             .add_systems(OnEnter(AppState::Menu), stop_scripts);
     }
 }
@@ -195,6 +279,78 @@ impl Plugin for ScriptsPlugin {
 fn actor_place(player: &Player, place: &Transform) -> ([f32; 3], [f32; 3]) {
     let feet = place.translation - Vec3::Y * player.rules.half_height();
     (space::xray_position(feet), player.rules.forward())
+}
+
+fn make_front(world: &mut World, game: &str, game_dir: &Path, clock: Rc<GameClock>) -> Rc<Front> {
+    let settings_path = world
+        .get_resource::<Shell>()
+        .and_then(|shell| shell.settings_path().map(Path::to_path_buf));
+    let mut frame = FrameInfo::default();
+    let mut windows = world.query_filtered::<&Window, With<PrimaryWindow>>();
+    if let Ok(window) = windows.single(world)
+        && window.physical_width() > 0
+        && window.physical_height() > 0
+    {
+        frame.width = window.physical_width();
+        frame.height = window.physical_height();
+    }
+    let front = Rc::new(Front {
+        camera: RefCell::new(frame),
+        sounds: SoundBoard::new(clock),
+        saves_dir: saves_dir_for(settings_path.as_deref(), game_dir, game),
+        user_config: user_config_path(settings_path.as_deref(), game_dir, game),
+        ..Front::default()
+    });
+    front.sounds.set_files(SoundFiles::of(world, game_dir));
+    front
+}
+
+fn load_saved_user_config(engine: &Engine, front: &Front) {
+    if let Some(user) = front
+        .user_config
+        .to_str()
+        .and_then(|_| std::fs::read_to_string(&front.user_config).ok())
+    {
+        for line in user.lines() {
+            let trimmed = line.trim();
+            if !trimmed.is_empty() && !trimmed.starts_with("cfg_save") {
+                engine.execute_console(trimmed);
+            }
+        }
+    }
+}
+
+/// Starts a game's script engine without a level or `all.spawn`, for opening
+/// its own scripted main menu (`MAIN_MNU`) from Noolith's launcher.
+pub fn open_for_menu(world: &mut World, game: &str, game_dir: &Path) -> bool {
+    stop_scripts(world);
+    if !game_dir.join("scripts").is_dir() {
+        return false;
+    }
+    game::ensure_game(world, game_dir);
+    let data_dir = game_dir.to_string_lossy().replace('\\', "/");
+    let clock = Rc::new(GameClock::default());
+    let front = make_front(world, game, game_dir, clock.clone());
+    let host = GameHost::new(BevyFront(front.clone()), &data_dir, clock.clone());
+    let mut engine = Engine::new(Box::new(host), &data_dir);
+    if !engine.start() {
+        warn!("Noolith: the game's scripts started with errors (the debug log has them)");
+    }
+    if !engine.is_started() {
+        return false;
+    }
+    load_saved_user_config(&engine, &front);
+    world.insert_non_send(Scripts {
+        engine,
+        clock,
+        front,
+        game: game.to_owned(),
+        game_dir: game_dir.to_path_buf(),
+        actor: false,
+        alife: false,
+        switches: VecDeque::new(),
+    });
+    true
 }
 
 /// Starts the game's scripts for the level about to be played
@@ -219,13 +375,7 @@ fn prepare(world: &mut World) -> Option<Scripts> {
     let started = Instant::now();
     let data_dir = choice.game_dir.to_string_lossy().replace('\\', "/");
     let clock = Rc::new(GameClock::default());
-    let front = Rc::new(Front {
-        sounds: SoundBoard::new(clock.clone()),
-        ..Front::default()
-    });
-    front
-        .sounds
-        .set_files(SoundFiles::of(world, &choice.game_dir));
+    let front = make_front(world, &choice.game, &choice.game_dir, clock.clone());
     let host = GameHost::new(BevyFront(front.clone()), &data_dir, clock.clone());
     let mut engine = Engine::new(Box::new(host), &data_dir);
     if !engine.start() {
@@ -234,6 +384,7 @@ fn prepare(world: &mut World) -> Option<Scripts> {
     if !engine.is_started() {
         return None;
     }
+    load_saved_user_config(&engine, &front);
     engine.set_level_name(&choice.level);
     let alife = match engine.start_game() {
         Ok(()) => alife_on && engine.alife().is_some(),
@@ -250,6 +401,8 @@ fn prepare(world: &mut World) -> Option<Scripts> {
         engine,
         clock,
         front,
+        game: choice.game,
+        game_dir: choice.game_dir,
         actor: false,
         alife,
         switches: VecDeque::new(),
@@ -290,6 +443,7 @@ fn bring_actor(world: &mut World) {
     let Some((position, direction)) = placed else {
         return;
     };
+    let saved = world.remove_resource::<LoadedSave>();
     if !world.resource::<ScriptsTried>().0 {
         world.resource_mut::<ScriptsTried>().0 = true;
         if let Some(scripts) = prepare(world) {
@@ -312,6 +466,12 @@ fn bring_actor(world: &mut World) {
         *scripts.front.weather.borrow_mut() = weather;
         if let Some(seconds) = time_of_day {
             scripts.clock.set_time_of_day(seconds);
+        }
+        if let Some(saved) = saved {
+            scripts
+                .clock
+                .restore_saved_time(saved.game_time, saved.time_of_day);
+            scripts.engine.set_game_difficulty(saved.difficulty);
         }
         let engine = &scripts.engine;
         if let Some(game) = world.get_non_send::<Game>() {
@@ -364,6 +524,7 @@ type ViewQuery<'w, 's> = Query<
 /// where the player is, and what the scripts asked for.
 fn run_scripts(
     time: Res<Time>,
+    paused: Option<Res<GamePaused>>,
     scripts: Option<NonSendMut<Scripts>>,
     players: Query<(&Player, &Transform)>,
     cameras: ViewQuery,
@@ -372,10 +533,8 @@ fn run_scripts(
 ) {
     let Some(mut scripts) = scripts else { return };
     let scripts = &mut *scripts;
-    scripts.clock.advance(time.delta_secs());
-    if let Some(environment) = environment.as_deref() {
-        scripts.clock.set_time_of_day(environment.time());
-    }
+    let is_paused = paused.is_some_and(|p| p.0);
+
     if let Some((view, projection, camera)) = cameras.iter().next() {
         let mut frame = scripts.front.camera.borrow_mut();
         let xray = |v: Vec3| space::xray_position(v);
@@ -390,34 +549,42 @@ fn run_scripts(
             (frame.width, frame.height) = (size.x, size.y);
         }
     }
-    if scripts.actor
-        && let Ok((player, place)) = players.single()
-        && let Some(object) = scripts.engine.find_object(ACTOR)
-    {
-        let (position, direction) = actor_place(player, place);
-        let delta = scripts.clock.delta_ms();
-        scripts
-            .engine
-            .update_object(&object, delta, position, direction);
-    }
-    // The simulation round the actor, where its object now is: the people
-    // and monsters coming and going are noted, to be done a few a frame.
-    if scripts.alife {
-        scripts.engine.update_alife(scripts.clock.delta_ms());
-        // What the simulation holds, now and then, for the debug log
-        // (`noolith.ALifeReport`).
-        let now = scripts.clock.now();
-        if now / ALIFE_REPORT != now.saturating_sub(scripts.clock.delta_ms()) / ALIFE_REPORT {
-            debug!("Noolith: A-Life: {}", scripts.engine.describe_alife());
+
+    if !is_paused {
+        scripts.clock.advance(time.delta_secs());
+        if let Some(environment) = environment.as_deref() {
+            scripts.clock.set_time_of_day(environment.time());
         }
-        let switches: Vec<ALifeSwitch> = scripts
-            .engine
-            .alife_switches
-            .borrow_mut()
-            .drain(..)
-            .collect();
-        scripts.switches.extend(switches);
+        if scripts.actor
+            && let Ok((player, place)) = players.single()
+            && let Some(object) = scripts.engine.find_object(ACTOR)
+        {
+            let (position, direction) = actor_place(player, place);
+            let delta = scripts.clock.delta_ms();
+            scripts
+                .engine
+                .update_object(&object, delta, position, direction);
+        }
+        // The simulation round the actor, where its object now is: the people
+        // and monsters coming and going are noted, to be done a few a frame.
+        if scripts.alife {
+            scripts.engine.update_alife(scripts.clock.delta_ms());
+            // What the simulation holds, now and then, for the debug log
+            // (`noolith.ALifeReport`).
+            let now = scripts.clock.now();
+            if now / ALIFE_REPORT != now.saturating_sub(scripts.clock.delta_ms()) / ALIFE_REPORT {
+                debug!("Noolith: A-Life: {}", scripts.engine.describe_alife());
+            }
+            let switches: Vec<ALifeSwitch> = scripts
+                .engine
+                .alife_switches
+                .borrow_mut()
+                .drain(..)
+                .collect();
+            scripts.switches.extend(switches);
+        }
     }
+
     // The scripts' weather manager drives the weather from here on.
     let asked: Vec<(String, bool)> = scripts.front.asked_weather.borrow_mut().drain(..).collect();
     if let Some(environment) = environment.as_deref_mut() {
@@ -437,15 +604,21 @@ fn run_scripts(
     }
 }
 
-/// The level is left: the actor's object goes (its `net_destroy` runs), and
-/// the engine with its game.
-fn stop_scripts(world: &mut World) {
-    if let Some(scripts) = world.remove_non_send::<Scripts>()
-        && scripts.actor
-        && let Some(object) = scripts.engine.find_object(ACTOR)
-    {
-        scripts.engine.destroy_object(&object);
+/// The level or menu is left: the actor's object goes (its `net_destroy`
+/// runs), and the engine with its game.
+pub(crate) fn stop_scripts(world: &mut World) {
+    if let Some(scripts) = world.remove_non_send::<Scripts>() {
+        scripts.engine.activate_main_menu(false);
+        if scripts.actor
+            && let Some(object) = scripts.engine.find_object(ACTOR)
+        {
+            scripts.engine.destroy_object(&object);
+        }
     }
-    world.resource_mut::<ScriptsTried>().0 = false;
-    world.resource_mut::<PlayerInput>().enabled = true;
+    if let Some(mut tried) = world.get_resource_mut::<ScriptsTried>() {
+        tried.0 = false;
+    }
+    if let Some(mut input) = world.get_resource_mut::<PlayerInput>() {
+        input.enabled = true;
+    }
 }

@@ -91,7 +91,7 @@ struct Dying {
 
 /// The people and monsters online on the level.
 #[derive(Resource, Default)]
-struct People {
+pub struct People {
     online: HashMap<u16, Online>,
     /// The ones who have died this frame, whose corpses are to be made.
     dying: Vec<Dying>,
@@ -101,6 +101,24 @@ struct People {
     drawn_with: Option<DrawSettings>,
     /// The game's bone physics, read the first time a corpse wants it.
     physics: Option<Option<std::sync::Arc<PhysicsLibrary>>>,
+}
+
+impl People {
+    /// Positions in X-Ray metres of online people and corpses whose models are
+    /// on the level, for talking and searching (`PersonInView`).
+    pub fn usable_targets(&self) -> Vec<noolith_game::game_ui::UsableTarget> {
+        self.online
+            .iter()
+            .filter_map(|(&id, online)| {
+                let place = online.at?;
+                Some(noolith_game::game_ui::UsableTarget {
+                    id,
+                    position: space::xray_position(place.translation),
+                    creature: true,
+                })
+            })
+            .collect()
+    }
 }
 
 /// Their health. X-Ray's conditions hold `Rc`s: kept on the main thread.
@@ -144,7 +162,10 @@ impl Plugin for PeoplePlugin {
                     .chain()
                     .after(ScriptsFrame)
                     .before(Animates)
-                    .run_if(in_state(AppState::Playing)),
+                    .run_if(in_state(AppState::Playing))
+                    .run_if(|paused: Option<Res<crate::game_ui::GamePaused>>| {
+                        !paused.is_some_and(|p| p.0)
+                    }),
             )
             .add_systems(
                 OnExit(AppState::Playing),

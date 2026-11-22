@@ -19,6 +19,7 @@ fn level(start: (Vec3, f32)) -> App {
         .insert_resource(LevelStart {
             view: None,
             start: Some(start),
+            pitch: 0.0,
             min: Vec3::splat(-20.0),
             max: Vec3::splat(20.0),
             collision: true,

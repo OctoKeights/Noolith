@@ -10,21 +10,18 @@
 //! walk and ends it in death, the weapon's sounds play, its recoil turns the
 //! view and its zoom narrows it. The frame's shots are left in
 //! [`WeaponFrame`] for the bullets.
-//!
-//! The scripts don't run yet (stage 6 of docs/BEVY_FRONT_END.md), so there is
-//! no script engine to hand the game to: the weapon's keys reach the actor by
-//! the game's default bindings, and the game's own UI (the inventory, the
-//! HUD, the menu a death brings up) comes with stage 7. The actor is a new
-//! game's, kept from level to level of the same game.
 
+use std::path::Path;
 use std::rc::Rc;
 
 use bevy::prelude::*;
 
+use noolith_game::game_ui::UiCommand;
 use noolith_game::player as rules;
 use noolith_script::player::{ActorMotion, PlayerGame, ShooterMotion, WeaponFrameOut};
 
 use crate::game_menu::GameMenu;
+use crate::game_ui::{GamePaused, GameUiState, QueueUiCommand};
 use crate::level::LevelPart;
 use crate::loading::LevelChoice;
 use crate::player::{Player, PlayerMoves};
@@ -42,10 +39,6 @@ pub struct Game {
     pub player: Rc<PlayerGame>,
 }
 
-/// What the weapon did this frame: its shots, and what to show of them.
-#[derive(Resource, Default)]
-pub struct WeaponFrame(pub WeaponFrameOut);
-
 /// What the command line asks of the weapon: the slot to start with in hand
 /// (1 to 6), and whether its trigger is held from the start, for a run with
 /// no one at the keys.
@@ -57,6 +50,10 @@ pub struct StartWeapon {
     pub aim: bool,
 }
 
+/// What the weapon did this frame: its shots, and what to show of them.
+#[derive(Resource, Default)]
+pub struct WeaponFrame(pub WeaponFrameOut);
+
 /// The game's frame: what must come before it or after it.
 #[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
 pub struct GameFrame;
@@ -67,6 +64,7 @@ impl Plugin for GamePlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<WeaponFrame>()
             .init_resource::<StartWeapon>()
+            .add_message::<QueueUiCommand>()
             .add_systems(OnEnter(AppState::Playing), open_game)
             .add_systems(
                 Update,
@@ -80,13 +78,10 @@ impl Plugin for GamePlugin {
     }
 }
 
-/// Opens the game the level is of, with a new game's actor, or keeps the one
-/// that is open if it is the same game's; and tells it the level.
-fn open_game(world: &mut World) {
-    let Some(choice) = world.get_resource::<LevelChoice>().cloned() else {
-        return;
-    };
-    let folder = choice.game_dir.to_string_lossy().replace('\\', "/");
+/// Ensures [`Game`] is open for `game_dir`, creating a new game's actor if a
+/// different game (or none) was open before.
+pub fn ensure_game(world: &mut World, game_dir: &Path) {
+    let folder = game_dir.to_string_lossy().replace('\\', "/");
     let folder = folder.trim_end_matches('/');
     let open = world
         .get_non_send::<Game>()
@@ -94,13 +89,25 @@ fn open_game(world: &mut World) {
     if !open {
         let player = PlayerGame::open(folder);
         player.new_game_actor(None);
-        let start = *world.resource::<StartWeapon>();
+        let start = world
+            .get_resource::<StartWeapon>()
+            .copied()
+            .unwrap_or_default();
         let actor = player.actor_for(None);
         if let Some(slot) = start.slot {
             actor.borrow_mut().select_slot(slot);
         }
         world.insert_non_send(Game { player });
     }
+}
+
+/// Opens the game the level is of, with a new game's actor, or keeps the one
+/// that is open if it is the same game's; and tells it the level.
+fn open_game(world: &mut World) {
+    let Some(choice) = world.get_resource::<LevelChoice>().cloned() else {
+        return;
+    };
+    ensure_game(world, &choice.game_dir);
     if let Some(game) = world.get_non_send::<Game>() {
         game.player.set_world_level(&choice.level);
     }
@@ -121,8 +128,9 @@ fn leave_level(
 }
 
 /// The keys and the mouse's buttons pressed and let go, as X-Ray's
-/// `IInputReceiver` gets them. Noolith's menu takes them while it's open
-/// (and the trigger is let go), and an unattended run has none.
+/// `IInputReceiver` gets them. Noolith's settings menu and the game's own
+/// menus/dialogs take them while open (releasing the trigger), and an
+/// unattended run has none.
 #[allow(clippy::too_many_arguments)]
 fn poll_keys(
     game: Option<NonSend<Game>>,
@@ -130,17 +138,27 @@ fn poll_keys(
     keyboard: Res<ButtonInput<KeyCode>>,
     mouse: Res<ButtonInput<MouseButton>>,
     menu: Res<GameMenu>,
+    game_ui: Option<Res<GameUiState>>,
+    paused: Option<Res<GamePaused>>,
     test: Option<Res<TestRun>>,
     start: Res<StartWeapon>,
     input: Res<PlayerInput>,
+    mut commands: MessageWriter<QueueUiCommand>,
 ) {
     let Some(game) = game else { return };
     let core = scripts.as_deref().map(|scripts| scripts.engine.core());
-    // The scripts' scenes take the player's keys (`level.disable_input`).
-    if menu.open || test.is_some() || !input.enabled {
-        if (menu.open && menu.is_changed()) || (!input.enabled && input.is_changed()) {
+    let ui_captures = game_ui.as_ref().is_some_and(|ui| ui.captures_input);
+    let ui_changed = game_ui.as_ref().is_some_and(|ui| ui.is_changed());
+    let is_paused = paused.is_some_and(|p| p.0);
+
+    // Menus, UI dialogs and scripted scenes take the player's keys.
+    if menu.open || ui_captures || is_paused || test.is_some() || !input.enabled {
+        if (menu.open && menu.is_changed())
+            || (ui_captures && ui_changed)
+            || (!input.enabled && input.is_changed())
+        {
             game.player.release_weapon(core);
-        } else if !menu.open {
+        } else if !menu.open && !ui_captures && !is_paused {
             // The command line holds the trigger or aims (a weapon taken in
             // hand lets go of both, so they are held again each frame).
             let actor = game.player.actor_for(core);
@@ -153,6 +171,7 @@ fn poll_keys(
         }
         return;
     }
+
     // Releases first: they matter for the keys held (the trigger, the zoom).
     let released = keyboard
         .get_just_released()
@@ -174,13 +193,41 @@ fn poll_keys(
                 .map(|&button| keys::dik_of_button(button)),
         );
     for dik in pressed.filter(|&dik| dik != 0) {
-        game.player.game_key(core, dik, true);
+        if game.player.game_key(core, dik, true) {
+            continue;
+        }
+        let action = game.player.bind_of_key(core, dik);
+        if action == "quick_save" {
+            if !game.player.actor_status().dead {
+                commands.write(QueueUiCommand(UiCommand::SaveGame("quicksave".to_owned())));
+                if let Some(core) = core.filter(|c| c.has_game_ui()) {
+                    core.game_ui().add_custom_static("game_saved", true);
+                }
+            }
+            continue;
+        }
+        if action == "quick_load" {
+            commands.write(QueueUiCommand(UiCommand::LoadLastSave));
+            break;
+        }
+        // `DIK_ESCAPE` (0x01) opens the game's own pause menu when its scripts
+        // are running.
+        if dik == 0x01
+            && let Some(core) = core
+        {
+            game.player.release_weapon(Some(core));
+            core.execute_console("main_menu on");
+            break;
+        }
     }
 }
 
 /// The actor's frame and the weapon's (`UpdateActor`).
+#[allow(clippy::too_many_arguments)]
 fn update_actor(
     time: Res<Time>,
+    paused: Option<Res<GamePaused>>,
+    game_ui: Option<Res<GameUiState>>,
     game: Option<NonSend<Game>>,
     mut frame: ResMut<WeaponFrame>,
     mut players: Query<(&mut Player, &Transform)>,
@@ -191,6 +238,14 @@ fn update_actor(
     let (Some(game), Ok((mut player, place))) = (game, players.single_mut()) else {
         return;
     };
+    if paused.is_some_and(|p| p.0) {
+        frame.0.shots.clear();
+        frame.0.sounds.clear();
+        frame.0.shot = false;
+        frame.0.recoil_pitch = 0.0;
+        frame.0.recoil_yaw = 0.0;
+        return;
+    }
     // The game's scripts, when they run, have the player's game too.
     let core = scripts.as_deref().map(|scripts| scripts.engine.core());
     let dt = time.delta_secs();
@@ -213,10 +268,11 @@ fn update_actor(
     let feet = place.translation - Vec3::Y * player.rules.half_height();
     game.update_actor(core, dt, xray(feet), player.rules.yaw, motion);
     let status = game.actor_status();
+    let dialog_open = game_ui.is_some_and(|ui| ui.dialog_open);
     player
         .rules
-        .set_movement_limits(status.cant_walk, status.cant_sprint);
-    // Dead: the view sinks. The game's menu follows with its UI.
+        .set_movement_limits(status.cant_walk || dialog_open, status.cant_sprint);
+    // Dead: the view sinks, and `game_ui` opens the game's menu after a pause.
     player.rules.set_dead(status.dead);
 
     // The weapon in hand: the trigger, the shots, the hands, the recoil
@@ -242,13 +298,9 @@ fn update_actor(
             sound: sound.file.clone(),
             at: None,
             volume: sound.volume,
-
             pitch: 1.0,
-
             looped: false,
-
             parent: None,
-
             distances: None,
         });
     }
