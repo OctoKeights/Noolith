@@ -24,20 +24,6 @@ only.
 
 #### Bugs
 
-- **A corpse jumps back to where its owner came online when the drawing settings change.**
-  When the settings the models are drawn with change (path tracing switched, for one),
-  `people.rs` despawns every person's model and queues their original A-Life switch again, so
-  a corpse is rebuilt at its come-online position, not where it fell. The re-queued switch can
-  also land behind an offline switch for the same person and bring them back online. Fix: keep
-  each corpse's place and pose across a redraw, and remake people in place rather than through
-  the switch queue.
-- **Bleeding and healing ignore the game's time speed.** `noolith-game::health` winds the
-  condition on at a fixed ten times real time (`TIME_FACTOR`), while the weather's clock follows
-  the Game time speed setting. Fix: pass the clock's factor to `Health::update`.
-- **The scripts' sound owners outlive their level.** `script_effects.rs` clears its map of
-  sound handles to entities only when there are no scripts, which never happens while a level
-  is played, so a new level's handles share entries with the last level's despawned entities.
-  Harmless so far (stops and retunes reach dead entities); clear the map when a level is left.
 - **Static lights lose their spot cone and attenuation:** the converter reads them only up to
   `range`.
 - **File names in Russian:** archive names are kept in the games' code page while loose files
@@ -68,11 +54,6 @@ only.
 - **Under `--raster`, Zaton takes about 690 ms a frame** on an RTX 5070 Ti, where Solari runs it
   at about 12 ms. The game's own systems take 17 to 37 ms of it; the rest is in Bevy's renderer
   and is still to be found.
-- **Anomaly models are read on the main thread** as a level starts (`anomalies.rs` uses the
-  blocking `RuntimeModels::get`), 20 to 40 ms each; people's models are read off it
-  (`RuntimeModels::ask`), and these could be too.
-- **The anomalies' map of entities to ids only grows** during a level: an entity that despawns
-  keeps its entry until the level is left.
 - **Textures shipped without mips** stay uncompressed (4 to 8 times the video memory): make and
   compress the mips in the converter.
 - **The converter:** reads from the big archives queue on one lock; models and physics each
@@ -81,13 +62,15 @@ only.
 
 #### Structure
 
-- **Space conversions by hand.** `people.rs` turns a model's bounds from the converter's space
-  into metres and Bevy's up axis itself (`hit_body`, the size the anomalies feel), where the
-  repository's rule is that `space.rs` alone converts. Use its functions.
 - **The converter has duplicated helpers** (lower-casing, writing).
 
 ### Fixed during the Bevy port
 
+- **The review of 22 November's six findings** (22 November): a corpse now stays where it fell
+  when the level is drawn again (people are remade where they are, not through A-Life's
+  queue); bleeding and healing follow the game's time speed; the scripts' sound owners are
+  forgotten when a level is left; the visual zones' models are read off the main thread; the
+  zones forget the ids of what has gone; and people's bounds go through `space.rs`.
 - **Jupiter crashed as it loaded** (21 November): Avian panics at a joint between two bodies
   that both stand still, which a level object's shell can have. Such joints aren't made.
 - **Choppy sound** (21 November): every one of a level's anomalies started its looped hum at
