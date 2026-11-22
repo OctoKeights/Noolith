@@ -53,7 +53,7 @@ use crate::materials::DrawSettings;
 use crate::models::{
     self, AnimatedModel, Animates, ModelAssets, Placing, RuntimeModel, RuntimeModels,
 };
-use crate::physics as loose;
+use crate::physics::{self as loose, ShellOrigin};
 use crate::scripts::{Scripts, ScriptsFrame};
 use crate::shell::Shell as Settings;
 use crate::{AppState, space};
@@ -75,10 +75,14 @@ struct Online {
     walker: Option<Entity>,
     /// What it plays: 0 standing, 1 walking, 2 running.
     movement: u8,
+    /// Where its model is now, kept each frame: where it's made again when the
+    /// level is drawn another way.
+    at: Option<Transform>,
 }
 
-/// One who has just died: where its model was, and its pose (each bone in
-/// the model), for its corpse to fall from.
+/// One to be made again where its model was: one who has just died, with its
+/// pose (each bone in the model) for its corpse to fall from, or anyone when the
+/// level is drawn another way (no pose: the bind pose).
 struct Dying {
     id: u16,
     place: Transform,
@@ -274,15 +278,24 @@ fn come_and_go(
     let healths = &mut healths.0;
     let settings = level::draw_settings(&shell, *rendering);
     if people.drawn_with != Some(settings) {
-        // Drawn another way now: their models are made again (the level's
-        // redrawing may have taken the corpses' bodies with it already).
-        for online in people.online.values_mut() {
+        // Drawn another way now: their models are made again where they are
+        // (the level's redrawing may have taken the corpses' bodies with it
+        // already, so where they lie is what was kept last frame).
+        for (&id, online) in &mut people.online {
             for part in online.parts.drain(..) {
                 commands.entity(part).try_despawn();
             }
             online.walker = None;
             online.movement = 0;
-            scripts.switches.push_back(online.switch.clone());
+            match online.at {
+                Some(place) => people.dying.push(Dying {
+                    id,
+                    place,
+                    pose: Vec::new(),
+                }),
+                // Not yet anywhere: where it came online.
+                None => scripts.switches.push_back(online.switch.clone()),
+            }
         }
         people.drawn_with = Some(settings);
     }
@@ -303,7 +316,7 @@ fn come_and_go(
         let physics = people
             .physics
             .get_or_insert_with(|| PhysicsLibrary::read(&choice.game_dir).map(std::sync::Arc::new));
-        let (parts, _) = make(
+        let (parts, walker) = make(
             &mut commands,
             &online.switch,
             Some(&dying),
@@ -312,6 +325,7 @@ fn come_and_go(
             physics.as_deref(),
         );
         online.parts = parts;
+        online.walker = walker;
     }
     // Whether a model is read: it is read on a worker thread the first time,
     // and until then the one coming online waits.
@@ -346,6 +360,7 @@ fn come_and_go(
                 parts,
                 walker,
                 movement: 0,
+                at: None,
             },
         );
     }
@@ -401,6 +416,7 @@ fn come_and_go(
                 parts,
                 walker,
                 movement: 0,
+                at: None,
             },
         );
     }
@@ -482,7 +498,9 @@ fn make(
         if switch.alive { "" } else { ", dead" }
     );
     if !switch.alive {
-        let pose = dying.map(|dying| dying.pose.clone());
+        let pose = dying
+            .map(|dying| dying.pose.clone())
+            .filter(|pose| !pose.is_empty());
         if let Some(parts) = corpse(commands, switch, &model, place, pose, making, physics) {
             if dying.is_some() {
                 debug!(
@@ -598,7 +616,20 @@ fn walk(
     scripts: Option<NonSend<Scripts>>,
     mut people: ResMut<People>,
     mut models: Query<(&mut AnimatedModel, &mut Transform)>,
+    bodies: Query<(&GlobalTransform, &ShellOrigin)>,
 ) {
+    // Where each one is now, for drawing it again: a living one's model, a
+    // corpse's place worked back from where its first body has fallen.
+    for online in people.online.values_mut() {
+        if let Some(Ok((_, place))) = online.walker.map(|model| models.get(model)) {
+            online.at = Some(*place);
+        } else if let Some(Ok((body, origin))) =
+            online.parts.first().map(|&first| bodies.get(first))
+        {
+            let place = body.affine() * GlobalTransform::from(origin.0).affine().inverse();
+            online.at = Some(Transform::from_matrix(Mat4::from(place)));
+        }
+    }
     let Some(alife) = scripts.and_then(|scripts| scripts.engine.alife()) else {
         return;
     };
@@ -636,6 +667,55 @@ mod tests {
         // Half its height round its middle, 90 cm up.
         assert!((capsule.half_height() + capsule.radius - 0.9).abs() < 1e-5);
         assert!((place.translation - Vec3::Y * 0.9).length() < 1e-5);
+    }
+
+    #[test]
+    fn where_a_corpse_lies_is_kept_from_its_first_body() {
+        let mut app = App::new();
+        app.init_resource::<People>().add_systems(Update, walk);
+        // The corpse was made at `place`; its first body sits at `origin` in it.
+        let place = Transform::from_xyz(5.0, 1.0, -3.0).with_rotation(Quat::from_rotation_y(0.7));
+        let origin = Transform::from_xyz(0.0, 0.9, 0.1).with_rotation(Quat::from_rotation_x(0.3));
+        let body = app
+            .world_mut()
+            .spawn((
+                GlobalTransform::from(place) * GlobalTransform::from(origin),
+                ShellOrigin(origin),
+            ))
+            .id();
+        let switch = ALifeSwitch {
+            id: 7,
+            online: true,
+            name: "stalker".into(),
+            section: String::new(),
+            visual: String::new(),
+            position: [0.0; 3],
+            heading: 0.0,
+            alive: false,
+            health: -1.0,
+            stalker: true,
+            squad: 0xFFFF,
+            squad_index: 0,
+        };
+        app.world_mut().resource_mut::<People>().online.insert(
+            7,
+            Online {
+                switch,
+                parts: vec![body],
+                walker: None,
+                movement: 0,
+                at: None,
+            },
+        );
+        app.update();
+        let at = app.world().resource::<People>().online[&7]
+            .at
+            .expect("kept");
+        assert!(
+            (at.translation - place.translation).length() < 1e-4,
+            "{at:?}"
+        );
+        assert!(at.rotation.angle_between(place.rotation) < 1e-4);
     }
 
     #[test]

@@ -56,6 +56,11 @@ pub struct Loose {
     pub bodies: Vec<Entity>,
 }
 
+/// Where a shell's first body is in its object, as it was made: what the object's
+/// place is worked back from once the body has moved.
+#[derive(Component, Clone, Copy, Debug)]
+pub struct ShellOrigin(pub Transform);
+
 pub struct PhysicObjectsPlugin;
 
 impl Plugin for PhysicObjectsPlugin {
@@ -414,9 +419,12 @@ fn spawn_shell(
     if object.simulate
         && let Some(&first) = bodies.first()
     {
-        commands.entity(first).insert(Loose {
-            bodies: bodies.clone(),
-        });
+        commands.entity(first).insert((
+            Loose {
+                bodies: bodies.clone(),
+            },
+            ShellOrigin(placed(&bind[shell.bodies[0].bone])),
+        ));
     }
     for joint in &shell.joints {
         // Between two bodies that stand still a joint does nothing, and Avian
