@@ -49,6 +49,12 @@
 //!   console commands for starting, saving and loading games, menu music
 //!   selection, and finding who or what is in front of the player to talk to
 //!   or search.
+//!
+//! Stage 8, particles:
+//!
+//! - [`particles`]: sprite expansion for CPU particle effects, collision
+//!   regions, script `particles_object` handle state, and frame bookkeeping
+//!   for the GPU compute particle simulation.
 
 #![forbid(unsafe_code)]
 
@@ -63,6 +69,7 @@ pub mod health;
 pub mod installs;
 pub mod lamps;
 pub mod materials;
+pub mod particles;
 pub mod physics;
 pub mod player;
 pub mod progress;

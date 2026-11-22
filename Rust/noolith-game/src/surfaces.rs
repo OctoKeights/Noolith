@@ -10,11 +10,12 @@
 //! tests and needs no physics. For placing grass and, later, footsteps. All in
 //! the converter's space (cm, Z up).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use noolith_data::game_materials::{GameMaterial, GameMaterialLibrary};
 use noolith_data::mesh::{Mesh, read_nmesh};
+use noolith_data::particles_gpu::ParticleCollisionRegion;
 
 /// The converter's level cells, 100 m (cm).
 pub const CELL_SIZE: f32 = 10000.0;
@@ -453,6 +454,117 @@ impl Surfaces {
         }
         best.map(|(z, material)| self.hit(z, material))
     }
+
+    /// Gathers static collision triangles overlapping a box in converter space
+    /// (`min_x..=max_x`, `min_y..=max_y`, `bottom..=top`, in cm), returning
+    /// three `[x, y, z, w]` entries per triangle in X-Ray metres (`w = 1.0` on
+    /// the first vertex when the surface is liquid). Port of
+    /// `UNoolithSurfaceSubsystem::GatherTriangles` (`NoolithSurfaces.cpp`).
+    pub fn gather_triangles(
+        &mut self,
+        min: [f32; 2],
+        max: [f32; 2],
+        bottom: f32,
+        top: f32,
+        skip_passable: bool,
+    ) -> Vec<[f32; 4]> {
+        let cx0 = ((min[0] - NEIGHBOUR_REACH) / CELL_SIZE).floor() as i32;
+        let cx1 = ((max[0] + NEIGHBOUR_REACH) / CELL_SIZE).floor() as i32;
+        let cy0 = ((min[1] - NEIGHBOUR_REACH) / CELL_SIZE).floor() as i32;
+        let cy1 = ((max[1] + NEIGHBOUR_REACH) / CELL_SIZE).floor() as i32;
+        let mut out = Vec::new();
+        let mut seen = HashSet::new();
+        for cy in cy0..=cy1 {
+            for cx in cx0..=cx1 {
+                self.cell(cx, cy);
+                let cell = &self.cells[&(cx, cy)];
+                if cell.grid.is_empty() {
+                    continue;
+                }
+                let gx0 = (((min[0] - cell.min[0]) / BUCKET).floor() as i32).max(0);
+                let gx1 = (((max[0] - cell.min[0]) / BUCKET).floor() as i32).min(cell.size_x - 1);
+                let gy0 = (((min[1] - cell.min[1]) / BUCKET).floor() as i32).max(0);
+                let gy1 = (((max[1] - cell.min[1]) / BUCKET).floor() as i32).min(cell.size_y - 1);
+                seen.clear();
+                for gy in gy0..=gy1 {
+                    for gx in gx0..=gx1 {
+                        for &t in &cell.grid[(gy * cell.size_x + gx) as usize] {
+                            if !seen.insert(t) {
+                                continue;
+                            }
+                            let [a, b, c] = cell.triangle(t);
+                            if a[2].max(b[2]).max(c[2]) < bottom
+                                || a[2].min(b[2]).min(c[2]) > top
+                                || a[0].max(b[0]).max(c[0]) < min[0]
+                                || a[0].min(b[0]).min(c[0]) > max[0]
+                                || a[1].max(b[1]).max(c[1]) < min[1]
+                                || a[1].min(b[1]).min(c[1]) > max[1]
+                            {
+                                continue;
+                            }
+                            let material = cell
+                                .materials
+                                .get(t as usize)
+                                .copied()
+                                .unwrap_or(self.default_material);
+                            let flags = material
+                                .and_then(|index| self.material(index))
+                                .map_or(0, |m| m.flags);
+                            if skip_passable && flags & GameMaterial::PASSABLE != 0 {
+                                continue;
+                            }
+                            let liquid = if flags & GameMaterial::LIQUID != 0 {
+                                1.0
+                            } else {
+                                0.0
+                            };
+                            out.push([a[1] * 0.01, a[2] * 0.01, a[0] * 0.01, liquid]);
+                            out.push([b[1] * 0.01, b[2] * 0.01, b[0] * 0.01, 0.0]);
+                            out.push([c[1] * 0.01, c[2] * 0.01, c[0] * 0.01, 0.0]);
+                        }
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    /// Gathers a 40 m x 60 m x 40 m collision region (2 m cells) in X-Ray
+    /// metres around `xray_centre`, including passable triangles (bushes), as
+    /// `UNoolithParticleSubsystem::GatherRegion` (`NoolithParticles.cpp`) does.
+    pub fn gather_particle_region(
+        &mut self,
+        xray_centre: [f32; 3],
+        half_xz_m: f32,
+        half_y_m: f32,
+    ) -> ParticleCollisionRegion {
+        let cx = xray_centre[2] * 100.0;
+        let cy = xray_centre[0] * 100.0;
+        let cz = xray_centre[1] * 100.0;
+        let half_xz_cm = half_xz_m * 100.0;
+        let half_y_cm = half_y_m * 100.0;
+        let tris = self.gather_triangles(
+            [cx - half_xz_cm, cy - half_xz_cm],
+            [cx + half_xz_cm, cy + half_xz_cm],
+            cz - half_y_cm,
+            cz + half_y_cm,
+            false,
+        );
+        let cell_size = 2.0;
+        let dim = ((half_xz_m * 2.0) / cell_size).ceil().max(1.0) as u32;
+        let mut triangles = Vec::with_capacity(tris.len() / 3);
+        for &[a, b, c] in tris.as_chunks::<3>().0 {
+            triangles.push([a[0], a[1], a[2], b[0], b[1], b[2], c[0], c[1], c[2]]);
+        }
+        ParticleCollisionRegion {
+            min_x: xray_centre[0] - half_xz_m,
+            min_z: xray_centre[2] - half_xz_m,
+            cell_size,
+            dim_x: dim,
+            dim_z: dim,
+            triangles,
+        }
+    }
 }
 
 fn sub(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
@@ -593,6 +705,18 @@ mod tests {
                 .find_material_at([200.0, 300.0, 200.0], 50.0)
                 .is_none()
         );
+        // Particle collision regions keep passable bush triangles as well as solid ground.
+        let solid_only = surfaces.gather_triangles([0.0, 0.0], [1000.0, 1000.0], 0.0, 500.0, true);
+        assert_eq!(solid_only.len(), 6);
+        let region = surfaces.gather_particle_region([5.0, 5.0, 5.0], 20.0, 30.0);
+        assert_eq!(region.triangles.len(), 4);
+        let hit = noolith_data::particles_gpu::region_ray_pick(
+            &region,
+            noolith_data::particles::PVec::new(5.0, 5.0, 5.0),
+            noolith_data::particles::PVec::new(0.0, -1.0, 0.0),
+            10.0,
+        );
+        assert!(hit.is_some_and(|(dist, _)| (dist - 2.0).abs() < 1e-3));
         std::fs::remove_dir_all(&folder).unwrap();
     }
 }
