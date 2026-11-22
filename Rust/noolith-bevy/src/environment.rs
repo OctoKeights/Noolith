@@ -119,6 +119,28 @@ impl LevelEnvironment {
         self.environment.set_script_weather(name, now)
     }
 
+    /// Sets the time of day in seconds since midnight (`noolith.Time`).
+    pub fn set_time_of_day(&mut self, seconds: f32) {
+        self.environment.set_time(seconds);
+    }
+
+    /// Switches to `name` immediately (`noolith.Weather`).
+    pub fn set_weather(&mut self, name: &str) -> bool {
+        self.environment.set_weather(name)
+    }
+
+    /// Formats `"HH:MM (<weather>)"` (`UNoolithEnvironmentSubsystem::Describe`).
+    pub fn describe(&self) -> String {
+        let total_minutes = (self.environment.time() / 60.0).floor() as i32;
+        let minutes = total_minutes.rem_euclid(24 * 60);
+        format!(
+            "{:02}:{:02} ({})",
+            minutes / 60,
+            minutes % 60,
+            self.environment.weather()
+        )
+    }
+
     /// The ambient sound set the weather names now, and a set's sound
     /// channels.
     pub fn ambient(&mut self) -> String {

@@ -10,6 +10,7 @@
 use bevy::prelude::*;
 use bevy::ui_widgets::{Activate, observe};
 
+use crate::console::ConsoleState;
 use crate::scripts::Scripts;
 use crate::shell::Shell;
 use crate::{AppState, menu, ui};
@@ -52,6 +53,7 @@ impl Plugin for GameMenuPlugin {
 fn open_or_close(
     mut commands: Commands,
     keys: Res<ButtonInput<KeyCode>>,
+    console: Option<Res<ConsoleState>>,
     mut opens: MessageReader<OpenSettingsMenu>,
     mut closes: MessageReader<CloseMenu>,
     mut menu: ResMut<GameMenu>,
@@ -59,8 +61,9 @@ fn open_or_close(
     shell: Res<Shell>,
     roots: Query<Entity, With<GameMenuRoot>>,
 ) {
-    let escape = keys.just_pressed(KeyCode::Escape);
-    let f10 = keys.just_pressed(KeyCode::F10);
+    let console_open = console.is_some_and(|c| c.open);
+    let escape = !console_open && keys.just_pressed(KeyCode::Escape);
+    let f10 = !console_open && keys.just_pressed(KeyCode::F10);
     let open_requested = opens.read().count() > 0;
     let close_requested = closes.read().count() > 0;
     if menu.open && (escape || f10 || close_requested) {

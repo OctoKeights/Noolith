@@ -15,6 +15,8 @@
 //! noolith-bevy ... --torch
 //! noolith-bevy ... --weapon <slot> [--fire] [--aim]
 //! noolith-bevy ... --character <model>[,<motion>]
+//! noolith-bevy ... --cmd "<console command>"
+//! noolith-bevy ... --test "<game|all> [level|all] [shot[=s]] [cmd=[s:]<c>] [endplay[=s]] [quit]"
 //! ```
 //!
 //! such as `noolith-bevy cop_original zaton`. `--data` names the folder of
@@ -31,6 +33,7 @@
 mod anomalies;
 mod benchmark;
 mod bullets;
+mod console;
 mod environment;
 mod exposure;
 mod fog;
@@ -80,6 +83,7 @@ use bevy::anti_alias::dlss::DlssProjectId;
 use anomalies::AnomaliesPlugin;
 use benchmark::{Benchmark, BenchmarkPlugin};
 use bullets::BulletsPlugin;
+use console::{ConsolePlugin, ConsoleState};
 use environment::EnvironmentPlugin;
 use exposure::ExposurePlugin;
 use fog::FogPlugin;
@@ -124,6 +128,9 @@ const USAGE: &str = "usage: noolith-bevy [--raster] [--data <folder>] [<game> <l
                                 motion or its idle (actors/stalker_neutral/stalker_neutral_1)
   --screenshot <file.png>       save a screenshot of the level (or the menu), then quit
   --screenshot-after <seconds>  how long after it shows (8)
+  --cmd <command>               run a Noolith console command (repeatable; runs once the
+                                level loads when a level is given)
+  --test <spec>                 run an unattended noolith.Test specification
   --benchmark <seconds>         time the level's frames for so long, without waiting for the
                                 screen, log how fast they were and what the GPU spent on
                                 each pass, then quit";
@@ -158,6 +165,10 @@ struct Options {
     aim: bool,
     /// A model to put in front of the player start, and the motion it plays.
     character: Option<(String, String)>,
+    /// Console commands queued from `--cmd` (in order).
+    commands: Vec<String>,
+    /// Unattended `noolith.Test` specification from `--test`.
+    test: Option<String>,
     /// The seconds to time the level's frames for.
     benchmark: Option<f32>,
 }
@@ -225,6 +236,16 @@ fn options(args: impl IntoIterator<Item = String>) -> Result<Option<Options>, St
                     .filter(|seconds| *seconds > 0.0)
                     .ok_or_else(|| format!("--benchmark: {seconds} isn't seconds"))?;
                 options.benchmark = Some(seconds);
+            }
+            "--cmd" => {
+                let cmd = args.next().ok_or("--cmd needs a console command")?;
+                options.commands.push(cmd);
+            }
+            "--test" => {
+                let spec = args
+                    .next()
+                    .ok_or("--test needs arguments (e.g. \"cop_original zaton shot quit\")")?;
+                options.test = Some(spec);
             }
             "--help" | "-h" => return Ok(None),
             flag if flag.starts_with("--") => return Err(format!("unknown option {flag}")),
@@ -352,6 +373,7 @@ fn main() -> AppExit {
         ))
         .add_plugins((
             GpuTexturesPlugin,
+            ConsolePlugin,
             TorchPlugin,
             SoundPlugin,
             ModelsPlugin,
@@ -391,6 +413,19 @@ fn main() -> AppExit {
     if let Some(seconds) = options.benchmark {
         app.insert_resource(Benchmark { seconds })
             .add_plugins(BenchmarkPlugin);
+    }
+    if !options.commands.is_empty() || options.test.is_some() {
+        let mut console_state = app.world_mut().get_resource_or_init::<ConsoleState>();
+        if let Some(ref spec) = options.test {
+            console_state.queue(format!("noolith.Test {spec}"));
+        }
+        for cmd in &options.commands {
+            if start.is_some() {
+                console_state.queue_on_play(cmd.clone());
+            } else {
+                console_state.queue(cmd.clone());
+            }
+        }
     }
     match start {
         Some(choice) => {
@@ -450,6 +485,11 @@ mod tests {
         assert_eq!(timed.benchmark, Some(20.0));
         assert!(options(args("--benchmark 20")).is_err());
         assert!(options(args("--benchmark 0 test_game test")).is_err());
+        let cmds = options(args("--cmd noolith.Fly --test cop_original test_game test"))
+            .unwrap()
+            .unwrap();
+        assert_eq!(cmds.commands, ["noolith.Fly"]);
+        assert_eq!(cmds.test.as_deref(), Some("cop_original"));
     }
 
     #[test]

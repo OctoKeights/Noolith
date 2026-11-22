@@ -74,6 +74,8 @@ pub struct Front {
     script_paused: Cell<bool>,
     /// Set by `game_ui` while the game's main menu is open over a level.
     paused_by_menu: Cell<bool>,
+    /// `noolith.ScriptLog`: log script `print`/`log` lines at `info!`.
+    script_log: Cell<bool>,
     saves_dir: PathBuf,
     user_config: PathBuf,
 }
@@ -84,10 +86,12 @@ struct BevyFront(Rc<Front>);
 impl Host for BevyFront {
     fn log(&self, level: LogLevel, text: &str) {
         // What the scripts print, and the engine's own notes, are for the
-        // debug log; their errors the player may want to see.
+        // debug log unless `noolith.ScriptLog` is on; their errors the player
+        // may want to see.
         match level {
             LogLevel::Error => warn!("Noolith: scripts: {text}"),
             LogLevel::Warning => debug!("Noolith: scripts: {text}"),
+            LogLevel::Info if self.0.script_log.get() => info!("Noolith: scripts: {text}"),
             LogLevel::Info | LogLevel::Detail => trace!("Noolith: scripts: {text}"),
         }
     }
@@ -307,9 +311,15 @@ fn actor_place(player: &Player, place: &Transform) -> ([f32; 3], [f32; 3]) {
 }
 
 fn make_front(world: &mut World, game: &str, game_dir: &Path, clock: Rc<GameClock>) -> Rc<Front> {
-    let settings_path = world
+    let (settings_path, script_log) = world
         .get_resource::<Shell>()
-        .and_then(|shell| shell.settings_path().map(Path::to_path_buf));
+        .map(|shell| {
+            (
+                shell.settings_path().map(Path::to_path_buf),
+                shell.settings.is_on("noolith.ScriptLog"),
+            )
+        })
+        .unwrap_or((None, false));
     let mut frame = FrameInfo::default();
     let mut windows = world.query_filtered::<&Window, With<PrimaryWindow>>();
     if let Ok(window) = windows.single(world)
@@ -322,6 +332,7 @@ fn make_front(world: &mut World, game: &str, game_dir: &Path, clock: Rc<GameCloc
     let front = Rc::new(Front {
         camera: RefCell::new(frame),
         sounds: SoundBoard::new(clock),
+        script_log: Cell::new(script_log),
         saves_dir: saves_dir_for(settings_path.as_deref(), game_dir, game),
         user_config: user_config_path(settings_path.as_deref(), game_dir, game),
         ..Front::default()
@@ -392,6 +403,7 @@ fn prepare(world: &mut World) -> Option<Scripts> {
         return None;
     }
     let alife_on = shell.settings.is_on("noolith.ALife");
+    let profile_start = shell.settings.is_on("noolith.ScriptProfile");
     let choice = world.get_resource::<LevelChoice>()?.clone();
     if !choice.game_dir.join("scripts").is_dir() {
         info!(
@@ -406,10 +418,16 @@ fn prepare(world: &mut World) -> Option<Scripts> {
     let front = make_front(world, &choice.game, &choice.game_dir, clock.clone());
     let host = GameHost::new(BevyFront(front.clone()), &data_dir, clock.clone());
     let mut engine = Engine::new(Box::new(host), &data_dir);
+    if profile_start {
+        engine.start_profile(1);
+    }
     if !engine.start() {
         warn!("Noolith: the game's scripts started with errors (the debug log has them)");
     }
     if !engine.is_started() {
+        if profile_start {
+            let _ = engine.stop_profile(10);
+        }
         return None;
     }
     load_saved_user_config(&engine, &front);
@@ -421,6 +439,11 @@ fn prepare(world: &mut World) -> Option<Scripts> {
             false
         }
     };
+    if profile_start {
+        for line in report_script_profile(&engine, "start", started.elapsed().as_secs_f64(), 0) {
+            info!("{line}");
+        }
+    }
     debug!(
         "Noolith: the game's scripts and a new game in {:.1} s",
         started.elapsed().as_secs_f32()
@@ -559,8 +582,10 @@ type ViewQuery<'w, 's> = Query<
 
 /// The scripts' frame (`Tick`): the clock and the view, the actor's binder
 /// where the player is, and what the scripts asked for.
+#[allow(clippy::too_many_arguments)]
 fn run_scripts(
     time: Res<Time>,
+    shell: Res<Shell>,
     paused: Option<Res<GamePaused>>,
     scripts: Option<NonSendMut<Scripts>>,
     players: Query<(&Player, &Transform)>,
@@ -570,6 +595,11 @@ fn run_scripts(
 ) {
     let Some(mut scripts) = scripts else { return };
     let scripts = &mut *scripts;
+    scripts
+        .front
+        .script_log
+        .set(shell.settings.is_on("noolith.ScriptLog"));
+    scripts.engine.drop_profile_gap();
     let is_paused = paused.is_some_and(|p| p.0);
 
     if let Some((view, projection, camera)) = cameras.iter().next() {
@@ -658,4 +688,90 @@ pub(crate) fn stop_scripts(world: &mut World) {
     if let Some(mut input) = world.get_resource_mut::<PlayerInput>() {
         input.enabled = true;
     }
+}
+
+/// Summarises the active script engine and its missing API list
+/// (`noolith.ScriptReport`).
+pub fn describe_scripts(world: &World) -> (String, Vec<String>) {
+    let Some(scripts) = world.get_non_send::<Scripts>() else {
+        return ("no game running".to_owned(), Vec::new());
+    };
+    let engine = &scripts.engine;
+    let status = if !scripts.actor {
+        format!("{} (menu / loading)", scripts.game)
+    } else if engine
+        .find_object(ACTOR)
+        .is_some_and(|obj| engine.object_running(&obj.borrow()))
+    {
+        format!(
+            "{}: actor running{}",
+            scripts.game,
+            if scripts.alife { ", A-Life on" } else { "" }
+        )
+    } else {
+        format!("{}: actor stopped", scripts.game)
+    };
+    (status, engine.missing_api())
+}
+
+/// Stops and restarts the active script engine (`noolith.ResetScripts`).
+pub fn restart_scripts(world: &mut World) {
+    let was_playing = world
+        .get_resource::<State<AppState>>()
+        .is_some_and(|state| *state.get() == AppState::Playing);
+    stop_scripts(world);
+    if was_playing {
+        world.resource_mut::<ScriptsTried>().0 = true;
+        if let Some(scripts) = prepare(world) {
+            world.insert_non_send(scripts);
+        }
+    }
+}
+
+/// Stops LuaJIT's sampling profiler on `engine`, writes folded call stacks to
+/// `Profiling/scripts_<what>_<timestamp>.folded`, and returns the formatted
+/// summary lines (`ReportScriptProfile` in `NoolithScripting.cpp`).
+pub fn report_script_profile(
+    engine: &Engine,
+    what: &str,
+    wall_seconds: f64,
+    frames: u64,
+) -> Vec<String> {
+    let report = engine.stop_profile(15);
+    if report.samples == 0 {
+        return vec![format!(
+            "Script profile ({what}): no samples (the scripts didn't run)"
+        )];
+    }
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    let dir = PathBuf::from("Profiling");
+    let _ = std::fs::create_dir_all(&dir);
+    let file = dir.join(format!("scripts_{what}_{stamp}.folded"));
+    let _ = write_file_atomic(&file, report.folded.as_bytes());
+
+    let mut lines = Vec::new();
+    lines.push(format!(
+        "Script profile ({what}), call stacks in {}:",
+        file.display()
+    ));
+    if wall_seconds > 0.0 {
+        lines.push(format!(
+            "  The scripts ran about {} ms of {wall_seconds:.0} s ({:.1}%)",
+            report.samples,
+            f64::from(report.samples) / (10.0 * wall_seconds)
+        ));
+        if frames > 0 {
+            lines.push(format!(
+                "  {frames} frames ({:.0} a second): about {:.2} ms of scripts a frame",
+                frames as f64 / wall_seconds,
+                f64::from(report.samples) / frames as f64
+            ));
+        }
+    }
+    for line in report.summary.lines() {
+        lines.push(format!("  {line}"));
+    }
+    lines
 }

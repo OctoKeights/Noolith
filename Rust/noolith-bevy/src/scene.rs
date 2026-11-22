@@ -696,6 +696,79 @@ pub fn load_model(root: &Path, model: &str) -> Result<LoadedModel, String> {
     })
 }
 
+/// Static `.nmesh` sections, textures and looks read on demand for
+/// `noolith.SpawnModel`.
+pub struct LoadedStaticModel {
+    pub key: String,
+    pub meshes: Vec<Mesh>,
+    pub images: Vec<Image>,
+    pub looks: Vec<Look>,
+    pub parts: Vec<(usize, usize)>,
+    pub triangles: usize,
+    pub problems: Vec<String>,
+}
+
+/// Reads a static `.nmesh` model of a converted game (`root`) by path or model
+/// key (`UNoolithAssetSubsystem::LoadModel`).
+pub fn load_static_model(root: &Path, model: &str) -> Result<LoadedStaticModel, String> {
+    let key = model_key(model);
+    let mut problems = Vec::new();
+    let texture_index = TextureIndex::read(root).unwrap_or_else(|problem| {
+        problems.push(problem);
+        TextureIndex::default()
+    });
+    let mut builder = Builder {
+        root,
+        texture_index,
+        terrain_shaders: TerrainShaders::read(root),
+        scene: LevelScene {
+            problems,
+            ..LevelScene::empty()
+        },
+        images: HashMap::new(),
+        looks: HashMap::new(),
+        missing_textures: Vec::new(),
+        index: ModelIndex::read(root),
+        sets: AnimSets::default(),
+        models: HashMap::new(),
+    };
+    let mut parts = builder.nmesh_as(root, &format!("{key}.nmesh"), false);
+    if parts.pieces.is_empty() && !key.starts_with("meshes/") {
+        parts = builder.nmesh_as(root, &format!("meshes/{key}.nmesh"), false);
+    }
+    if parts.pieces.is_empty() {
+        let mut problems = builder.scene.problems;
+        problems.push(format!("model {key} not found in {}", root.display()));
+        return Err(problems.join("; "));
+    }
+    let triangles: usize = builder
+        .scene
+        .meshes
+        .iter()
+        .map(|mesh| match mesh.indices() {
+            Some(Indices::U16(idx)) => idx.len() / 3,
+            Some(Indices::U32(idx)) => idx.len() / 3,
+            None => 0,
+        })
+        .sum();
+    let mut scene = builder.scene;
+    if !builder.missing_textures.is_empty() {
+        scene.problems.push(format!(
+            "{key}: textures missing (drawn grey): {}",
+            builder.missing_textures.join(", ")
+        ));
+    }
+    Ok(LoadedStaticModel {
+        key,
+        meshes: scene.meshes,
+        images: scene.images,
+        looks: scene.looks,
+        parts: parts.pieces,
+        triangles,
+        problems: scene.problems,
+    })
+}
+
 /// A collision cell as a triangle mesh collider in Bevy's space, wound
 /// counter-clockwise as the drawn meshes are. `None` without triangles.
 fn cell_collider(cell: CollisionCell) -> Option<Collider> {

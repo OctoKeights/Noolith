@@ -53,7 +53,7 @@ struct PageArea;
 
 /// The Install page's folder box.
 #[derive(Component)]
-struct FolderBox;
+pub(crate) struct FolderBox;
 
 /// An installed game's state on the Install page, and its button.
 #[derive(Component)]
@@ -94,6 +94,15 @@ impl Plugin for MenuPlugin {
             )
             // In the main menu and in a level's.
             .add_systems(Update, update_setting_values);
+    }
+}
+
+/// Marks Noolith's menu to rescan installed games and rebuild its active page
+/// (`noolith.AddGame`, `noolith.RemoveGame`).
+pub fn request_rescan(world: &mut World) {
+    if let Some(mut state) = world.get_resource_mut::<MenuState>() {
+        state.rescan = true;
+        state.rebuild = true;
     }
 }
 

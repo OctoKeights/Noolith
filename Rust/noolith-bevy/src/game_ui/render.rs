@@ -100,6 +100,16 @@ pub struct UiTextures {
 }
 
 impl UiTextures {
+    /// Releases cached UI textures (`noolith.ClearCache`).
+    pub fn clear(&mut self) {
+        self.entries.clear();
+        self.by_id.clear();
+        if let Some((_, ref handle)) = self.white {
+            self.by_id.push(handle.id());
+            self.white = Some((0, handle.clone()));
+        }
+    }
+
     /// Sets the converted game folder UI textures are read from, clearing any
     /// previous game's cached textures while keeping `$white`.
     pub fn set_game_dir(&mut self, game_dir: Option<&Path>) {

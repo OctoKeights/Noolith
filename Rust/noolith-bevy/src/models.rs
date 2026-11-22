@@ -71,6 +71,11 @@ impl AnimatedModel {
     }
 }
 
+/// Marks an animated model placed for inspection (`--character` or
+/// `noolith.SpawnCharacter`), so `noolith.PlayMotion` animates it.
+#[derive(Component)]
+pub struct SpawnedCharacter;
+
 /// The models' frame: what starts a motion comes before it.
 #[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Animates;
@@ -183,7 +188,7 @@ impl RuntimeModels {
     }
 
     /// Forgets the level's models, and what was being read for it.
-    fn clear(&mut self) {
+    pub fn clear(&mut self) {
         self.known.clear();
         self.reading.clear();
     }
@@ -330,14 +335,16 @@ pub fn spawn(
         // X-Ray plays nothing then, and the games' own data asks for some.
         debug!("Noolith: {} has no motion {}", scene.key, placed.motion);
     }
-    let model = commands
-        .spawn((
-            placed.transform,
-            Visibility::default(),
-            LevelPart,
-            DespawnOnExit(AppState::Playing),
-        ))
-        .id();
+    let mut spawned = commands.spawn((
+        placed.transform,
+        Visibility::default(),
+        LevelPart,
+        DespawnOnExit(AppState::Playing),
+    ));
+    if !placed.prop {
+        spawned.insert(SpawnedCharacter);
+    }
+    let model = spawned.id();
     let drawing = Drawing {
         meshes,
         looks,

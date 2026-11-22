@@ -20,6 +20,7 @@ use noolith_game::game_ui::UiCommand;
 use noolith_game::player as rules;
 use noolith_script::player::{ActorMotion, PlayerGame, ShooterMotion, WeaponFrameOut};
 
+use crate::console::ConsoleState;
 use crate::game_menu::GameMenu;
 use crate::game_ui::{GamePaused, GameUiState, QueueUiCommand};
 use crate::level::LevelPart;
@@ -27,7 +28,7 @@ use crate::loading::LevelChoice;
 use crate::player::{Player, PlayerMoves};
 use crate::scripts::{PlayerInput, Scripts};
 use crate::sound::PlaySound;
-use crate::test_run::TestRun;
+use crate::test_run::{TestRun, TestSequence, is_unattended};
 use crate::{AppState, keys, space};
 
 /// The speed over the ground from which the actor counts as moving (m/s).
@@ -138,9 +139,11 @@ fn poll_keys(
     keyboard: Res<ButtonInput<KeyCode>>,
     mouse: Res<ButtonInput<MouseButton>>,
     menu: Res<GameMenu>,
+    console: Option<Res<ConsoleState>>,
     game_ui: Option<Res<GameUiState>>,
     paused: Option<Res<GamePaused>>,
     test: Option<Res<TestRun>>,
+    test_seq: Option<Res<TestSequence>>,
     start: Res<StartWeapon>,
     input: Res<PlayerInput>,
     mut commands: MessageWriter<QueueUiCommand>,
@@ -149,16 +152,20 @@ fn poll_keys(
     let core = scripts.as_deref().map(|scripts| scripts.engine.core());
     let ui_captures = game_ui.as_ref().is_some_and(|ui| ui.captures_input);
     let ui_changed = game_ui.as_ref().is_some_and(|ui| ui.is_changed());
+    let console_open = console.as_ref().is_some_and(|c| c.open);
+    let console_changed = console.as_ref().is_some_and(|c| c.is_changed());
     let is_paused = paused.is_some_and(|p| p.0);
+    let unattended = is_unattended(test.as_deref(), test_seq.as_deref());
 
-    // Menus, UI dialogs and scripted scenes take the player's keys.
-    if menu.open || ui_captures || is_paused || test.is_some() || !input.enabled {
+    // Menus, console, UI dialogs and scripted scenes take the player's keys.
+    if menu.open || console_open || ui_captures || is_paused || unattended || !input.enabled {
         if (menu.open && menu.is_changed())
+            || (console_open && console_changed)
             || (ui_captures && ui_changed)
             || (!input.enabled && input.is_changed())
         {
             game.player.release_weapon(core);
-        } else if !menu.open && !ui_captures && !is_paused {
+        } else if !menu.open && !console_open && !ui_captures && !is_paused {
             // The command line holds the trigger or aims (a weapon taken in
             // hand lets go of both, so they are held again each frame).
             let actor = game.player.actor_for(core);
@@ -219,6 +226,53 @@ fn poll_keys(
             core.execute_console("main_menu on");
             break;
         }
+    }
+}
+
+/// Presses and releases one DirectInput key code as `noolith.Key` asks: in the
+/// open UI menu/dialog when one captures input, otherwise as a game key.
+pub fn press_dik(world: &mut World, dik: i32) {
+    if dik == 0 {
+        return;
+    }
+    let captures = world
+        .get_resource::<GameUiState>()
+        .is_some_and(|ui| ui.captures_input);
+    if captures {
+        if let Some(scripts) = world.get_non_send::<Scripts>() {
+            let core = scripts.engine.core();
+            core.ui_key(dik, true);
+            core.ui_key(dik, false);
+        }
+        return;
+    }
+    let mut queued = None;
+    if let Some(game) = world.get_non_send::<Game>() {
+        let scripts = world.get_non_send::<Scripts>();
+        let core = scripts.map(|s| s.engine.core());
+        if game.player.game_key(core, dik, true) {
+            game.player.game_key(core, dik, false);
+            return;
+        }
+        let action = game.player.bind_of_key(core, dik);
+        if action == "quick_save" {
+            if !game.player.actor_status().dead {
+                queued = Some(UiCommand::SaveGame("quicksave".to_owned()));
+                if let Some(core) = core.filter(|c| c.has_game_ui()) {
+                    core.game_ui().add_custom_static("game_saved", true);
+                }
+            }
+        } else if action == "quick_load" {
+            queued = Some(UiCommand::LoadLastSave);
+        } else if dik == 0x01
+            && let Some(core) = core
+        {
+            game.player.release_weapon(Some(core));
+            core.execute_console("main_menu on");
+        }
+    }
+    if let Some(cmd) = queued {
+        world.write_message(QueueUiCommand(cmd));
     }
 }
 

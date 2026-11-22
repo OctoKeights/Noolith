@@ -12,9 +12,8 @@
 //! slopes that can't.
 //!
 //! Flying is kept for development, as in Unreal: Space or E up, Ctrl or Q
-//! down, Shift faster. Unreal turned it on from its console (`noolith.Fly`,
-//! `noolith.Noclip`); until the console is ported (stage 9), F2 flies and F3
-//! flies through walls. The player is held out of the world until the
+//! down, Shift faster (`noolith.Fly` and `noolith.Noclip` in the console, or F2
+//! and F3). The player is held out of the world until the
 //! level's collision is under it, then put on the ground at the level's
 //! player start (`PlaceAt`), or near the middle of a level without one
 //! (`PlaceInLevel`), or left flying where the command line's `--camera` put
@@ -37,12 +36,13 @@ use noolith_game::player::{
     self as rules, Controls, Footstep, HALF_HEIGHT, MAX_STEP_HEIGHT, Player as Rules, RADIUS,
 };
 
+use crate::console::ConsoleState;
 use crate::game_menu::GameMenu;
 use crate::game_ui::{GamePaused, GameUiState};
 use crate::level::LevelPart;
 use crate::scripts::PlayerInput;
 use crate::shell::Shell;
-use crate::test_run::TestRun;
+use crate::test_run::{TestRun, TestSequence, is_unattended};
 use crate::{AppState, space};
 
 /// How long the player waits for the level's collision to be under it
@@ -255,10 +255,12 @@ fn control_player(
     keys: Res<ButtonInput<KeyCode>>,
     mouse: Res<AccumulatedMouseMotion>,
     menu: Res<GameMenu>,
+    console: Option<Res<ConsoleState>>,
     game_ui: Option<Res<GameUiState>>,
     paused: Option<Res<GamePaused>>,
     shell: Res<Shell>,
     test: Option<Res<TestRun>>,
+    test_seq: Option<Res<TestSequence>>,
     input: Res<PlayerInput>,
     mut players: Query<&mut Player>,
 ) {
@@ -266,12 +268,13 @@ fn control_player(
         return;
     };
     // An unattended run stands still: its window is on the screen, and a
-    // mouse passing over it would turn the view. The scripts' scenes and the
-    // game's dialogs/menus take the controls too.
+    // mouse passing over it would turn the view. The scripts' scenes, the
+    // developer console and the game's dialogs/menus take the controls too.
     if menu.open
+        || console.is_some_and(|c| c.open)
         || game_ui.is_some_and(|ui| ui.captures_input)
         || paused.is_some_and(|p| p.0)
-        || test.is_some()
+        || is_unattended(test.as_deref(), test_seq.as_deref())
         || !input.enabled
     {
         player.controls = Controls::default();
@@ -542,21 +545,29 @@ pub fn follow_player(
 fn grab_cursor(
     state: Res<State<AppState>>,
     menu: Res<GameMenu>,
+    console: Option<Res<ConsoleState>>,
     game_ui: Option<Res<GameUiState>>,
     test: Option<Res<TestRun>>,
+    test_seq: Option<Res<TestSequence>>,
     mut windows: Query<(&Window, &mut CursorOptions), With<PrimaryWindow>>,
 ) {
     let Ok((window, mut cursor)) = windows.single_mut() else {
         return;
     };
+    let console_open = console.is_some_and(|c| c.open);
+    let unattended = is_unattended(test.as_deref(), test_seq.as_deref());
     let ui_state = game_ui.as_deref().copied().unwrap_or_default();
     let hold = *state.get() == AppState::Playing
         && !menu.open
+        && !console_open
         && !ui_state.captures_input
-        && test.is_none()
+        && !unattended
         && window.focused;
-    let hide_for_menu =
-        !menu.open && test.is_none() && ui_state.menu_active && !ui_state.needs_cursor;
+    let hide_for_menu = !menu.open
+        && !console_open
+        && !unattended
+        && ui_state.menu_active
+        && !ui_state.needs_cursor;
     let visible = !hold && !hide_for_menu;
     let mode = if hold {
         CursorGrabMode::Locked

@@ -236,6 +236,48 @@ impl Sounds {
     }
 }
 
+/// Releases every decoded sound in the cache (`noolith.ClearCache`).
+pub fn clear_cache(world: &mut World) {
+    if let Some(sounds) = world.get_resource::<Sounds>() {
+        *lock(&sounds.cache) = SoundCache::default();
+    }
+}
+
+/// Describes the listener's active reverb preset and surface material underfoot
+/// (`noolith.SoundEnv`).
+pub fn describe_sound_env(world: &mut World, feet_bevy: Vec3) -> String {
+    let env_name = world
+        .get_resource::<LevelReverb>()
+        .and_then(|reverb| {
+            reverb
+                .current
+                .zip(reverb.library.as_ref())
+                .and_then(|(idx, lib)| lib.environments().get(idx))
+                .map(|env| env.name.clone())
+        })
+        .unwrap_or_else(|| "(none)".to_owned());
+    let (surface, note) = match world.get_resource_mut::<LevelSurfaces>() {
+        Some(mut level) => {
+            let has_materials = level.surfaces.material(0).is_some();
+            let pos = space::unreal_position(feet_bevy);
+            let mat = level
+                .surfaces
+                .find_surface(pos, 50.0, 300.0, Skip::None)
+                .and_then(|hit| hit.material)
+                .and_then(|idx| level.surfaces.material(idx))
+                .map_or_else(|| "(none)".to_owned(), |m| m.name.clone());
+            let suffix = if has_materials {
+                ""
+            } else {
+                " (level converted without gamemtl.xr)"
+            };
+            (mat, suffix)
+        }
+        None => ("(none)".to_owned(), ""),
+    };
+    format!("Noolith: sound environment '{env_name}', surface {surface}{note}")
+}
+
 fn lock(cache: &Mutex<SoundCache>) -> std::sync::MutexGuard<'_, SoundCache> {
     cache
         .lock()

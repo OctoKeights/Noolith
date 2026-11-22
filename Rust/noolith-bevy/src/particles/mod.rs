@@ -215,6 +215,14 @@ impl ParticleCache {
         let cache = world.get_resource_or_init::<ParticleCache>().clone();
         cache.get(game_dir)
     }
+
+    /// Clears the cached `particles.xr` library (`noolith.ClearCache`).
+    pub fn clear(&self) {
+        *self
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+    }
 }
 
 /// Cached particle `.ntex` textures, static GPU quad-pool meshes, and CPU
@@ -234,6 +242,14 @@ impl ParticleAssets {
             self.textures.clear();
             self.cpu_materials.clear();
         }
+    }
+
+    /// Releases cached particle textures and materials (`noolith.ClearCache`).
+    pub fn clear(&mut self) {
+        self.game_dir.clear();
+        self.textures.clear();
+        self.cpu_materials.clear();
+        self.quad_meshes.clear();
     }
 
     pub fn texture(

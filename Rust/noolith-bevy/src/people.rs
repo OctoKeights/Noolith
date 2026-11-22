@@ -104,6 +104,11 @@ pub struct People {
 }
 
 impl People {
+    /// Number of A-Life creatures currently shown on the level (`noolith.ALifeReport`).
+    pub fn online_count(&self) -> usize {
+        self.online.len()
+    }
+
     /// Positions in X-Ray metres of online people and corpses whose models are
     /// on the level, for talking and searching (`PersonInView`).
     pub fn usable_targets(&self) -> Vec<noolith_game::game_ui::UsableTarget> {

@@ -33,6 +33,7 @@ use noolith_game::games::list_levels;
 use noolith_game::sound::sound_file;
 use noolith_script::player::PlayerGame;
 
+use crate::console::ConsoleState;
 use crate::environment::LevelEnvironment;
 use crate::game::{self, Game, GameFrame};
 use crate::game_menu::GameMenu;
@@ -43,7 +44,7 @@ use crate::player::Player;
 use crate::scripts::{self, Scripts};
 use crate::shell::Shell;
 use crate::sound::{ActiveSoundGame, PlaySound, SoundOf};
-use crate::test_run::TestRun;
+use crate::test_run::{TestRun, TestSequence, is_unattended};
 use crate::{AppState, keys, space};
 
 use render::{GameUiDrawList, UiTextures};
@@ -695,7 +696,9 @@ fn tick_game_ui(
     state: Res<State<AppState>>,
     shell: Option<Res<Shell>>,
     game_menu: Res<GameMenu>,
+    console: Option<Res<ConsoleState>>,
     test: Option<Res<TestRun>>,
+    test_seq: Option<Res<TestSequence>>,
     game: Option<NonSend<Game>>,
     scripts: Option<NonSend<Scripts>>,
     people: Option<Res<People>>,
@@ -772,9 +775,12 @@ fn tick_game_ui(
     let dialog_open = in_playing && !menu_active && PlayerGame::is_game_dialog_open(core);
     let captures_input = menu_active || dialog_open;
 
-    // Input to the game's UI (`1024x768`), unless Noolith's settings overlay
-    // or an unattended test run is active.
-    if !game_menu.open && test.is_none() {
+    // Input to the game's UI (`1024x768`), unless Noolith's settings overlay,
+    // the developer console, or an unattended test run is active.
+    if !game_menu.open
+        && !console.is_some_and(|c| c.open)
+        && !is_unattended(test.as_deref(), test_seq.as_deref())
+    {
         let window = inputs.windows.single().ok();
         let to_ui = |pos: Vec2| -> Option<(f32, f32)> {
             let win = window?;
