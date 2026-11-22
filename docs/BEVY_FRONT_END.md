@@ -12,6 +12,16 @@ by Solari, Bevy's real-time path tracer.
 - **The C++ core:** it stays, as the reference the Rust is compared with, until the game no
   longer needs the comparisons (Sam's call, 19 November). See `docs/RUST_REWRITE.md`.
 
+## Contents
+
+- [Rules of the port](#rules-of-the-port)
+- [Where Unreal's pieces go](#where-unreals-pieces-go)
+- [Stages](#stages)
+- [Done](#done)
+- [Running it](#running-it), with [DLSS Ray Reconstruction](#dlss-ray-reconstruction)
+- [Spaces](#spaces)
+- [What isn't drawn yet](#what-isnt-drawn-yet)
+
 ## Rules of the port
 
 - **A port of what Unreal did.** Each Bevy module names the Unreal files it comes from (on
@@ -198,7 +208,8 @@ When the game no longer needs the comparisons with the C++, the C++ core goes (S
   - Still to come: the static particles.
   - **Try:** a level with and without path tracing: the terrain's details, bumps on walls,
     water, glass, leaves, the lamps indoors, and grass round the camera. It starts at the
-    player start, with the level's props (boxes, barrels, furniture, items) about. The sky and the sun
+    player start, with the level's props (boxes, barrels, furniture, items) about. The sky and
+    the sun
     move with the game's clock (the Game time speed setting makes it faster), and the fog
     closes in with the weather.
 - **Stage 3, models and animation (begun 21 November):**
@@ -308,7 +319,9 @@ When the game no longer needs the comparisons with the C++, the C++ core goes (S
     or the rifle (Call of Pripyat starts you with both): it should sit as it does in the
     game, come up and go down, kick when fired and be reloaded with `R`; the right mouse
     button should bring its sights to the middle of the view.
-- **Stage 5, the sound (19 and 20 November):** checked by the tests, the game's log on real levels, and by ear (21 November, when a level's hundreds of anomaly hums playing at once made it choppy; loops out of earshot now wait).
+- **Stage 5, the sound (19 and 20 November):** checked by the tests, the game's log on real
+  levels, and by ear (21 November, when a level's hundreds of anomaly hums playing at once made
+  it choppy; loops out of earshot now wait).
   - In the core (`noolith-game::sound`): where a game sound's file is, the decoded sounds
     kept within 256 MB, a 3D sound's fade between X-Ray's minimum and maximum distances, and
     the footstep of the surface underfoot (the actor's material pair in gamemtl.xr), and the
@@ -554,7 +567,8 @@ Solari is still experimental, so some of what's missing is Bevy's and some is th
 **Solari's limits:**
 
 - **Lights:** Solari lights the scene from directional lights, emissive surfaces and the
-  environment (here the game's sky, or Bevy's atmosphere without it) only. It doesn't take point or spot lights yet,
+  environment (here the game's sky, or Bevy's atmosphere without it) only. It doesn't take
+  point or spot lights yet,
   so each lamp is a small glowing ball that Solari traces and nothing draws. A ball fades
   out, and leaves what Solari traces, at the distance X-Ray stops drawing its lamp, as the
   point lights do: Solari shares its light samples among all the lights it has, so a level's
@@ -572,7 +586,8 @@ Solari is still experimental, so some of what's missing is Bevy's and some is th
 
 - **Baked light:** the level's lightmaps and vertex light aren't used. Solari lights
   everything itself.
-- **Weather and sky:** rain, thunder, the sun's disc and its shafts aren't drawn. The sky lights the level as Unreal's sky
+- **Weather and sky:** rain, thunder, the sun's disc and its shafts aren't drawn. The sky
+  lights the level as Unreal's sky
   light took it from its dome: 2 x the hemisphere colour times the sky. A sky or fog of 1
   is as bright as a white surface in a sun of 1, as on X-Ray's screen; Unreal's sky dome
   was pi / 10 as bright. The eye adaptation's brightness is half X-Ray's look of the test

@@ -44,7 +44,8 @@ they run the simulation board (`sim_board`, `smart_terrain`, squads), every NPC'
 Rules kept throughout:
 
 - Behaviour as in OpenXRay's source, file by file, so the scripts see what they expect.
-- The ported logic is plain C++ without Unreal types (`Converter/NoolithData`, `NoolithScript/Private/Core`),
+- The ported logic is plain C++ without Unreal types (`Converter/NoolithData`,
+  `NoolithScript/Private/Core`),
   tested outside Unreal; Unreal code only turns its results into Unreal objects.
 - Lua runs on the game thread only (as in X-Ray).
 - Each step ends with a console command that shows it working on the player's own converted game.
@@ -101,7 +102,8 @@ Done:
   location types), `CALifeSmartTerrainTask`, `CALifeMonsterBrain`; `patrol` and
   `level.patrol_path_exists` (the paths of `all.spawn`); `alife_simulator` (`actor`, `object`,
   `story_object`, `create`, `release`, `has_info`, `switch_distance`, `level_name`, `level_id`).
-  `noolith.ALifeReport` sums the simulation up (its objects, squads, who's online, where the actor is).
+  `noolith.ALifeReport` sums the simulation up (its objects, squads, who's online, where the
+  actor is).
 - Everything else the engine exports comes from the game's own `lua_help.script` as placeholders:
   classes the scripts can derive from (their constructors run the base's), constants with the
   game's values, functions that answer nil and report their name once (`noolith.ScriptReport`).
@@ -139,7 +141,8 @@ Next:
   registers (done: the squads and their members exist as server objects); next the scheduler, so
   squads pick targets and smart terrains respawn, and the level's people made from these objects
   instead of `NoolithLevelPopulation`'s fixed choices.
-- Check: `noolith.ALifeReport` and the people walking in from far off show squads moving between smart terrains.
+- Check: `noolith.ALifeReport` and the people walking in from far off show squads moving
+  between smart terrains.
 - **Status (written, not yet built in Unreal):** the object and story registries, the spawn
   registry's new game (`all.spawn`: 6968 objects on Call of Pripyat, then the scripts' 120-150
   squads), the specific characters and communities, goodwill, info portions, the scheduler. The

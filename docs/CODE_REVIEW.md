@@ -71,7 +71,8 @@ it). Keep this file current: move items to Fixed as they're done, and add new on
 - **Fixed physics elements without a shape** get a small kinematic body, so what hangs from them
   stays fixed as in X-Ray.
 - Smaller: clouds with four colour values are black as in X-Ray; old spawn packets (before
-  version 112) are read correctly; the CPU particle fallback no longer rebuilds its mesh every frame.
+  version 112) are read correctly; the CPU particle fallback no longer rebuilds its mesh every
+  frame.
 
 ### Script engine (`Source/NoolithScript`, `NoolithScripting`)
 
@@ -96,7 +97,8 @@ it). Keep this file current: move items to Fixed as they're done, and add new on
   hours and the sun's path are in the library (`NoolithData/Weather.h`); the environment subsystem
   only applies the result to Unreal's lights, fog and sky.
 - **A second game graph reader in the game module.** `NoolithPopulation.cpp` parsed the game graph's
-  header by hand for the levels of each vertex; it uses the library's `GameGraph` (`NoolithData/AiGraph.h`),
+  header by hand for the levels of each vertex; it uses the library's `GameGraph`
+  (`NoolithData/AiGraph.h`),
   which the script engine and the A-Life use too.
 
 ## Open
@@ -153,4 +155,5 @@ it). Keep this file current: move items to Fixed as they're done, and add new on
   console variable in many places. Both belong in one level loader that owns the current game.
 - Nanite assets can only be made in the editor. Decided: levels are built at runtime by default
   (packaged builds too); Nanite stays an editor option (`noolith.LevelNanite 1`).
-- Tests don't cover the model, level, animation or archive readers (the AI graph readers and the player's hands are covered with synthetic data).
+- Tests don't cover the model, level, animation or archive readers (the AI graph readers and
+  the player's hands are covered with synthetic data).

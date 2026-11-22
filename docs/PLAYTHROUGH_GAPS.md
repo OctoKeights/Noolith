@@ -5,11 +5,16 @@
 
 Written 13 November 2026.
 
-**Where this comes from.** Not from watching playthrough videos (they couldn't be viewed). It comes from the three games' own converted scripts and configs, a scan of every engine function those scripts call against what Noolith's script engine exports, and how the games play from start to end. Story details are from memory of the games and should be checked against the data as each part is built.
+**Where this comes from.** Not from watching playthrough videos (they couldn't be viewed). It
+comes from the three games' own converted scripts and configs, a scan of every engine function
+those scripts call against what Noolith's script engine exports, and how the games play from
+start to end. Story details are from memory of the games and should be checked against the data
+as each part is built.
 
 ## How the three games tell their story
 
-All three use the same machinery. Nothing in a story is hard-coded in the engine: it is data that the engine's small set of story systems plays.
+All three use the same machinery. Nothing in a story is hard-coded in the engine: it is data
+that the engine's small set of story systems plays.
 
 | Piece | What it is | SoC | CS | CoP |
 |---|---|---|---|---|
@@ -20,43 +25,92 @@ All three use the same machinery. Nothing in a story is hard-coded in the engine
 | Camera animations, post-process | Cutscenes and effects the scripts start by name | 92 / 32 | 153 / 47 | 204 / 39 |
 | Tutorial sequences | `game_tutorials.xml`: intro films, endings, credits, sleep fades | yes | yes | yes |
 
-The loop is always: the player does something → an info portion is given → dialogues unlock, a task appears or completes, people's logic switches section, a trigger zone spawns or teleports something, a cutscene plays. A story beat is a chain of those.
+The loop is always: the player does something → an info portion is given → dialogues
+unlock, a task appears or completes, people's logic switches section, a trigger zone spawns or
+teleports something, a cutscene plays. A story beat is a chain of those.
 
-So the story cannot start in any of the games until **dialogues, tasks and the info-portion callbacks** exist, and it cannot continue until **people act** (walk their paths, play their animations, see, fight) and **saves keep the simulation and the scripts' state**.
+So the story cannot start in any of the games until **dialogues, tasks and the info-portion
+callbacks** exist, and it cannot continue until **people act** (walk their paths, play their
+animations, see, fight) and **saves keep the simulation and the scripts' state**.
 
 ## Shadow of Chernobyl, start to end
 
-1. **Opening.** Intro film. The Marked One wakes in Sidorovich's bunker: a dialogue gives the first tasks, the PDA shows them and marks the map. Needs: tutorial sequence, dialogue, tasks, PDA task page, map markers.
-2. **Cordon.** Wolf in the rookie village, the car park assault alongside rookies, Nimble rescued, the flash drive carried back for a reward, first trade. Needs: allied and enemy combat, a wounded/prisoner person, items handed over in a dialogue, money, trading.
-3. **To Agroprom.** The army checkpoint (bribe or sneak), Fox wounded (give a medkit), Garbage skirmishes, Agroprom: Mole, the army raid with a helicopter, the underground with Strelok's stash, documents from the base. Needs: wounded/help scheme, helicopters, level changes, stashes, underground monsters (bloodsucker, controller).
-4. **Bar and the labs.** Barman's tasks, the arena, Dark Valley's bandit base, lab X18 (coded doors, poltergeists, pseudogiant, a vision), Yantar: Kruglov's escort, the psi helmet, lab X16 (zombies, a timed shutdown, a flashback). Needs: keypad UI, scripted doors, escort, timers on the HUD, psi post-process, cutscene cameras.
-5. **North.** Army Warehouses (Duty or Freedom), the Barrier, the Brain Scorcher and lab X10 (psi field, phantoms), Pripyat, the power plant under a countdown with helicopters and armour, the Sarcophagus. Needs: psi antenna zones, phantoms, countdown, blowout.
-6. **Endings.** The Wish Granter gives one of five false endings by the player's state (money, reputation, and so on). With the decoder the hidden door leads to the C-Consciousness dialogue, a refusal, the teleport run and the true ending. Needs: ending films chosen by conditions, teleports.
+1. **Opening.** Intro film. The Marked One wakes in Sidorovich's bunker: a dialogue gives the
+   first tasks, the PDA shows them and marks the map. Needs: tutorial sequence, dialogue,
+   tasks, PDA task page, map markers.
+2. **Cordon.** Wolf in the rookie village, the car park assault alongside rookies, Nimble
+   rescued, the flash drive carried back for a reward, first trade. Needs: allied and enemy
+   combat, a wounded/prisoner person, items handed over in a dialogue, money, trading.
+3. **To Agroprom.** The army checkpoint (bribe or sneak), Fox wounded (give a medkit), Garbage
+   skirmishes, Agroprom: Mole, the army raid with a helicopter, the underground with Strelok's
+   stash, documents from the base. Needs: wounded/help scheme, helicopters, level changes,
+   stashes, underground monsters (bloodsucker, controller).
+4. **Bar and the labs.** Barman's tasks, the arena, Dark Valley's bandit base, lab X18 (coded
+   doors, poltergeists, pseudogiant, a vision), Yantar: Kruglov's escort, the psi helmet, lab
+   X16 (zombies, a timed shutdown, a flashback). Needs: keypad UI, scripted doors, escort,
+   timers on the HUD, psi post-process, cutscene cameras.
+5. **North.** Army Warehouses (Duty or Freedom), the Barrier, the Brain Scorcher and lab X10
+   (psi field, phantoms), Pripyat, the power plant under a countdown with helicopters and
+   armour, the Sarcophagus. Needs: psi antenna zones, phantoms, countdown, blowout.
+6. **Endings.** The Wish Granter gives one of five false endings by the player's state (money,
+   reputation, and so on). With the decoder the hidden door leads to the C-Consciousness
+   dialogue, a refusal, the teleport run and the true ending. Needs: ending films chosen by
+   conditions, teleports.
 
-Also throughout: stashes revealed by corpses' PDAs, the PDA's contacts, diary and encyclopedia, the minimap with its contact counter, random side tasks from traders and leaders.
+Also throughout: stashes revealed by corpses' PDAs, the PDA's contacts, diary and encyclopedia,
+the minimap with its contact counter, random side tasks from traders and leaders.
 
 ## Clear Sky, start to end
 
-1. **Opening.** An in-engine cutscene (the scientists' escort and the emission). Scar wakes in the Clear Sky base: Lebedev, the trader, the barman, then a guide to the first sortie, where an emission knocks him out. Needs: camera-animation cutscene, dialogue, tasks, guides (travel by dialogue), emissions.
-2. **The swamps war.** Clear Sky against the Renegades for the swamps: squads take and hold points, the PDA shows the war. Needs: the faction war scripts running (they are scripts, but lean on squad movement, combat and PDA pages).
-3. **Cordon to Agroprom.** The army's machine gun at the outpost, Sidorovich, the loners' war with the army, the bandits' robbery in Garbage (knocked out, inventory taken), Dark Valley and Freedom, Agroprom and Duty, the underground flooded on a timer. Needs: stationary machine guns, inventory taken and given back by script, timers, animated water.
-4. **The chase.** Yantar (the factory defence against zombies), Red Forest (the chase after Strelok, the Forester), Army Warehouses, the bridge to Limansk held while it lowers, Limansk and the Hospital (linear fighting, a helicopter fight), the power plant: Strelok's psi shield shot down through teleports, the closing emission. Needs: wave defence, helicopter combat, teleports, a boss health bar, the ending sequence.
+1. **Opening.** An in-engine cutscene (the scientists' escort and the emission). Scar wakes in
+   the Clear Sky base: Lebedev, the trader, the barman, then a guide to the first sortie, where
+   an emission knocks him out. Needs: camera-animation cutscene, dialogue, tasks, guides
+   (travel by dialogue), emissions.
+2. **The swamps war.** Clear Sky against the Renegades for the swamps: squads take and hold
+   points, the PDA shows the war. Needs: the faction war scripts running (they are scripts, but
+   lean on squad movement, combat and PDA pages).
+3. **Cordon to Agroprom.** The army's machine gun at the outpost, Sidorovich, the loners' war
+   with the army, the bandits' robbery in Garbage (knocked out, inventory taken), Dark Valley
+   and Freedom, Agroprom and Duty, the underground flooded on a timer. Needs: stationary
+   machine guns, inventory taken and given back by script, timers, animated water.
+4. **The chase.** Yantar (the factory defence against zombies), Red Forest (the chase after
+   Strelok, the Forester), Army Warehouses, the bridge to Limansk held while it lowers, Limansk
+   and the Hospital (linear fighting, a helicopter fight), the power plant: Strelok's psi
+   shield shot down through teleports, the closing emission. Needs: wave defence, helicopter
+   combat, teleports, a boss health bar, the ending sequence.
 
-Also throughout: weapon and outfit upgrades and repair at technicians, detectors and artefacts hidden inside anomaly fields, emissions with shelters, joining factions, stash coordinates bought or found.
+Also throughout: weapon and outfit upgrades and repair at technicians, detectors and artefacts
+hidden inside anomaly fields, emissions with shelters, joining factions, stash coordinates
+bought or found.
 
 ## Call of Pripyat, start to end
 
-1. **Opening.** Intro film, then Degtyarev stands on a hill in Zaton with the whole map open. Nothing forces a direction: the main task (five crashed helicopters) and everything else are found by walking and talking. Needs: tutorial sequence, tasks, dialogue.
-2. **Zaton.** Skadovsk: Beard, Owl, Cardan (tools for upgrade tiers), the medic, Nimble's special orders. Tasks with choices that people remember (Sultan or Beard, the bloodsucker lair, the chimera hunt at night, Noah, the mercenaries' camp). Needs: dialogue choices writing info portions, trading, upgrades, sleeping, companions on a task, monsters asleep until disturbed.
-3. **Jupiter.** Yanov station (Duty and Freedom), the scientists' bunker, the Oasis, the anomalous plant, the Jupiter factory's papers, the team recruited for the underpass. Needs: escorts, anomaly research tasks, scripted teleport puzzles.
-4. **Pripyat.** The underpass (a linear run with the team), the laundromat base, lab X8, the Monolith's antenna, the gauss rifle, Strelok, then the evacuation under fire to the helicopters. Needs: companions, wave fights, helicopters.
-5. **Ending.** Leave or stay for free play. The ending is a slideshow, one slide per person and faction, chosen by some twenty info portions set through the game. Needs: tutorial sequence with conditions.
+1. **Opening.** Intro film, then Degtyarev stands on a hill in Zaton with the whole map open.
+   Nothing forces a direction: the main task (five crashed helicopters) and everything else are
+   found by walking and talking. Needs: tutorial sequence, tasks, dialogue.
+2. **Zaton.** Skadovsk: Beard, Owl, Cardan (tools for upgrade tiers), the medic, Nimble's
+   special orders. Tasks with choices that people remember (Sultan or Beard, the bloodsucker
+   lair, the chimera hunt at night, Noah, the mercenaries' camp). Needs: dialogue choices
+   writing info portions, trading, upgrades, sleeping, companions on a task, monsters asleep
+   until disturbed.
+3. **Jupiter.** Yanov station (Duty and Freedom), the scientists' bunker, the Oasis, the
+   anomalous plant, the Jupiter factory's papers, the team recruited for the underpass. Needs:
+   escorts, anomaly research tasks, scripted teleport puzzles.
+4. **Pripyat.** The underpass (a linear run with the team), the laundromat base, lab X8, the
+   Monolith's antenna, the gauss rifle, Strelok, then the evacuation under fire to the
+   helicopters. Needs: companions, wave fights, helicopters.
+5. **Ending.** Leave or stay for free play. The ending is a slideshow, one slide per person and
+   faction, chosen by some twenty info portions set through the game. Needs: tutorial sequence
+   with conditions.
 
-Also throughout: emissions (people run for cover, artefacts respawn afterwards), sleeping to pass time, achievements, personal stash boxes, no-weapon zones in bases, campfire talk and music, guides between the maps.
+Also throughout: emissions (people run for cover, artefacts respawn afterwards), sleeping to
+pass time, achievements, personal stash boxes, no-weapon zones in bases, campfire talk and
+music, guides between the maps.
 
 ## What is missing, in the order a player meets it
 
-"Calls" counts how often the three games' scripts call functions Noolith doesn't export yet for that system.
+"Calls" counts how often the three games' scripts call functions Noolith doesn't export yet for
+that system.
 
 ### 1. The story's machinery
 
@@ -97,19 +151,28 @@ Also throughout: emissions (people run for cover, artefacts respawn afterwards),
 
 ### 4. The player's kit
 
-Detectors and hidden artefacts (CS, CoP), bolts, grenades and launchers, binoculars and scopes, night vision, upgrades and repair (CS, CoP), boosters (CoP), sleeping (CoP), stash boxes and the stash manager, the PDA's contacts, diary and encyclopedia (SoC), rankings, the faction war page (CS), achievements (CoP), the minimap and its contact counter, tracers and wallmarks.
+Detectors and hidden artefacts (CS, CoP), bolts, grenades and launchers, binoculars and scopes,
+night vision, upgrades and repair (CS, CoP), boosters (CoP), sleeping (CoP), stash boxes and
+the stash manager, the PDA's contacts, diary and encyclopedia (SoC), rankings, the faction war
+page (CS), achievements (CoP), the minimap and its contact counter, tracers and wallmarks.
 
 ### 5. Each game's own set pieces
 
 - **SoC:** arena, psi phantoms, the labs, the countdown at the plant, the seven endings.
-- **CS:** faction war, the robbery, the flood, the bridge, the helicopter fight, Strelok's shield, the closing emission.
+- **CS:** faction war, the robbery, the flood, the bridge, the helicopter fight, Strelok's
+  shield, the closing emission.
 - **CoP:** achievements, companions, the underpass, the evacuation, the ending slides.
 
-These are almost entirely scripts and configs. Once the systems above exist they run as data; each one is a test of those systems more than new engine work.
+These are almost entirely scripts and configs. Once the systems above exist they run as data;
+each one is a test of those systems more than new engine work.
 
 ## Each game's new game, run outside Unreal (14 November)
 
-The script engine and the library were run on each game's real data in the script harness (the engine driven as `UNoolithScriptSubsystem` drives it: start, new game, the actor, 10 to 60 s of frames), on the first level of each game. The harness only had the games' configs, scripts, spawns, the first levels' AI maps and the voices; other sounds were taken as present (the first file of each numbered set), so the sound checks don't stop the scripts.
+The script engine and the library were run on each game's real data in the script harness (the
+engine driven as `UNoolithScriptSubsystem` drives it: start, new game, the actor, 10 to 60 s of
+frames), on the first level of each game. The harness only had the games' configs, scripts,
+spawns, the first levels' AI maps and the voices; other sounds were taken as present (the first
+file of each numbered set), so the sound checks don't stop the scripts.
 
 | | New game | People and monsters online | Talk | Tasks at the start | Script errors |
 |---|---|---|---|---|---|
@@ -117,28 +180,49 @@ The script engine and the library were run on each game's real data in the scrip
 | Clear Sky, the Swamps | starts | 67 | 14 of 22 | none in the first minute | none |
 | Call of Pripyat, Skadovsk | starts | 27 | 8 of 16 | the five helicopter tasks | none |
 
-Fixed on the way: `error_log` lost the scripts' own message ("Unknown C++ exception"); Shadow of Chernobyl's UI read none of its files (its folder is `config`, not `configs`) and its texture descriptions (a file each in `config/ui`, the older form); `GetTextureInfo`, `GetTextureName`, `GetTextureRect` for its task and news icons.
+Fixed on the way: `error_log` lost the scripts' own message ("Unknown C++ exception"); Shadow
+of Chernobyl's UI read none of its files (its folder is `config`, not `configs`) and its
+texture descriptions (a file each in `config/ui`, the older form); `GetTextureInfo`,
+`GetTextureName`, `GetTextureRect` for its task and news icons.
 
 Engine functions the first levels still ask for (`noolith.ScriptReport` lists them in Unreal):
 
-- **Shadow of Chernobyl:** the scripts' direct control of a person (`game_object:script`, `get_script`, `command`, `entity_action` with `move`, `cond` and the rest), `profile_name`, `get_enemy`, `hit()`, `set_default_panic_threshold`.
-- **Clear Sky:** smart covers (`set_dest_smart_cover`, `set_dest_loophole`, `set_smart_cover_target` and its `_idle`, `_lookout`, `_selector` forms, `idle_min_time`, `idle_max_time`, `lookout_min_time`, `lookout_max_time`), `profile_name`.
+- **Shadow of Chernobyl:** the scripts' direct control of a person (`game_object:script`,
+  `get_script`, `command`, `entity_action` with `move`, `cond` and the rest), `profile_name`,
+  `get_enemy`, `hit()`, `set_default_panic_threshold`.
+- **Clear Sky:** smart covers (`set_dest_smart_cover`, `set_dest_loophole`,
+  `set_smart_cover_target` and its `_idle`, `_lookout`, `_selector` forms, `idle_min_time`,
+  `idle_max_time`, `lookout_min_time`, `lookout_max_time`), `profile_name`.
 - **Call of Pripyat:** none on Zaton's start.
 
 ### Anomaly
 
-Its new game now makes its objects from `all.spawn` (its `lua_help.script` is read for the placeholders, and `require` finds modules in the scripts folder), but its scripts stop on what Anomaly's own engine adds to X-Ray. In the order they stop it:
+Its new game now makes its objects from `all.spawn` (its `lua_help.script` is read for the
+placeholders, and `require` finds modules in the scripts folder), but its scripts stop on what
+Anomaly's own engine adds to X-Ray. In the order they stop it:
 
-1. **`marshal`**, the library Anomaly's engine builds in for saving tables (`_g.script` requires it at its start; nothing after that line runs without it). Also **`lfs`** (LuaFileSystem), required by `lua_ext.script`.
-2. **`ini_file`'s additions**: `set_override_names`, `set_readonly`, `section_for_each` (and the writing functions `ini_file_ex` uses). `axr_main` and `ui_options` stop at their first `ini_file_ex`, and with them every callback (`SendScriptCallback`) and every option.
-3. **The string and table additions** of its `lua_extensions`: `string.trim` first (every smart terrain's logic), then `table.size`, `table.values`, `string.gsplit` and the rest.
-4. Then the exports its `lua_help.script` lists over Call of Pripyat's: 119 more `game_object` functions (the `cast_*` family, `change_health` and the other condition changes, ammo and belt counts, ...), nine new classes (`CInventoryItem`, `CWeapon`, `CCustomOutfit`, `CHelmet`, `CEatableItem`, `CInventoryOwner`, `CActorCondition`, `ScriptLight`, `ScriptGlow`), the `weather`, `hud_adjust` and `debug` namespaces, 19 in `game` (HUD animations, `world2ui`, ...) and 11 in `level` (`get_target_obj`, `iterate_nearest`, ...), and additions to `CCar`, `CArtefact`, `CWeaponAmmo`, the UI classes and `alife_simulator`.
+1. **`marshal`**, the library Anomaly's engine builds in for saving tables (`_g.script`
+   requires it at its start; nothing after that line runs without it). Also **`lfs`**
+   (LuaFileSystem), required by `lua_ext.script`.
+2. **`ini_file`'s additions**: `set_override_names`, `set_readonly`, `section_for_each` (and
+   the writing functions `ini_file_ex` uses). `axr_main` and `ui_options` stop at their first
+   `ini_file_ex`, and with them every callback (`SendScriptCallback`) and every option.
+3. **The string and table additions** of its `lua_extensions`: `string.trim` first (every smart
+   terrain's logic), then `table.size`, `table.values`, `string.gsplit` and the rest.
+4. Then the exports its `lua_help.script` lists over Call of Pripyat's: 119 more `game_object`
+   functions (the `cast_*` family, `change_health` and the other condition changes, ammo and
+   belt counts, ...), nine new classes (`CInventoryItem`, `CWeapon`, `CCustomOutfit`,
+   `CHelmet`, `CEatableItem`, `CInventoryOwner`, `CActorCondition`, `ScriptLight`,
+   `ScriptGlow`), the `weather`, `hud_adjust` and `debug` namespaces, 19 in `game` (HUD
+   animations, `world2ui`, ...) and 11 in `level` (`get_target_obj`, `iterate_nearest`, ...),
+   and additions to `CCar`, `CArtefact`, `CWeaponAmmo`, the UI classes and `alife_simulator`.
 
 Items 1 to 3 aren't in Anomaly's `lua_help.script`; they come from the run.
 
 ## How this goes into Unreal
 
-The rule stays: X-Ray's behaviour in the plain C++ libraries, tested outside Unreal on the real game data; Unreal only shows the result.
+The rule stays: X-Ray's behaviour in the plain C++ libraries, tested outside Unreal on the real
+game data; Unreal only shows the result.
 
 | System | Library (plain C++) | Script engine | Unreal front end |
 |---|---|---|---|
@@ -158,10 +242,13 @@ The rule stays: X-Ray's behaviour in the plain C++ libraries, tested outside Unr
 
 ## Order of work
 
-1. Dialogues, tasks, news, the trigger zones and people's inventories work outside Unreal, with their windows (talk, HUD messages, PDA task and map locations). Next: the trade window and the deal, then saving and level changes.
+1. Dialogues, tasks, news, the trigger zones and people's inventories work outside Unreal, with
+   their windows (talk, HUD messages, PDA task and map locations). Next: the trade window and
+   the deal, then saving and level changes.
 2. Trading and people's inventories; saving the simulation and scripts; level changes.
 3. People: movement on scheme paths, animations, sight, memory, combat, meeting the player.
-4. Camera animations, post-process, tutorial sequences, script windows; then emissions and the trigger zones' schemes.
+4. Camera animations, post-process, tutorial sequences, script windows; then emissions and the
+   trigger zones' schemes.
 5. Monsters' behaviours; helicopters and guns.
 6. The player's kit (detectors, grenades, upgrades, sleeping, stashes).
 7. Each game's set pieces, played through in order as the test.

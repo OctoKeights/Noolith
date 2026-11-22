@@ -84,14 +84,38 @@ module named in it.
 | Crate | State |
 |---|---|
 | All | On the 2024 edition (Nov 2026) |
-| `noolith-data` | The foundations are done: `chunks` (a typed `ReadError`, one iterator over chunks), `compression`, `text` (one scanner for C's number parsing), `cpp` (one naming scheme for the casts, `clamp_f32` moved here), `archive` and `vfs` (typed `ArchiveError` and `VfsError`, `FileData`), `paths`, `file_io` (a typed `WriteError`), `json` (spans, one loop for arrays and objects), `ini` and `ltx` (`load_text` split into X-Ray's steps, `list_items`) and `game_install`. So are the formats: every reader has a typed error with the C++'s messages (`DdsError`, `EnhanceError`, `SoundError`, `VideoError`, `OgfError`, `MotionError`, `LevelError`, `DetailsError`, `GraphError`, or `ReadError` where nothing else can fail), the functions of over a hundred lines are split into their steps, and `parallel_for` is generic over its error, with `parallel_each` and `parallel_map`. So is the converter: `texture_conversion` (a typed `TextureError`, `ParamsIndex`, one function per step) and `conversion` (a typed `ConvertError`, with `ItemError` naming what failed; each step's work on one file a function of its own, and `ConversionRun` keeping the manifest). So are the game rules (`game/`: the weapons' and zones' loading and frames, the actor, the HUD items, and typed errors for the server entities) and the UI (`ui/`: the actor menu, the PDA, the HUD, the message box, the scroll bar, the drag and drop lists and the fonts split into their steps, and one loader for the UI's files), with `compression`, `console` and `action_planner`: no function of over a hundred lines and no `allow` is left in `noolith-data`. Next: `noolith-script` |
+| `noolith-data` | Done ([details](#noolith-data)). Next: `noolith-script` |
 | `noolith-script` | |
 | `noolith-ffi` | |
 | `noolith-converter` | |
 | `noolith-parity` | |
 | `ogg_nrp`, `theora_nrp` | Moved to their own repositories (22 Nov 2026): clippy's pedantic group and every public item documented there, their APIs still libogg's and libtheora's |
 
-Notes for the next session:
+### `noolith-data`
+
+No function of over a hundred lines and no `allow` is left in `noolith-data`.
+
+- **Foundations:** `chunks` (a typed `ReadError`, one iterator over chunks), `compression`,
+  `text` (one scanner for C's number parsing), `cpp` (one naming scheme for the casts,
+  `clamp_f32` moved here), `archive` and `vfs` (typed `ArchiveError` and `VfsError`,
+  `FileData`), `paths`, `file_io` (a typed `WriteError`), `json` (spans, one loop for arrays
+  and objects), `ini` and `ltx` (`load_text` split into X-Ray's steps, `list_items`) and
+  `game_install`.
+- **Formats:** every reader has a typed error with the C++'s messages (`DdsError`,
+  `EnhanceError`, `SoundError`, `VideoError`, `OgfError`, `MotionError`, `LevelError`,
+  `DetailsError`, `GraphError`, or `ReadError` where nothing else can fail), the functions of
+  over a hundred lines are split into their steps, and `parallel_for` is generic over its error,
+  with `parallel_each` and `parallel_map`.
+- **The converter:** `texture_conversion` (a typed `TextureError`, `ParamsIndex`, one function
+  per step) and `conversion` (a typed `ConvertError`, with `ItemError` naming what failed; each
+  step's work on one file a function of its own, and `ConversionRun` keeping the manifest).
+- **The game rules** (`game/`: the weapons' and zones' loading and frames, the actor, the HUD
+  items, and typed errors for the server entities), **the UI** (`ui/`: the actor menu, the PDA,
+  the HUD, the message box, the scroll bar, the drag and drop lists and the fonts split into
+  their steps, and one loader for the UI's files), and `compression`, `console` and
+  `action_planner`.
+
+## Notes for the next session
 
 - Errors move module by module: a module gets its own error enum, and `From<TheError> for
   String` keeps its callers that still report text compiling until they move too (as

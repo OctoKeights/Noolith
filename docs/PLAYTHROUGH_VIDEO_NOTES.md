@@ -8,7 +8,8 @@ sound wasn't heard), against what Noolith has. The recordings are cut in places,
 recording's, not the game's. `docs/PLAYTHROUGH_GAPS.md` is the list by system; this one is what was
 seen, in the order it was seen. Nothing from the recordings is in the repository.
 
-Status words: **has** (written, by the library's tests or the script harness), **partly**, **not yet**.
+Status words: **has** (written, by the library's tests or the script harness), **partly**,
+**not yet**.
 
 ## Call of Pripyat
 
@@ -50,7 +51,8 @@ The recording jumps from Zaton to Jupiter at about 16:30 (the hours between are 
 
 ### 30:00 to the end (Jupiter, Zaton again, the labs, Pripyat, the evacuation)
 
-From here the notes are by stretch of the recording, read from a frame every 30 seconds, not by the minute.
+From here the notes are by stretch of the recording, read from a frame every 30 seconds, not by
+the minute.
 
 | Recording | What the game shows | Noolith |
 |---|---|---|
@@ -69,7 +71,8 @@ Seen in Call of Pripyat that Noolith lacks, in the order met: the intro and endi
 autosave line, people walking up to the player, the "no weapon" sign, rain, the hit marks, cutscene
 cameras, the PDA's task list, the "Speak (F)" tip, emissions on the level, detectors and artefact
 hunting, thrown grenades, monsters' fights, the scope's picture, night vision, the technician's
-window. (The search and trade windows and the "weapon jammed" message were written from these notes.)
+window. (The search and trade windows and the "weapon jammed" message were written from these
+notes.)
 
 ## Clear Sky
 
