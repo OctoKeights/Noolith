@@ -27,8 +27,10 @@
   8. particles;
   9. tools.
 
-  As of 22 November 2026, stages 1 to 6 are done or nearly so, and stage 7 is next. After
-  stage 9, the games' own gaps below.
+  As of 22 November 2026, stages 1 to 6 are done (with the pre-stage-7 audit and script-engine
+  hardening landed), and stage 7 is next. After stage 9, *Call of Pripyat* is the first full
+  start-to-end playthrough target, followed by *Clear Sky*, *Shadow of Chernobyl* and *Anomaly*
+  (see below).
 
 ## What the Unreal version had (to 19 November 2026)
 
@@ -470,19 +472,28 @@ Nothing in the game uses them yet.
 
 ## After the port: what the games still need
 
-These were the next steps when Unreal was removed. They come back once the Bevy port has caught
-up with what Unreal had; the core's parts of them can go ahead before.
+Once stages 7 to 9 of the Bevy port (`game_ui`, `particles` and retiring `noolith-ffi`, `tools`)
+catch up with what Unreal had, completion proceeds game by game in order of closeness to a full
+loop (`docs/PLAYTHROUGH_GAPS.md`):
 
-The order follows `docs/PLAYTHROUGH_GAPS.md` (what a playthrough of each game needs, in the
-order a player meets it): the trade window and the deal, saving the simulation with the
-scripts' state, info portions and tasks, level changes that keep them; then people acting
-(movement on scheme paths, animations, sight, combat).
-
-1. AI (`docs/ALIFE_SCRIPT_PORT.md`, step 5): the movement manager on the paths the logic
-   schemes ask for, the script animations and sight in the game, memory and sight, combat.
-   Scripts: the engine firing the `set_callback` callbacks (items taken and dropped, tasks,
-   trade) as those parts come.
-2. Physics: game materials on the bodies (friction, bounce, impact sounds), breakable objects.
-3. Assets not used yet:
-   - wallmark and decal shaders;
-   - `level.hom`/`level.som`.
+1. **First vertical slice — *Call of Pripyat*:** closest to a start-to-end playthrough (zero
+   missing script exports on Zaton's start, unified `CUIActorMenu` and `CUIPdaWnd` layouts):
+   - persistent A-Life simulation and script state across level changers (Zaton, Jupiter,
+     Pripyat, X-8 and the underpass);
+   - full saved games (`STATE_Write` on server entities, binder `save`/`load` packets, info
+     portions, tasks and world item state);
+   - AI (`docs/ALIFE_SCRIPT_PORT.md`, step 5): movement manager on scheme paths, script
+     animations and sight, perception/memory, stalker and monster combat, and scripted doors,
+     buttons and hanging lamps;
+   - camera animations (`.anm`), tutorial/cutscene sequences (`game.start_tutorial`), script
+     dialog windows (`start_stop_menu`), emissions, artefact detectors, grenades, upgrades and
+     sleeping.
+2. ***Clear Sky*:** `smart_cover` and loophole exports, `profile_name`, and the faction war.
+3. ***Shadow of Chernobyl*:** its separate `maingame.xml` HUD and 6-tab PDA layouts (diary,
+   contacts, encyclopedia, ranking), plus `entity_action` scripted stalker control (`script`,
+   `command`, `get_enemy`, `hit()`).
+4. ***Anomaly*:** `marshal`, `lfs`, `ini_file_ex` read/write additions, `lua_extensions` string
+   and table helpers, and the extended `lua_help.script` classes and `game_object` methods.
+5. **Physics and world polish:** game materials on physics bodies (friction, bounce, impact
+   sounds), breakable joints and objects, wallmark/decal shaders, and `level.hom`/`level.som`
+   occlusion.

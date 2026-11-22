@@ -24,11 +24,6 @@ only.
 
 #### Bugs
 
-- **Static lights lose their spot cone and attenuation:** the converter reads them only up to
-  `range`.
-- **File names in Russian:** archive names are kept in the games' code page while loose files
-  are UTF-8, so a loose file can't override a Russian-named archived one.
-- **`update_path`** returns the game's file name rather than the converted one.
 - **Weapons:** no tracers or wallmarks yet (stage 8), grenades and launchers don't fire, and
   people and monsters don't shoot back (no AI yet), so bullets never hit the player.
 - **Items** lying in the level start as their sections have them (the spawns' own item state,
@@ -41,7 +36,7 @@ only.
   hits, a gravitational mine's hits while pulling) is scaled to a 60 fps frame.
 - **People and monsters** walk to the first point of their job and stand (no logic schemes
   yet), don't step round each other or the player, and take the ground's height from the level
-  graph's cells. Each A* allocates its scratch arrays for the whole level graph.
+  graph's cells.
 - **A-Life:** every level entered starts a new game (the scripts start over, so the simulation
   does too), and the simulation isn't saved (no `STATE_Write`). There are no saved games in the
   Bevy version yet (stage 7).
@@ -51,20 +46,43 @@ only.
 
 #### Performance
 
-- **Under `--raster`, Zaton takes about 690 ms a frame** on an RTX 5070 Ti, where Solari runs it
-  at about 12 ms. The game's own systems take 17 to 37 ms of it; the rest is in Bevy's renderer
-  and is still to be found.
-- **Textures shipped without mips** stay uncompressed (4 to 8 times the video memory): make and
-  compress the mips in the converter.
-- **The converter:** reads from the big archives queue on one lock; models and physics each
-  parse every model; chunk lookups rescan from the start; texture enhancing can use a lot of
-  memory at once.
-
-#### Structure
-
-- **The converter has duplicated helpers** (lower-casing, writing).
+- **Under `--raster`, Zaton's remaining frame time** is to be re-measured on hardware now that
+  `O_HLAMP` hanging lamps fade by distance and share the 8-lamp shadow cap, `SolariPlugins` is
+  left out under `--raster`, sky and IBL compute run only when the sky changes, skinned models
+  skip ray-tracing BLASes, and terrain skips unused triplanar and bump taps.
 
 ### Fixed during the Bevy port
+
+- **Audit and hardening pass before stage 7** (22 November):
+  - **Bevy lighting, sky and meshes:** `O_HLAMP` hanging lamps fade by distance and share
+    `SHADOWED_LAMPS = 8` with static lamps; `SolariPlugins` isn't added under `--raster`; the
+    sky compute shader and `GeneratedEnvironmentMapLight` run only when the sky changes; skinned
+    models set `enable_raytracing = false`; Solari light meshes (`UnitBall`, `TorchMeshes`) are
+    cached and rebuilt when raster/Solari toggles; terrain skips zero-weight triplanar axes and
+    disabled bump taps; and X-Ray coordinate conversions live in `space.rs`.
+  - **Bevy gameplay, sound and scene redraws:** `Core` is passed into level changers, key
+    polling, weapon visibility and item pickup; items dropped from the player's inventory spawn
+    into the level; overlapping `CNoGravityZone`s ref-count gravity; `noolith.LevelProps` works
+    and moved physics props and items keep their poses across settings redraws; and static
+    sounds check their header's max distance before decoding Vorbis.
+  - **Script engine, dialogues, inventory and lamp state:** `game_object:story_id()` reads
+    `ServerObject::story_id`; `device():is_paused()` and `pause()` call `Host`; `start_search`
+    honours `InventoryBox`'s `closed` and `can_take`; `sync_actor_inventory` copies live weapon
+    rounds, addons and wear back to paired `ServerObject`s; `TalkWnd` plays
+    `characters_voice\dialogs\<id>` at the speaker's head; `HangingLampState::read` keeps the
+    skeleton's startup animation when the lamp's own string is empty; and `noolith-script`'s
+    `Rc<Core>`/`Weak<Core>`, `VectorRef` guards, `"C-unwind"` boundaries, `__finalize`/`super`
+    protected calls, `call_member` chunk cache and `RefCell` borrows are hardened.
+  - **Converter, Russian paths, static lights and textures:** Russian loose files are converted
+    to CP1251 and lower-cased in CP1251 so they override archived ones, and `path_from_utf8`
+    decodes CP1251 to UTF-8 consistently across platforms; `FS:exist` and `FS:update_path` map
+    extensions and lower-case asset paths; static lights keep `falloff`, `attenuation`, `theta`
+    and `phi`; uncompressed 2D world textures and single-mip world textures get BC1/BC3
+    compression and full mip chains; `sharpen_and_contrast` uses a 3-row rolling buffer and
+    `BigJob` throttles at `>= 2048x2048`; `Archive::read` uses lock-free positional I/O;
+    numbered chunk lists index in one pass; `STEP_MODELS` and `STEP_PHYSICS` read each `.ogf`
+    once; `LevelGraph` A* reuses thread-local scratch storage; and duplicated converter helpers
+    (`game_to_utf8`, `slashes`, `write_index`) are shared.
 
 - **The review of 22 November's six findings** (22 November): a corpse now stays where it fell
   when the level is drawn again (people are remade where they are, not through A-Life's
