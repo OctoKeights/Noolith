@@ -29,6 +29,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use bevy::asset::RenderAssetUsages;
 use bevy::camera::Exposure;
 use bevy::ecs::component::Mutable;
+use bevy::light::{EnvironmentMapLight, GeneratedEnvironmentMapLight};
 use bevy::pbr::{DistanceFog, FogFalloff};
 use bevy::prelude::*;
 use bevy::render::render_resource::{
@@ -81,6 +82,12 @@ pub struct LevelEnvironment {
     pub cubes: Option<SkyCubes>,
     /// Real seconds the level has been played, for the clouds' drift.
     seconds: f32,
+    /// Frames left to keep `GeneratedEnvironmentMapLight` running while a new
+    /// camera's cubemap and blue-noise assets finish uploading.
+    ibl_warmup: u8,
+    /// What the environment light was last filtered from, so Bevy doesn't
+    /// re-convolve all six faces every frame when the sky barely moved.
+    last_ibl: Option<([String; 2], SkyUniform)>,
 }
 
 impl LevelEnvironment {
@@ -239,6 +246,8 @@ fn start_environment(
         textures: HashMap::new(),
         cubes: None,
         seconds: 0.0,
+        ibl_warmup: 8,
+        last_ibl: None,
     };
     let first = level.environment.mix().sky_texture[0].clone();
     if level.texture(&first, true, &mut images).is_some() {
@@ -269,7 +278,7 @@ fn vector(colour: WeatherVec3) -> Vec3 {
 /// What a sky, fog or light of 1 is: a white surface in a sun of 1.
 const SKY_LUMINANCE: f32 = SUN_LUX / PI;
 
-/// The level's camera, with its fogs, exposure and projection.
+/// The level's camera, with its fogs, exposure, projection and sky light.
 type LevelCameras<'w, 's> = Query<
     'w,
     's,
@@ -279,9 +288,29 @@ type LevelCameras<'w, 's> = Query<
         Option<&'static mut GameFog>,
         Option<&'static Exposure>,
         Option<&'static Projection>,
+        Has<EnvironmentMapLight>,
+        Has<GeneratedEnvironmentMapLight>,
     ),
     (With<Camera3d>, With<LevelPart>),
 >;
+
+/// Whether the sky lighting the level has changed enough to re-filter Bevy's
+/// irradiance and specular environment maps.
+fn ibl_changed(
+    previous: &Option<([String; 2], SkyUniform)>,
+    textures: &[String; 2],
+    sky: &SkyUniform,
+) -> bool {
+    let Some((last_textures, last)) = previous else {
+        return true;
+    };
+    last_textures != textures
+        || (last.colour - sky.colour).abs().max_element() > 0.01
+        || (last.scale - sky.scale).abs().max_element() > SKY_LUMINANCE * 0.01
+        || (last.blend - sky.blend).abs() > 0.01
+        || (last.rotation - sky.rotation).abs() > 0.02
+        || (sky.clouds.w > 0.01 && (sky.time - last.time).abs() >= 2.0)
+}
 
 /// Runs the clock, and gives the weather of the moment to the sun, the sky
 /// and the fog.
@@ -289,6 +318,7 @@ type LevelCameras<'w, 's> = Query<
 fn run_environment(
     mut commands: Commands,
     mut level: ResMut<LevelEnvironment>,
+    mut current_sky: Option<ResMut<GameSky>>,
     shell: Res<Shell>,
     rendering: Res<Rendering>,
     menu: Res<GameMenu>,
@@ -327,13 +357,20 @@ fn run_environment(
         .is_on("noolith.GameSky")
         .then(|| game_sky(level, &mix, &shell, &mut images))
         .flatten();
-    match sky {
-        Some(sky) => commands.insert_resource(sky),
-        None => commands.remove_resource::<GameSky>(),
+    let refresh_ibl = sky
+        .as_ref()
+        .is_some_and(|sky| ibl_changed(&level.last_ibl, &mix.sky_texture, &sky.light_sky));
+    if let Some(ref sky) = sky
+        && refresh_ibl
+    {
+        level.last_ibl = Some((mix.sky_texture.clone(), sky.light_sky));
     }
 
     let fog_scale = shell.settings.get("noolith.FogScale");
-    for (camera, distance_fog, traced_fog, exposure, projection) in &mut cameras {
+    for (camera, distance_fog, traced_fog, exposure, projection, has_ibl, has_gen) in &mut cameras {
+        if sky.is_some() && !has_ibl {
+            level.ibl_warmup = 8;
+        }
         let fog = (fog_scale > 0.0).then(|| {
             // Mixed into light already exposed.
             let exposure = exposure.copied().unwrap_or_default().exposure();
@@ -373,6 +410,31 @@ fn run_environment(
         let mut entity = commands.entity(camera);
         replace(&mut entity, distance_fog, distance);
         replace(&mut entity, traced_fog, traced);
+        if let Some(ref sky) = sky {
+            let filter_this_frame = level.ibl_warmup > 0 || refresh_ibl;
+            if filter_this_frame && !has_gen {
+                entity.insert(GeneratedEnvironmentMapLight {
+                    environment_map: sky.light.clone(),
+                    intensity: 1.0,
+                    ..default()
+                });
+            } else if !filter_this_frame && has_gen {
+                entity.remove::<GeneratedEnvironmentMapLight>();
+            }
+        }
+    }
+    if level.ibl_warmup > 0 {
+        level.ibl_warmup -= 1;
+    }
+    match sky {
+        Some(sky) => match current_sky.as_mut() {
+            Some(current) => {
+                current.set_if_neq(sky);
+            }
+            None => commands.insert_resource(sky),
+        },
+        None if current_sky.is_some() => commands.remove_resource::<GameSky>(),
+        None => {}
     }
 }
 
@@ -454,5 +516,42 @@ mod tests {
         });
         assert_eq!((tint, brightness), (Vec3::new(1.0, 0.5, 0.0), 0.5));
         assert_eq!(normalised(WeatherVec3::default()), (Vec3::ONE, 0.0));
+    }
+
+    #[test]
+    fn sky_light_refilters_only_when_it_moves_noticeably() {
+        let skies = ["sky_1".to_owned(), "sky_2".to_owned()];
+        let base = SkyUniform {
+            colour: Vec3::splat(0.8),
+            blend: 0.25,
+            clouds: Vec4::new(1.0, 1.0, 1.0, 0.5),
+            scale: Vec3::splat(SKY_LUMINANCE),
+            rotation: 0.0,
+            time: 10.0,
+        };
+        assert!(ibl_changed(&None, &skies, &base));
+        let prev = Some((skies.clone(), base));
+        assert!(!ibl_changed(
+            &prev,
+            &skies,
+            &SkyUniform {
+                blend: 0.255,
+                time: 10.5,
+                ..base
+            }
+        ));
+        assert!(ibl_changed(
+            &prev,
+            &skies,
+            &SkyUniform {
+                blend: 0.27,
+                ..base
+            }
+        ));
+        assert!(ibl_changed(
+            &prev,
+            &skies,
+            &SkyUniform { time: 12.1, ..base }
+        ));
     }
 }

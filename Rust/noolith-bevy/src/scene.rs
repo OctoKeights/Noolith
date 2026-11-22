@@ -349,7 +349,8 @@ impl Geometry {
     /// The geometry as a Bevy mesh, with the attributes and the 32-bit
     /// indices Solari takes.
     pub fn into_mesh(self) -> Mesh {
-        let mesh = Mesh::new(
+        let skinned = self.skin.is_some();
+        let mut mesh = Mesh::new(
             PrimitiveTopology::TriangleList,
             RenderAssetUsages::default(),
         )
@@ -358,6 +359,8 @@ impl Geometry {
         .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, self.uvs)
         .with_inserted_attribute(Mesh::ATTRIBUTE_TANGENT, self.tangents)
         .with_inserted_indices(Indices::U32(self.indices));
+        // Solari can't trace skinned meshes, so don't build BLASes for them.
+        mesh.enable_raytracing = !skinned;
         match self.skin {
             Some((bones, weights)) => mesh
                 .with_inserted_attribute(

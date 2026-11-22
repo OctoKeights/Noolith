@@ -57,22 +57,24 @@ fn gamma(colour: vec3<f32>) -> vec3<f32> {
 }
 
 // The four details at a place, in gamma space, blended by the mask.
-fn details(uv: vec2<f32>, mask: vec4<f32>) -> vec3<f32> {
-    return gamma(textureSample(detail_r, detail_sampler, uv).rgb) * mask.r
-        + gamma(textureSample(detail_g, detail_sampler, uv).rgb) * mask.g
-        + gamma(textureSample(detail_b, detail_sampler, uv).rgb) * mask.b
-        + gamma(textureSample(detail_a, detail_sampler, uv).rgb) * mask.a;
+fn details_grad(uv: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>, mask: vec4<f32>) -> vec3<f32> {
+    return gamma(textureSampleGrad(detail_r, detail_sampler, uv, dx, dy).rgb) * mask.r
+        + gamma(textureSampleGrad(detail_g, detail_sampler, uv, dx, dy).rgb) * mask.g
+        + gamma(textureSampleGrad(detail_b, detail_sampler, uv, dx, dy).rgb) * mask.b
+        + gamma(textureSampleGrad(detail_a, detail_sampler, uv, dx, dy).rgb) * mask.a;
 }
 
 // The four details' bumps at a place, blended by the mask, in the tangent
 // space of the plane they're projected onto (X-Ray's normal in A, B and G).
-fn detail_bumps(uv: vec2<f32>, mask: vec4<f32>) -> vec3<f32> {
-    var normal = (textureSample(detail_bump_r, detail_sampler, uv).abg * 2.0 - 1.0) * mask.r
-        + (textureSample(detail_bump_g, detail_sampler, uv).abg * 2.0 - 1.0) * mask.g
-        + (textureSample(detail_bump_b, detail_sampler, uv).abg * 2.0 - 1.0) * mask.b
-        + (textureSample(detail_bump_a, detail_sampler, uv).abg * 2.0 - 1.0) * mask.a;
-    normal = normalize(normal + vec3(0.0, 0.0, 0.0001));
-    return normalize(mix(vec3(0.0, 0.0, 1.0), normal, f32(terrain.use_detail_bump)));
+fn detail_bumps_grad(uv: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>, mask: vec4<f32>) -> vec3<f32> {
+    if terrain.use_detail_bump == 0u {
+        return vec3(0.0, 0.0, 1.0);
+    }
+    let normal = (textureSampleGrad(detail_bump_r, detail_sampler, uv, dx, dy).abg * 2.0 - 1.0) * mask.r
+        + (textureSampleGrad(detail_bump_g, detail_sampler, uv, dx, dy).abg * 2.0 - 1.0) * mask.g
+        + (textureSampleGrad(detail_bump_b, detail_sampler, uv, dx, dy).abg * 2.0 - 1.0) * mask.b
+        + (textureSampleGrad(detail_bump_a, detail_sampler, uv, dx, dy).abg * 2.0 - 1.0) * mask.a;
+    return normalize(normal + vec3(0.0, 0.0, 0.0001));
 }
 
 @fragment
@@ -102,14 +104,30 @@ fn fragment(
         weights = w / max(w.x + w.y + w.z, 0.0001);
     }
 
-    var detail = details(top_uv, mask) * weights.y;
-    var top_bump = detail_bumps(top_uv, mask);
+    let top_dx = dpdx(top_uv);
+    let top_dy = dpdy(top_uv);
+    let x_dx = dpdx(x_uv);
+    let x_dy = dpdy(x_uv);
+    let z_dx = dpdx(z_uv);
+    let z_dy = dpdy(z_uv);
+
+    var detail = vec3(0.0);
+    var top_bump = vec3(0.0, 0.0, 1.0);
     var x_bump = vec3(0.0, 0.0, 1.0);
     var z_bump = vec3(0.0, 0.0, 1.0);
+    if weights.y > 0.001 {
+        detail += details_grad(top_uv, top_dx, top_dy, mask) * weights.y;
+        top_bump = detail_bumps_grad(top_uv, top_dx, top_dy, mask);
+    }
     if terrain.uv_per_metre > 0.0 {
-        detail += details(x_uv, mask) * weights.x + details(z_uv, mask) * weights.z;
-        x_bump = detail_bumps(x_uv, mask);
-        z_bump = detail_bumps(z_uv, mask);
+        if weights.x > 0.001 {
+            detail += details_grad(x_uv, x_dx, x_dy, mask) * weights.x;
+            x_bump = detail_bumps_grad(x_uv, x_dx, x_dy, mask);
+        }
+        if weights.z > 0.001 {
+            detail += details_grad(z_uv, z_dx, z_dy, mask) * weights.z;
+            z_bump = detail_bumps_grad(z_uv, z_dx, z_dy, mask);
+        }
     }
     let colour = 2.0 * gamma(base) * detail;
     pbr_input.material.base_color = vec4(pow(saturate(colour), vec3(2.2)), 1.0);

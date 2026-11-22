@@ -306,10 +306,13 @@ fn main() -> AppExit {
     }),));
     // The physics: the level's collision so far.
     app.add_plugins(PhysicsPlugins::default());
-    // Solari is there whatever the settings say, so that path tracing can be
-    // turned on and off in a level. It leaves itself out on a GPU that can't
-    // trace rays.
-    app.add_plugins(SolariPlugins);
+    // Solari is there unless `--raster` asked not to use it, so that path
+    // tracing can be turned on and off in a level without building BLASes
+    // during `--raster` runs. It leaves itself out on a GPU that can't trace
+    // rays.
+    if !options.raster {
+        app.add_plugins(SolariPlugins);
+    }
     info!("Noolith: converted games in {}", data_root.display());
     app.insert_resource(Shell::new(settings::default_path(), data_root))
         .insert_resource(Rendering {

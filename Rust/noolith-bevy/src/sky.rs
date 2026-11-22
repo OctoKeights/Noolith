@@ -56,7 +56,7 @@ pub struct SkyUniform {
 
 /// The sky to draw this frame, while a level with the game's sky is played.
 /// The same in the render world.
-#[derive(Resource, Clone, Debug)]
+#[derive(Resource, Clone, Debug, PartialEq)]
 pub struct GameSky {
     /// The cube map the camera sees, and the one lighting the level.
     pub display: Handle<Image>,
@@ -78,6 +78,7 @@ impl Plugin for SkyPlugin {
             return;
         };
         render_app
+            .init_resource::<LastSky>()
             .add_systems(RenderStartup, init_sky_pipeline)
             .add_systems(ExtractSchedule, extract_sky)
             .add_systems(Render, prepare_sky.in_set(RenderSystems::PrepareBindGroups))
@@ -90,6 +91,11 @@ struct SkyPipeline {
     layout: BindGroupLayoutDescriptor,
     pipeline: CachedComputePipelineId,
 }
+
+/// The last sky drawn into the cube maps, so unchanged or paused frames skip
+/// the compute pass.
+#[derive(Resource, Default)]
+struct LastSky(Option<GameSky>);
 
 /// This frame's work: each cube map's bind group and face size.
 #[derive(Resource, Default)]
@@ -130,10 +136,15 @@ fn init_sky_pipeline(
 fn extract_sky(
     mut commands: Commands,
     sky: Extract<Option<Res<GameSky>>>,
-    current: Option<Res<GameSky>>,
+    mut current: Option<ResMut<GameSky>>,
 ) {
     match sky.as_ref() {
-        Some(sky) => commands.insert_resource(GameSky::clone(sky)),
+        Some(sky) => match current.as_mut() {
+            Some(current) => {
+                current.set_if_neq(GameSky::clone(sky));
+            }
+            None => commands.insert_resource(GameSky::clone(sky)),
+        },
         None if current.is_some() => commands.remove_resource::<GameSky>(),
         None => {}
     }
@@ -144,6 +155,7 @@ fn extract_sky(
 fn prepare_sky(
     mut commands: Commands,
     sky: Option<Res<GameSky>>,
+    mut last: ResMut<LastSky>,
     pipeline: Res<SkyPipeline>,
     pipeline_cache: Res<PipelineCache>,
     images: Res<RenderAssets<GpuImage>>,
@@ -152,10 +164,18 @@ fn prepare_sky(
     render_queue: Res<RenderQueue>,
 ) {
     let mut groups = SkyBindGroups::default();
-    let skies = sky
-        .as_ref()
-        .and_then(|sky| Some((images.get(&sky.skies[0])?, images.get(&sky.skies[1])?)));
-    if let (Some(sky), Some((sky_a, sky_b))) = (sky.as_ref(), skies) {
+    let Some(sky) = sky.as_deref() else {
+        last.0 = None;
+        commands.insert_resource(groups);
+        return;
+    };
+    if last.0.as_ref() == Some(sky) {
+        commands.insert_resource(groups);
+        return;
+    }
+    let skies = images.get(&sky.skies[0]).zip(images.get(&sky.skies[1]));
+    let targets = images.get(&sky.display).zip(images.get(&sky.light));
+    if let (Some((sky_a, sky_b)), Some((display_target, light_target))) = (skies, targets) {
         let clouds = |handle: &Option<Handle<Image>>| {
             handle
                 .as_ref()
@@ -164,10 +184,10 @@ fn prepare_sky(
         };
         let (clouds_a, clouds_b) = (clouds(&sky.clouds[0]), clouds(&sky.clouds[1]));
         let layout = pipeline_cache.get_bind_group_layout(&pipeline.layout);
-        for (target, values) in [(&sky.display, sky.display_sky), (&sky.light, sky.light_sky)] {
-            let Some(target) = images.get(target) else {
-                continue;
-            };
+        for (target, values) in [
+            (display_target, sky.display_sky),
+            (light_target, sky.light_sky),
+        ] {
             // Written face by face.
             let faces = target.texture.create_view(&TextureViewDescriptor {
                 dimension: Some(TextureViewDimension::D2Array),
@@ -191,6 +211,7 @@ fn prepare_sky(
             );
             groups.0.push((group, target.texture_descriptor.size.width));
         }
+        last.0 = Some(sky.clone());
     }
     commands.insert_resource(groups);
 }
