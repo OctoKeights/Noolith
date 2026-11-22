@@ -15,9 +15,11 @@
 //! through the [`GameClock`] it is given.
 
 use crate::engine::{DiskHost, FrameInfo, Host, LogLevel, SoundPlay};
-use noolith_data::text::from_game_bytes;
+use noolith_data::text::{from_game_bytes, lower};
+use noolith_data::texture::{NTEX_HEADER_SIZE, read_ntex_dimensions};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
+use std::io::Read;
 use std::rc::Rc;
 
 /// The frame's clock, which the front end moves on, and the game's date.
@@ -34,6 +36,8 @@ pub struct GameClock {
     start_date: Cell<u64>,
     days: Cell<u32>,
     last_seconds: Cell<f32>,
+    /// A saved game's `game_time` (ms), applied once `start_date` is known.
+    saved_game_time: Cell<u64>,
 }
 
 impl Default for GameClock {
@@ -47,6 +51,7 @@ impl Default for GameClock {
             start_date: Cell::new(0),
             days: Cell::new(0),
             last_seconds: Cell::new(0.0),
+            saved_game_time: Cell::new(0),
         }
     }
 }
@@ -66,6 +71,13 @@ impl GameClock {
     /// Sets the game's time of day (s), as the weather's clock has it.
     pub fn set_time_of_day(&self, seconds: f32) {
         self.time_of_day.set(seconds.max(0.0));
+    }
+
+    /// Restores the days elapsed from a saved game's `game_time` (ms) and
+    /// `time_of_day` (s).
+    pub fn restore_saved_time(&self, game_time: u64, time_of_day: f32) {
+        self.set_time_of_day(time_of_day);
+        self.saved_game_time.set(game_time);
     }
 
     /// `time_global()` (ms).
@@ -89,6 +101,8 @@ pub struct GameHost<F: Host> {
     config_dir: String,
     /// The configs read so far, by path; `None` for a missing one.
     configs: RefCell<HashMap<String, Option<Vec<u8>>>>,
+    /// UI texture sizes read from `textures/` (`$white`, `.ogm` or `.ntex`).
+    texture_sizes: RefCell<HashMap<String, Option<(f32, f32)>>>,
 }
 
 /// C's `atoi`: the leading whole number, or 0.
@@ -116,7 +130,39 @@ impl<F: Host> GameHost<F> {
             data_dir,
             config_dir,
             configs: RefCell::new(HashMap::new()),
+            texture_sizes: RefCell::new(HashMap::new()),
         }
+    }
+
+    /// Reads the size in texels of a UI texture (`$white`, `.ogm` surface or
+    /// `.ntex` header) from the converted game's `textures/` folder.
+    fn read_texture_size(&self, texture: &str) -> Option<(f32, f32)> {
+        if texture == "$white" {
+            return Some((1.0, 1.0));
+        }
+        let key = lower(&texture.replace('\\', "/"));
+        let key = key.trim_start_matches('/');
+        if key.is_empty() {
+            return None;
+        }
+        let base = format!("{}/textures/{key}", self.data_dir);
+        if let Some(bytes) = self.disk.read_file(&format!("{base}.ogm")) {
+            let mut video = noolith_data::video::TheoraVideo::default();
+            if noolith_data::video::TheoraVideo::supported() && video.open(&bytes).is_ok() {
+                return Some((video.surface_width() as f32, video.surface_height() as f32));
+            }
+        }
+        let ntex_path = format!("{base}.ntex");
+        let mut header = [0u8; NTEX_HEADER_SIZE];
+        if let Ok(mut file) = std::fs::File::open(&ntex_path)
+            && file.read_exact(&mut header).is_ok()
+            && let Ok((w, h)) = read_ntex_dimensions(&header)
+        {
+            return Some((w as f32, h as f32));
+        }
+        let bytes = self.disk.read_file(&ntex_path)?;
+        let (w, h) = read_ntex_dimensions(&bytes).ok()?;
+        Some((w as f32, h as f32))
     }
 
     /// Returns alife.ltx's start date (dd.mm.yyyy), read once: 1 January 2012
@@ -198,11 +244,19 @@ impl<F: Host> Host for GameHost<F> {
     fn game_time(&self) -> u64 {
         let seconds = self.clock.time_of_day.get();
         let start = self.start_date();
-        if seconds + 12.0 * 3600.0 < self.clock.last_seconds.get() {
-            // Past midnight.
-            self.clock.days.set(self.clock.days.get() + 1);
+        let saved = self.clock.saved_game_time.replace(0);
+        if saved > 0 {
+            let day_ms = (f64::from(seconds) * 1000.0) as u64;
+            let days = saved.saturating_sub(start).saturating_sub(day_ms) / 86_400_000;
+            self.clock.days.set(days as u32);
+            self.clock.last_seconds.set(seconds);
+        } else {
+            if seconds + 12.0 * 3600.0 < self.clock.last_seconds.get() {
+                // Past midnight.
+                self.clock.days.set(self.clock.days.get() + 1);
+            }
+            self.clock.last_seconds.set(seconds);
         }
-        self.clock.last_seconds.set(seconds);
         start + u64::from(self.clock.days.get()) * 86_400_000 + (f64::from(seconds) * 1000.0) as u64
     }
 
@@ -278,7 +332,17 @@ impl<F: Host> Host for GameHost<F> {
     }
 
     fn texture_size(&self, texture: &str) -> Option<(f32, f32)> {
-        self.front.texture_size(texture)
+        if let Some(size) = self.front.texture_size(texture) {
+            return Some(size);
+        }
+        if let Some(&cached) = self.texture_sizes.borrow().get(texture) {
+            return cached;
+        }
+        let size = self.read_texture_size(texture);
+        self.texture_sizes
+            .borrow_mut()
+            .insert(texture.to_owned(), size);
+        size
     }
 
     fn video_length(&self, texture: &str) -> f32 {
@@ -328,5 +392,57 @@ impl<F: Host> Host for GameHost<F> {
 
     fn saves_dir(&self) -> String {
         self.front.saves_dir()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use noolith_data::texture::{PixelFormat, TextureImage, TextureRole, write_ntex};
+
+    #[test]
+    fn texture_sizes_and_restored_game_time() {
+        let dir = std::env::temp_dir().join(format!("noolith_game_host_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("configs")).unwrap();
+        std::fs::create_dir_all(dir.join("textures/ui")).unwrap();
+        std::fs::write(
+            dir.join("configs/alife.ltx"),
+            "[alife]\nstart_date = 01.06.2012\n",
+        )
+        .unwrap();
+        let img = TextureImage {
+            format: PixelFormat::Rgba8,
+            width: 320,
+            height: 180,
+            mips: vec![noolith_data::texture::NtexMip {
+                width: 320,
+                height: 180,
+                depth: 1,
+                reserved: 0,
+                data_size: 320 * 180 * 4,
+            }],
+            data: vec![0; 320 * 180 * 4],
+            ..TextureImage::default()
+        };
+        std::fs::write(
+            dir.join("textures/ui/ui_common.ntex"),
+            write_ntex(&img, TextureRole::Ui),
+        )
+        .unwrap();
+
+        let clock = Rc::new(GameClock::default());
+        let host = GameHost::new(DiskHost::default(), &dir.to_string_lossy(), clock.clone());
+        assert_eq!(host.texture_size("$white"), Some((1.0, 1.0)));
+        assert_eq!(host.texture_size("ui\\ui_common"), Some((320.0, 180.0)));
+        assert_eq!(host.texture_size("ui\\missing"), None);
+
+        let start = host.game_time();
+        // Three days and two hours past the initial 09:00.
+        let target = start + 3 * 86_400_000 + 2 * 3_600_000;
+        clock.restore_saved_time(target, 11.0 * 3600.0);
+        assert_eq!(host.game_time(), target);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

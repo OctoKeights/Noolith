@@ -42,6 +42,13 @@
 //! - [`sound`]: the game's sounds decoded and kept, their fading with
 //!   distance, and the footsteps of the surface underfoot;
 //! - [`reverb`]: the sound environment round the listener, and its echo.
+//!
+//! Stage 7, the game's UI:
+//!
+//! - [`game_ui`]: batching the UI core's draw list into textured quads,
+//!   console commands for starting, saving and loading games, menu music
+//!   selection, and finding who or what is in front of the player to talk to
+//!   or search.
 
 #![forbid(unsafe_code)]
 
@@ -49,6 +56,7 @@ pub mod animation;
 pub mod bullets;
 pub mod collision;
 pub mod environment;
+pub mod game_ui;
 pub mod games;
 pub mod grass;
 pub mod health;

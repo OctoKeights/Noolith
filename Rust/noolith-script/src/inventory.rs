@@ -1556,6 +1556,69 @@ impl Core {
             .clone()
             .map(|s| s as Rc<dyn SearchPartner>)
     }
+
+    /// Fires an object's `callback.use_object(object, actor)` when the player
+    /// presses the use key on a scripted prop, door or bed (`CGameObject::use`).
+    /// Returns `true` if the object had a `use_object` callback to run.
+    pub fn use_object(&self, partner_id: u16) -> bool {
+        if partner_id == ACTOR || partner_id == 0xFFFF {
+            return false;
+        }
+        let (Some(object), actor) = (self.find_object(partner_id), self.find_object(ACTOR)) else {
+            return false;
+        };
+        let callback = self.script_callback_id("use_object");
+        if callback < 0 || !object.try_borrow().is_ok_and(|o| o.has_callback(callback)) {
+            return false;
+        }
+        self.object_callback(
+            &object,
+            callback,
+            &[
+                Arg::GameObject(Some(&object)),
+                Arg::GameObject(actor.as_ref()),
+            ],
+        );
+        true
+    }
+
+    /// Online non-creature objects on the level that can be searched or used
+    /// (`InventoryBox` stashes, and props with a `use_object` callback or use
+    /// tip), with their positions in X-Ray metres.
+    pub fn usable_level_objects(&self) -> Vec<(u16, [f32; 3])> {
+        let Some(alife) = self.alife() else {
+            return Vec::new();
+        };
+        let use_cb = self.script_callback_id("use_object");
+        let Ok(objects) = self.objects.try_borrow() else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        for (&id, level_obj) in objects.iter() {
+            if id == ACTOR {
+                continue;
+            }
+            let Some(server_obj) = alife.object(id) else {
+                continue;
+            };
+            let Ok(so) = server_obj.try_borrow() else {
+                continue;
+            };
+            if so.kind.is(Kind::Creature) || so.parent_id != NO_OWNER {
+                continue;
+            }
+            let is_box = so.kind.is(Kind::InventoryBox) && !so.closed;
+            let Ok(lo) = level_obj.try_borrow() else {
+                continue;
+            };
+            let scripted = !lo.tip_text.is_empty() || (use_cb >= 0 && lo.has_callback(use_cb));
+            if is_box || scripted {
+                let p = lo.position();
+                out.push((id, [p.x, p.y, p.z]));
+            }
+        }
+        out
+    }
 }
 
 #[cfg(test)]

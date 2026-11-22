@@ -876,6 +876,38 @@ impl fmt::Display for NtexError {
 
 impl std::error::Error for NtexError {}
 
+/// Reads only the dimensions from a `.ntex` file's 64-byte header, without
+/// checking or copying its mip table and pixel data.
+pub fn read_ntex_dimensions(ntex: &[u8]) -> Result<(u32, u32), NtexError> {
+    let header = ntex
+        .first_chunk::<NTEX_HEADER_SIZE>()
+        .ok_or(NtexError::TooSmall)?;
+    let words = header.as_chunks::<4>().0;
+    let field = |index: usize| u32::from_le_bytes(words[index]);
+    if field(0) != NTEX_MAGIC {
+        return Err(NtexError::NotNtex);
+    }
+    if field(1) != NTEX_VERSION {
+        return Err(NtexError::OtherVersion(field(1)));
+    }
+    let format = PixelFormat::from_u32(field(2))
+        .filter(|format| *format != PixelFormat::Unknown)
+        .ok_or(NtexError::UnknownFormat(field(2)))?;
+    let kind = TextureKind::from_u32(field(3)).ok_or(NtexError::UnknownKind(field(3)))?;
+    let (width, height, faces, mip_count) = (field(4), field(5), field(7), field(8));
+    let _role = TextureRole::from_u32(field(10)).ok_or(NtexError::UnknownRole(field(10)))?;
+    if kind == TextureKind::Cube && faces != 6 {
+        return Err(NtexError::CubeFaces(faces));
+    }
+    if width == 0 || height == 0 || mip_count == 0 || mip_count > 16 {
+        return Err(NtexError::BadDimensions);
+    }
+    if format.is_block_compressed() && (width % 4 != 0 || height % 4 != 0) {
+        return Err(NtexError::NotBlocks { width, height });
+    }
+    Ok((width, height))
+}
+
 /// Reads a `.ntex` file as `write_ntex` writes it, checking it as Unreal's
 /// loader did (`FNoolithTextureLoader::LoadFromMemory`,
 /// NoolithTextureLoader.cpp on the `unreal-last` branch). What that loader
@@ -1152,6 +1184,11 @@ mod tests {
         );
 
         let ntex = write_ntex(&a, TextureRole::Diffuse);
+        assert_eq!(
+            read_ntex_dimensions(&ntex[..NTEX_HEADER_SIZE]),
+            Ok((8, 8)),
+            "NTEX: dimensions read from the 64-byte header alone"
+        );
         assert_eq!(u32_at(&ntex, 0), NTEX_MAGIC);
         assert_eq!(u32_at(&ntex, 32), 4, "NTEX: mip count");
         assert!(u32_at(&ntex, 36) & NTEX_FLAG_SRGB != 0);
