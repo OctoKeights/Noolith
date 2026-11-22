@@ -23,6 +23,7 @@
 
 use std::collections::BTreeMap;
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
 /// How long a task's summary stays on screen after it ends.
@@ -335,6 +336,121 @@ impl Progress {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default)]
+struct LoadPart {
+    seconds: f64,
+    slowest: f64,
+    count: u32,
+}
+
+/// Where the time of a level load went (`FNoolithLoadTimes` in Unreal's
+/// `NoolithProgress.cpp`, enabled by `noolith.LoadTimes 1`).
+///
+/// Parts whose name starts with `"stage "` count towards the stages' total
+/// work; nested parts are listed individually without double-counting in that
+/// headline figure.
+#[derive(Default)]
+pub struct LoadTimes {
+    enabled: AtomicBool,
+    parts: Mutex<BTreeMap<String, LoadPart>>,
+}
+
+impl LoadTimes {
+    pub fn new() -> LoadTimes {
+        LoadTimes::default()
+    }
+
+    pub fn is_enabled(&self) -> bool {
+        self.enabled.load(Ordering::Relaxed)
+    }
+
+    pub fn set_enabled(&self, enabled: bool) {
+        self.enabled.store(enabled, Ordering::Relaxed);
+        if !enabled {
+            self.parts
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .clear();
+        }
+    }
+
+    /// Adds `seconds` to `part` (thread-safe).
+    pub fn add(&self, part: &str, seconds: f64) {
+        if !self.is_enabled() {
+            return;
+        }
+        let seconds = seconds.max(0.0);
+        let mut parts = self
+            .parts
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let entry = parts.entry(part.to_owned()).or_default();
+        entry.seconds += seconds;
+        entry.slowest = entry.slowest.max(seconds);
+        entry.count = entry.count.saturating_add(1);
+    }
+
+    /// Times `f` as `part` when [`LoadTimes::is_enabled`] is true
+    /// (`FNoolithLoadTimer`).
+    pub fn time<T>(&self, part: &str, f: impl FnOnce() -> T) -> T {
+        if !self.is_enabled() {
+            return f();
+        }
+        let start = Instant::now();
+        let out = f();
+        self.add(part, start.elapsed().as_secs_f64());
+        out
+    }
+
+    /// Formats the recorded parts since the last reset, slowest first, and
+    /// clears them (`FNoolithLoadTimes::LogAndReset`).
+    pub fn finish(&self, title: &str, wall_seconds: f64) -> Vec<String> {
+        let mut sorted: Vec<(String, LoadPart)> = {
+            let mut parts = self
+                .parts
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            std::mem::take(&mut *parts).into_iter().collect()
+        };
+        if sorted.is_empty() {
+            return Vec::new();
+        }
+        sorted.sort_by(|a, b| {
+            b.1.seconds
+                .total_cmp(&a.1.seconds)
+                .then_with(|| a.0.cmp(&b.0))
+        });
+        let work: f64 = sorted
+            .iter()
+            .filter(|(name, _)| name.starts_with("stage "))
+            .map(|(_, part)| part.seconds)
+            .sum();
+        let wall = wall_seconds.max(0.0);
+        let between = (wall - work).max(0.0);
+        let mut lines = Vec::with_capacity(sorted.len() + 1);
+        lines.push(format!(
+            "Noolith: {title} - load times: {wall:.2}s in all, {work:.2}s of it the stages' work, \
+             {between:.2}s between them (drawing frames, other work)"
+        ));
+        for (name, part) in sorted {
+            lines.push(format!(
+                "Noolith:   {name:<44} {:8.3}s  {:6} x, slowest {:7.1} ms",
+                part.seconds,
+                part.count,
+                part.slowest * 1000.0
+            ));
+        }
+        lines
+    }
+
+    /// Logs and clears the recorded parts through `progress`.
+    pub fn log_and_reset(&self, progress: &Progress, title: &str, wall_seconds: f64) {
+        for line in self.finish(title, wall_seconds) {
+            progress.log(LogLevel::Info, &line);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -433,5 +549,37 @@ mod tests {
             ]
         );
         assert_eq!(progress.screen_lines()[0].1, LineKind::Failed);
+    }
+
+    #[test]
+    fn load_times_sum_stages_and_sort_slowest_first() {
+        let times = LoadTimes::new();
+        times.add("stage ignored", 1.0);
+        assert!(times.finish("Loading zaton", 1.0).is_empty());
+
+        times.set_enabled(true);
+        times.add("stage textures", 0.4);
+        times.add("stage textures", 0.8);
+        times.add("stage meshes", 0.5);
+        times.add("decode_ntex", 0.9);
+        let lines = times.finish("Loading zaton", 2.0);
+        assert_eq!(
+            lines[0],
+            "Noolith: Loading zaton - load times: 2.00s in all, 1.70s of it the stages' work, \
+             0.30s between them (drawing frames, other work)"
+        );
+        assert!(
+            lines[1].contains("stage textures")
+                && lines[1].contains("   1.200s       2 x, slowest   800.0 ms")
+        );
+        assert!(
+            lines[2].contains("decode_ntex")
+                && lines[2].contains("   0.900s       1 x, slowest   900.0 ms")
+        );
+        assert!(
+            lines[3].contains("stage meshes")
+                && lines[3].contains("   0.500s       1 x, slowest   500.0 ms")
+        );
+        assert!(times.finish("Loading zaton", 2.0).is_empty());
     }
 }

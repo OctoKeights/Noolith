@@ -25,14 +25,22 @@ fn folders(folder: &Path) -> Vec<String> {
 pub fn list_levels(data_root: &Path) -> Vec<(String, String)> {
     let mut levels = Vec::new();
     for game in folders(data_root) {
-        let game_levels = data_root.join(&game).join("levels");
-        for level in folders(&game_levels) {
-            if game_levels.join(&level).join("level.json").is_file() {
-                levels.push((game.to_lowercase(), level.to_lowercase()));
-            }
+        for level in list_game_levels(&data_root.join(&game)) {
+            levels.push((game.to_lowercase(), level));
         }
     }
     levels
+}
+
+/// Every converted level in one game folder (`<game_dir>/levels/<name>` with a
+/// `level.json`), in lower case (`noolith.ListLevels`).
+pub fn list_game_levels(game_dir: &Path) -> Vec<String> {
+    let game_levels = game_dir.join("levels");
+    folders(&game_levels)
+        .into_iter()
+        .filter(|level| game_levels.join(level).join("level.json").is_file())
+        .map(|level| level.to_lowercase())
+        .collect()
 }
 
 /// The installed games (by name) with no folder under the data root yet.

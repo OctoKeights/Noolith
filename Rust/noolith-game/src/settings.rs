@@ -125,6 +125,7 @@ pub const SETTINGS: &[Setting] = &[
         150.0,
     ),
     toggle("GPU particles", "noolith.GpuParticles", true),
+    toggle("GPU texture enhancing", "noolith.GpuTextures", true),
     toggle("Clouds", "noolith.Clouds", true),
     toggle("Changing weather", "noolith.DynamicWeather", true),
     toggle("Level props", "noolith.LevelProps", true),
@@ -136,9 +137,26 @@ pub const SETTINGS: &[Setting] = &[
     toggle("A-Life", "noolith.ALife", true),
 ];
 
-/// The setting of a name, if there is one.
+/// Developer console variables (not listed on the player's Settings page, but
+/// readable, writable and persisted in `Settings.ini` under `[Noolith]`).
+pub const DEV_SETTINGS: &[Setting] = &[
+    toggle("Log level load times", "noolith.LoadTimes", false),
+    toggle("Profile script startup", "noolith.ScriptProfile", false),
+    toggle("Log script print output", "noolith.ScriptLog", false),
+];
+
+/// The setting or developer console variable of a name (case-insensitive on the
+/// console, returning its canonical definition), if there is one.
 pub fn setting(name: &str) -> Option<&'static Setting> {
-    SETTINGS.iter().find(|setting| setting.name == name)
+    SETTINGS
+        .iter()
+        .chain(DEV_SETTINGS.iter())
+        .find(|setting| setting.name.eq_ignore_ascii_case(name))
+}
+
+/// Every adjustable setting and developer console variable.
+pub fn all_settings() -> impl Iterator<Item = &'static Setting> {
+    SETTINGS.iter().chain(DEV_SETTINGS.iter())
 }
 
 /// Where a value came from. One set by the player (the Settings page, the
@@ -321,6 +339,15 @@ impl Settings {
                 sanitize_float(self.get(setting.name))
             ));
         }
+        for setting in DEV_SETTINGS {
+            if self.set_by(setting.name) != SetBy::Default {
+                text.push_str(&format!(
+                    "{}={}\n",
+                    setting.name,
+                    sanitize_float(self.get(setting.name))
+                ));
+            }
+        }
         for (key, value) in &self.other {
             text.push_str(&format!("{key}={value}\n"));
         }
@@ -343,9 +370,12 @@ impl Settings {
 
     /// A setting's value, or its default; 0 for a name that isn't a setting.
     pub fn get(&self, name: &str) -> f32 {
-        match self.values.get(name) {
+        let Some(setting) = setting(name) else {
+            return 0.0;
+        };
+        match self.values.get(setting.name) {
             Some(&(value, _)) => value,
-            None => setting(name).map_or(0.0, |setting| setting.default),
+            None => setting.default,
         }
     }
 
@@ -356,7 +386,12 @@ impl Settings {
 
     /// Where a setting's value came from.
     pub fn set_by(&self, name: &str) -> SetBy {
-        self.values.get(name).map_or(SetBy::Default, |&(_, by)| by)
+        let Some(setting) = setting(name) else {
+            return SetBy::Default;
+        };
+        self.values
+            .get(setting.name)
+            .map_or(SetBy::Default, |&(_, by)| by)
     }
 
     fn put(&mut self, setting: &Setting, value: f32, by: SetBy) {

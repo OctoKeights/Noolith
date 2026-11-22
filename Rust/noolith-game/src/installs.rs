@@ -2,14 +2,12 @@
 //! NoolithConversion.cpp did (`noolith.DetectGames`, `noolith.AddGame`,
 //! `noolith.Convert`, the data root), and of the check `noolith.LoadLevel`
 //! made in NoolithAssetSubsystem.cpp before loading a level (both on the
-//! `unreal-last` branch). The converter itself is `noolith-data`'s.
-//!
-//! What Unreal did for its console has no counterpart here: the target is
-//! given whole, not pieced together from words split on spaces, and the
-//! texture enhancing runs on the CPU (the graphics card pass, NoolithGpu, is
-//! stage 9 of the port).
+//! `unreal-last` branch). The converter itself is `noolith-data`'s, and the
+//! front end can supply a `GpuTextureFn` so BC1/BC3/BC4/BC5 textures are
+//! upscaled, sharpened and compressed on the graphics card.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use noolith_data::conversion::{
     ConversionOptions, DataState, DataStatus, PHYSICS_VERSION, STEP_ALL, STEP_ANIMATIONS,
@@ -17,6 +15,7 @@ use noolith_data::conversion::{
     step_name,
 };
 use noolith_data::game_install::{Game, GameInstall, find_installs, identify_install};
+use noolith_data::texture_enhance::GpuTextureFn;
 use noolith_data::vfs::Vfs;
 
 use crate::progress::{LogLevel, Progress};
@@ -251,6 +250,18 @@ pub fn convert_one(
     request: &ConvertRequest,
     progress: &Progress,
 ) -> bool {
+    convert_one_with_gpu(install, out_dir, request, None, progress)
+}
+
+/// Converts one install into `out_dir`, using `gpu_textures` when supplied to
+/// upscale, sharpen and compress BC1/BC3/BC4/BC5 textures on the GPU.
+pub fn convert_one_with_gpu(
+    install: &GameInstall,
+    out_dir: &Path,
+    request: &ConvertRequest,
+    gpu_textures: Option<Arc<GpuTextureFn>>,
+    progress: &Progress,
+) -> bool {
     progress.log(
         LogLevel::Info,
         &format!(
@@ -270,6 +281,7 @@ pub fn convert_one(
         levels: request.levels.clone(),
         write_glb: request.write_glb,
         enhance_textures: request.enhance_textures,
+        gpu_textures,
         progress: Some(&update),
         ..ConversionOptions::default()
     };

@@ -55,12 +55,18 @@
 //! - [`particles`]: sprite expansion for CPU particle effects, collision
 //!   regions, script `particles_object` handle state, and frame bookkeeping
 //!   for the GPU compute particle simulation.
+//!
+//! Stage 9, tools:
+//!
+//! - [`console`]: parsing Noolith's developer console commands, `noolith.Test`
+//!   unattended test runs, tab completion and converted texture audits.
 
 #![forbid(unsafe_code)]
 
 pub mod animation;
 pub mod bullets;
 pub mod collision;
+pub mod console;
 pub mod environment;
 pub mod game_ui;
 pub mod games;
