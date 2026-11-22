@@ -140,7 +140,7 @@ When the game no longer needs the comparisons with the C++, the C++ core goes (S
   a free camera.
 - **Unreal removed (19 November):** the C++ reference moved out of `Source/`
   (`Converter/ScriptCore`, `ThirdParty/`), then Unreal deleted.
-- **Stage 1, the game shell (19 November):** built and tested by CI, not yet tried on a GPU.
+- **Stage 1, the game shell (19 November):** built and tested by CI, and in use since.
   - The core's part is a new crate, `noolith-game`: progress, settings, installs, and the
     converted games.
   - The Bevy part:
@@ -308,7 +308,7 @@ When the game no longer needs the comparisons with the C++, the C++ core goes (S
     or the rifle (Call of Pripyat starts you with both): it should sit as it does in the
     game, come up and go down, kick when fired and be reloaded with `R`; the right mouse
     button should bring its sights to the middle of the view.
-- **Stage 5, the sound (19 and 20 November):** checked by the tests and the game's log on real levels, not yet by ear.
+- **Stage 5, the sound (19 and 20 November):** checked by the tests, the game's log on real levels, and by ear (21 November, when a level's hundreds of anomaly hums playing at once made it choppy; loops out of earshot now wait).
   - In the core (`noolith-game::sound`): where a game sound's file is, the decoded sounds
     kept within 256 MB, a 3D sound's fade between X-Ray's minimum and maximum distances, and
     the footstep of the surface underfoot (the actor's material pair in gamemtl.xr), and the
@@ -408,13 +408,19 @@ When the game no longer needs the comparisons with the C++, the C++ core goes (S
 
 ## Running it
 
-You need a GPU with hardware ray tracing (an NVIDIA RTX card, for one). From a command
-prompt:
+You need a GPU with hardware ray tracing (an NVIDIA RTX card, for one), Rust 1.100 or later
+with the MSVC toolchain, and Visual Studio's C++ build tools (the build compiles LuaJIT). From
+a command prompt:
 
 ```
 cd Rust\noolith-bevy
 cargo run --release
 ```
+
+On an RTX card, build with DLSS Ray Reconstruction instead (`--features dlss`; its setup is
+under [DLSS Ray Reconstruction](#dlss-ray-reconstruction)), and keep the feature on every
+build: switching it on or off rebuilds much of Bevy. The first build takes several minutes;
+close the game before building again, as Windows won't let a running program be replaced.
 
 The game opens on Noolith's menu:
 
@@ -422,7 +428,9 @@ The game opens on Noolith's menu:
   (Anomaly, a copy installed by hand) is added with the folder box. Convert converts it in
   the background, with its progress in the top-left corner.
 - **Play** lists every converted level by game.
-- **Settings** has Noolith's settings, saved as they change.
+- **Settings** has Noolith's settings, saved as they change: among them path tracing, eye
+  adaptation and exposure, the picture's finish (bloom, sharpening, saturation and contrast),
+  the field of view, the volumes, and the game's scripts and A-Life.
 - In a level, Escape opens the settings over it, and Escape again (or Back to the game) closes
   them: what changed is drawn from where you are. The corner's Main menu button, or Main menu
   in the settings, goes back.
@@ -564,8 +572,7 @@ Solari is still experimental, so some of what's missing is Bevy's and some is th
 
 - **Baked light:** the level's lightmaps and vertex light aren't used. Solari lights
   everything itself.
-- **Weather and sky:** rain, thunder, the sun's disc and its shafts aren't drawn, and the
-  ambient sounds come with the sound (stage 5). The sky lights the level as Unreal's sky
+- **Weather and sky:** rain, thunder, the sun's disc and its shafts aren't drawn. The sky lights the level as Unreal's sky
   light took it from its dome: 2 x the hemisphere colour times the sky. A sky or fog of 1
   is as bright as a white surface in a sun of 1, as on X-Ray's screen; Unreal's sky dome
   was pi / 10 as bright. The eye adaptation's brightness is half X-Ray's look of the test

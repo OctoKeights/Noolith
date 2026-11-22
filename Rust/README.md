@@ -1,19 +1,38 @@
-# Noolith's core in Rust
+# Noolith in Rust
 
-The game in Rust: the core, ported from the C++ core, and the Bevy front end. The plan, the rules of the port and what is done
-are in [`docs/RUST_REWRITE.md`](../docs/RUST_REWRITE.md).
+The game's code: the core, ported from the C++ core in `Converter/`, and the Bevy front end.
+How the port is done and checked is in [docs/RUST_REWRITE.md](../docs/RUST_REWRITE.md); the
+front end's plan is in [docs/BEVY_FRONT_END.md](../docs/BEVY_FRONT_END.md).
 
-| Crate | What |
+| Crate | Purpose |
 |---|---|
-| `noolith-data` | X-Ray's formats and game rules: the port of `Converter/NoolithData`. The standard library, [`rustb-vorbis`](https://github.com/OctoKeights/rustb-vorbis) (the Ogg Vorbis decoder) and [`rustbcx`](https://github.com/OctoKeights/rustbcx) (texture block compression, which the texture enhancer needs: the port of bc7enc_rdo, the C++ library in `Converter/NoolithData/third_party`), and, for the videos, [`theora_nrp`](https://github.com/OctoKeights/theora_nrp) (the Theora video decoder: the port of libtheora's decoder) and [`ogg_nrp`](https://github.com/OctoKeights/ogg_nrp) (the Ogg container under it: the port of libogg), the two C libraries the C++ plays the games' videos with; all four Sam's own ports, downloaded by cargo on the first build; nothing else |
-| `noolith-converter` | The converter's command line (`NoolithConverter`): finds the installed games, lists, checks and unpacks their files, and converts an install. The port of `Converter/NoolithConverter`, with the same commands, output and exit codes |
-| `noolith-script` | The script engine: LuaJIT through its C interface. Needs `NOOLITH_LUAJIT_LIB_DIR` (the folder with LuaJIT's static library); builds empty without it |
-| `noolith-parity` | Prints what the Rust port makes of a game file, to compare with the C++ (`parity.sh`) |
-| `noolith-game` | What Unreal's Noolith module did in plain C++, for the Bevy front end: the game shell (progress, settings, installs and converting, the converted games and levels), then more as the port goes on. The standard library and `noolith-data` only |
-| `noolith-ffi` | The C interface Unreal was to use (stage 7, stopped): its logic moves into the crates above as the Bevy port needs it, then it goes |
-| `noolith-bevy` | The game: Bevy draws and plays what the core works out. A workspace of its own, since Bevy comes from crates.io ([`docs/BEVY_FRONT_END.md`](../docs/BEVY_FRONT_END.md)) |
+| `noolith-data` | X-Ray's formats, configs and game rules: the port of `Converter/NoolithData` |
+| `noolith-game` | The game's own logic for the front end: settings and installs, the level's contents, the player's movement, bullets, health and the scripts' sounds |
+| `noolith-script` | The script engine: LuaJIT running the games' Lua scripts, with the A-Life simulation |
+| `noolith-converter` | The converter's command line (`NoolithConverter`), with the C++ one's commands, output and exit codes |
+| `noolith-parity` | Prints what the Rust makes of a game file, to compare with the C++ (`parity.sh`) |
+| `noolith-ffi` | The C interface built for the Unreal version; its logic is moving into the crates above, and it will then be removed |
+| `noolith-bevy` | The game itself, on Bevy: a workspace of its own, as Bevy comes from crates.io |
+
+`noolith-data` uses no third-party crates: only the standard library and these ports, each in
+a repository of its own and fetched by Cargo on the first build:
+
+| Crate | A port of |
+|---|---|
+| [rustb-vorbis](https://github.com/OctoKeights/rustb-vorbis) | stb_vorbis, the Ogg Vorbis decoder |
+| [rustbcx](https://github.com/OctoKeights/rustbcx) | bc7enc_rdo, texture block compression |
+| [theora_nrp](https://github.com/OctoKeights/theora_nrp) | libtheora's decoder, for the games' videos |
+| [ogg_nrp](https://github.com/OctoKeights/ogg_nrp) | libogg, the container under it |
+
+## Building and checking
+
+From this folder:
 
 ```
 cargo test
 ./parity.sh <C++ build folder> <game folder>...
 ```
+
+`noolith-script` needs LuaJIT: set `NOOLITH_LUAJIT_LIB_DIR` to the folder with its static
+library, or it builds without the engine. The game (`noolith-bevy`) builds LuaJIT itself on
+Windows; run Cargo from its folder for it.

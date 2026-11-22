@@ -27,7 +27,8 @@
   8. particles;
   9. tools.
 
-  After that, the games' own gaps below.
+  As of 22 November 2026, stages 1 to 6 are done or nearly so, and stage 7 is next. After
+  stage 9, the games' own gaps below.
 
 ## What the Unreal version had (to 19 November 2026)
 
@@ -74,7 +75,7 @@ C++. Its Unreal part is on the branch `unreal-last`, and is to be ported to Bevy
 
 ## Notes
 
-- **Where NPCs come from:** Call of Pripyat's `level.spawn` and `all.spawn` have no NPCs: its scripts start them (the simulation's start positions, then smart terrains respawning). The A-Life simulation runs those scripts now; without it (`noolith.ALife 0`, or a game converted without its scripts) Noolith places the start positions itself.
+- **Where NPCs come from:** Call of Pripyat's `level.spawn` and `all.spawn` have no NPCs: its scripts start them (the simulation's start positions, then smart terrains respawning). The A-Life simulation runs those scripts; without it (the A-Life setting off, or a game converted without its scripts) the Bevy version has no people on the level yet, where the Unreal version placed the start positions itself.
 - **Doors and lamps:** X-Ray's doors and hanging lamps move by physics (bone joints from the model's IK data), not by motions; their spawn data names the bones held still (a door's frame, a lamp's hook).
 
 ## After the port: what the games still need
@@ -84,9 +85,8 @@ up with what Unreal had; the core's parts of them can go ahead before.
 
 The order follows `docs/PLAYTHROUGH_GAPS.md` (what a playthrough of each game needs, in the order a player meets it): the trade window and the deal, saving the simulation with the scripts' state, info portions and tasks, level changes that keep them; then people acting (movement on scheme paths, animations, sight, combat).
 
-1. AI (`docs/ALIFE_SCRIPT_PORT.md`, step 5): the movement manager on the paths the logic schemes ask for, the script animations and sight in Unreal, memory and sight, combat. Scripts: the engine firing the `set_callback` callbacks (items taken and dropped, tasks, trade) as those parts come; the post-process effectors the scripts ask for drawn.
-2. Physics: game materials on the bodies (friction, bounce, impact sounds), items lying in the level, breakable objects.
-3. Assets not imported yet:
-   - weapon sounds and sound sets;
+1. AI (`docs/ALIFE_SCRIPT_PORT.md`, step 5): the movement manager on the paths the logic schemes ask for, the script animations and sight in the game, memory and sight, combat. Scripts: the engine firing the `set_callback` callbacks (items taken and dropped, tasks, trade) as those parts come.
+2. Physics: game materials on the bodies (friction, bounce, impact sounds), breakable objects.
+3. Assets not used yet:
    - wallmark and decal shaders;
-   - `level.hom`/`level.som`;
+   - `level.hom`/`level.som`.
