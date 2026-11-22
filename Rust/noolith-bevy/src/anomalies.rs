@@ -409,6 +409,9 @@ fn gather(
             .or_default()
             .push(index);
     }
+    // What has gone (despawned, or off the level) is forgotten.
+    let by_id = &anomalies.by_id;
+    anomalies.ids.retain(|_, id| by_id.contains_key(id));
 }
 
 /// A frame of every zone (`Tick`, `Apply` for the player): what it does to
