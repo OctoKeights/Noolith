@@ -158,6 +158,11 @@ pub fn to_utf8(text: &[u8]) -> String {
     }
 }
 
+/// Returns a game string (bytes as chars) as Unicode text (`ToUtf8`).
+pub fn game_to_utf8(text: &str) -> String {
+    to_utf8(&to_game_bytes(text))
+}
+
 /// Reads a number's text the way C's conversions do: a byte at a time, from
 /// after the white space it starts with. Lookahead is a copy of the scanner
 /// that is kept if what it read was part of the number.

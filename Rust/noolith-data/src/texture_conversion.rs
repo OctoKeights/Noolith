@@ -15,11 +15,11 @@
 
 use crate::file_io::{WriteError, write_file_atomic};
 use crate::game_install::Edition;
-use crate::json::{json_escape, merge_index_entries};
+use crate::json::{json_escape, write_index};
 use crate::ltx::Ltx;
 use crate::parallel::parallel_map;
 use crate::paths::{normalize_game_path, path_from_utf8, wildcard_match};
-use crate::text::{format_g, from_game_bytes, strtof, to_game_bytes, to_utf8};
+use crate::text::{format_g, from_game_bytes, game_to_utf8, strtof, to_utf8};
 use crate::texture::{
     DdsError, NTEX_VERSION, TextureImage, TextureKind, TextureParams, TextureRole,
     guess_texture_role, is_srgb_role, read_dds, read_thm, write_ntex,
@@ -168,11 +168,6 @@ fn key_from_texture_name(name: &str) -> String {
 
 fn format_float(v: f32) -> String {
     format_g(f64::from(v), 6)
-}
-
-/// Returns a game string (bytes as chars) as Unicode text (`ToUtf8`).
-fn game_to_utf8(text: &str) -> String {
-    to_utf8(&to_game_bytes(text))
 }
 
 /// Reads a textures.ltx file (\[association\] for detail textures, and
@@ -393,31 +388,6 @@ fn index_entry(c: &Converted, params: &ParamsIndex) -> String {
     json
 }
 
-/// Writes textures.json: the format, version, game and edition, and the
-/// entries by key.
-fn write_textures_index(
-    path: &Path,
-    vfs: &Vfs,
-    entries: &BTreeMap<String, String>,
-) -> Result<(), WriteError> {
-    let g = vfs.install();
-    let edition = if g.edition == Edition::Enhanced {
-        "enhanced"
-    } else {
-        "original"
-    };
-    let mut json = format!(
-        "{{\n  \"format\": \"noolith-textures\",\n  \"version\": {NTEX_VERSION},\n  \"game\": \"{}\",\n  \"edition\": \"{edition}\",\n  \"textures\": {{",
-        g.game.short(),
-    );
-    for (i, (key, entry)) in entries.iter().enumerate() {
-        let separator = if i == 0 { "\n" } else { ",\n" };
-        let _ = write!(json, "{separator}    \"{}\": {entry}", json_escape(key));
-    }
-    json += "\n  }\n}\n";
-    write_file_atomic(path, json.as_bytes())
-}
-
 /// Converts the textures of an install that match `options.pattern` into
 /// `out_root`. A texture that cannot be converted is counted and named in the
 /// report. What stops the whole run (a parameter file that cannot be read, or
@@ -483,22 +453,29 @@ pub fn convert_textures(
         }
     }
     report.enhanced = enhanced.into_inner();
-    let mut entries: BTreeMap<String, String> = index
+    let entries: BTreeMap<String, String> = index
         .iter()
         .map(|(key, c)| (game_to_utf8(key), index_entry(c, &params)))
         .collect();
-    // A run limited to a pattern keeps the other textures of the existing index.
-    let index_path = out_root.join("textures.json");
-    if options.pattern != "*" && options.pattern != "*.dds" {
-        merge_index_entries(
-            &index_path,
-            "noolith-textures",
-            f64::from(NTEX_VERSION),
-            "textures",
-            &mut entries,
-        );
-    }
-    write_textures_index(&index_path, vfs, &entries)?;
+    let g = vfs.install();
+    let edition = if g.edition == Edition::Enhanced {
+        "enhanced"
+    } else {
+        "original"
+    };
+    let extra = format!(
+        "  \"game\": \"{}\",\n  \"edition\": \"{edition}\",\n",
+        g.game.short()
+    );
+    write_index(
+        &out_root.join("textures.json"),
+        "noolith-textures",
+        f64::from(NTEX_VERSION),
+        &extra,
+        "textures",
+        entries,
+        options.pattern != "*" && options.pattern != "*.dds",
+    )?;
     Ok(report)
 }
 

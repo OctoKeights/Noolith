@@ -2,10 +2,14 @@
 //! what the C++ used of `std::filesystem::path` and `NoolithData/Paths.h` for
 //! the paths of the player's disk.
 
-use crate::text::lower;
 use std::cmp::Ordering;
 use std::ffi::OsStr;
 use std::path::{Component, Path, PathBuf};
+
+/// Returns `path` with `'\\'` replaced by `'/'`.
+pub fn slashes(path: &str) -> String {
+    path.replace('\\', "/")
+}
 
 /// Returns a disk path as text (`PathToUtf8`). A name that isn't Unicode loses
 /// what can't be shown.
@@ -13,19 +17,15 @@ pub fn path_to_utf8(path: &Path) -> String {
     path.to_string_lossy().into_owned()
 }
 
-/// Returns a disk path from text (`PathFromUtf8`), given as a game string: the
-/// bytes of the name, each as a char. Where the system's names are bytes, they
-/// are those bytes. Elsewhere, what isn't UTF-8 in them is replaced.
+/// Returns a disk path from text (`PathFromUtf8`): a game string's bytes are
+/// decoded as UTF-8 or Windows-1251 so converted files match the UTF-8 names
+/// written into the JSON indices on every platform, while a string already in
+/// Unicode is kept as it is.
 pub fn path_from_utf8(text: &str) -> PathBuf {
-    let bytes = crate::text::to_game_bytes(text);
-    #[cfg(unix)]
-    {
-        use std::os::unix::ffi::OsStringExt;
-        PathBuf::from(std::ffi::OsString::from_vec(bytes))
-    }
-    #[cfg(not(unix))]
-    {
-        PathBuf::from(String::from_utf8_lossy(&bytes).into_owned())
+    if text.chars().any(|c| (c as u32) >= 256) {
+        PathBuf::from(text)
+    } else {
+        PathBuf::from(crate::text::to_utf8(&crate::text::to_game_bytes(text)))
     }
 }
 
@@ -110,9 +110,25 @@ pub fn lexically_relative(path: &Path, base: &Path) -> PathBuf {
     out
 }
 
-/// Lower-cases and converts '/' to '\\', as the games name their files.
+/// Lower-cases (ASCII and Windows-1251 Cyrillic, as X-Ray's `xr_strlwr` does)
+/// and converts '/' to '\\', as the games name their files.
 pub fn normalize_game_path(path: &str) -> String {
-    lower(path).replace('/', "\\")
+    let mut out = String::with_capacity(path.len());
+    for c in path.chars() {
+        let code = c as u32;
+        if c == '/' {
+            out.push('\\');
+        } else if matches!(code, 0x41..=0x5A | 0xC0..=0xDF) {
+            out.push(char::from((code as u8) + 0x20));
+        } else if code == 0xA8 {
+            out.push(char::from(0xB8));
+        } else if code >= 256 {
+            out.extend(c.to_lowercase());
+        } else {
+            out.push(c);
+        }
+    }
+    out
 }
 
 /// A wildcard match in any case, supporting '*' and '?'. '*' also matches '\\'.
@@ -197,5 +213,15 @@ mod tests {
             lexically_relative(Path::new("a"), Path::new("../b")),
             Path::new("a")
         ); // as the standard has it
+        // Windows-1251 Cyrillic game strings decode to UTF-8 paths and lowercase in
+        // game paths (`Ё` 0xA8 -> `ё` 0xB8, `А..Я` 0xC0..0xDF -> `а..я` 0xE0..0xFF).
+        let cp1251_upper = crate::text::from_game_bytes(&[0xA8, 0xC0, 0xDF, b'/', b'X']);
+        let cp1251_lower = crate::text::from_game_bytes(&[0xB8, 0xE0, 0xFF, b'\\', b'x']);
+        assert_eq!(normalize_game_path(&cp1251_upper), cp1251_lower);
+        assert_eq!(path_from_utf8(&cp1251_lower), Path::new("ёая\\x"));
+        assert_eq!(
+            path_from_utf8("C:/Игры/Noolith"),
+            Path::new("C:/Игры/Noolith")
+        );
     }
 }

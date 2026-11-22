@@ -705,8 +705,14 @@ impl Core {
     }
 }
 
-fn join(root: &str, file: Option<&str>) -> String {
-    format!("{}{}", root, file.unwrap_or("").replace('\\', "/"))
+fn join(root: &str, alias: Option<&str>, file: Option<&str>) -> String {
+    let relative = file.unwrap_or("").replace('\\', "/");
+    let relative = if alias == Some("$game_saves$") {
+        relative
+    } else {
+        noolith_data::paths::normalize_game_path(&relative).replace('\\', "/")
+    };
+    format!("{root}{relative}")
 }
 
 /// Returns the name the converter gave a file of the game
@@ -792,7 +798,10 @@ fn register_file_system(lua: &mut Lua) -> Result<(), String> {
                     ));
                     None
                 } else {
-                    core.fs_find(&join(&root, file.as_deref()), file.as_deref())
+                    core.fs_find(
+                        &join(&root, alias.as_deref(), file.as_deref()),
+                        file.as_deref(),
+                    )
                 }
             } else {
                 let path = text(s, 2);
@@ -814,7 +823,11 @@ fn register_file_system(lua: &mut Lua) -> Result<(), String> {
             // it.
             let Some(core) = s.core() else { return Ok(0) };
             let (alias, file) = (text(s, 2), text(s, 3));
-            let path = converted_name(&join(&core.fs_root(alias.as_deref()), file.as_deref()));
+            let path = converted_name(&join(
+                &core.fs_root(alias.as_deref()),
+                alias.as_deref(),
+                file.as_deref(),
+            ));
             push_text(s, &path)
         })
         .function("file_list_open_ex", |s| {
@@ -853,7 +866,7 @@ fn register_file_system(lua: &mut Lua) -> Result<(), String> {
             let mut root = core.fs_root(alias.as_deref());
             if !root.is_empty() && flags & 1 != 0 {
                 if let Some(folder) = folder.filter(|folder| !folder.is_empty()) {
-                    root = format!("{}/", join(&root, Some(&folder)));
+                    root = format!("{}/", join(&root, alias.as_deref(), Some(&folder)));
                 }
                 for f in list_saved_games(Path::new(&root), "*") {
                     list.names.push(if flags & 4 != 0 {
@@ -875,7 +888,7 @@ fn register_file_system(lua: &mut Lua) -> Result<(), String> {
                 if alias.as_deref() != Some("$game_saves$") || file.is_empty() {
                     return Ok(0);
                 }
-                join(&saves, Some(&file))
+                join(&saves, alias.as_deref(), Some(&file))
             } else {
                 let path = text(s, 2).unwrap_or_default().replace('\\', "/");
                 if !path.starts_with(&saves) {

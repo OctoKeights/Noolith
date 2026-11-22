@@ -145,6 +145,14 @@ pub struct LevelLight {
     pub direction: [f32; 3],
     /// In cm.
     pub range: f32,
+    /// Spot falloff exponent (`Flight::falloff`).
+    pub falloff: f32,
+    /// Constant, linear and quadratic attenuation (`Flight::attenuation0..2`).
+    pub attenuation: [f32; 3],
+    /// Inner spot cone angle in radians (`Flight::theta`).
+    pub theta: f32,
+    /// Outer spot cone angle in radians (`Flight::phi`).
+    pub phi: f32,
     /// The X-Ray light controller (light group) id.
     pub controller: u32,
 }
@@ -157,6 +165,10 @@ impl Default for LevelLight {
             position: [0.0; 3],
             direction: [0.0; 3],
             range: 0.0,
+            falloff: 0.0,
+            attenuation: [0.0; 3],
+            theta: 0.0,
+            phi: 0.0,
             controller: 0,
         }
     }
@@ -985,6 +997,10 @@ fn read_lights(mut lights: ByteReader) -> Result<Vec<LevelLight>, ReadError> {
         let pos = [e.f32()?, e.f32()?, e.f32()?];
         let direction = [e.f32()?, e.f32()?, e.f32()?];
         let range = e.f32()? * 100.0;
+        let falloff = e.f32()?;
+        let attenuation = [e.f32()?, e.f32()?, e.f32()?];
+        let theta = e.f32()?;
+        let phi = e.f32()?;
         let p = to_unreal(pos[0], pos[1], pos[2]);
         let d = to_unreal_dir(direction[0], direction[1], direction[2]);
         out.push(LevelLight {
@@ -993,6 +1009,10 @@ fn read_lights(mut lights: ByteReader) -> Result<Vec<LevelLight>, ReadError> {
             position: [p.x, p.y, p.z],
             direction: [d.x, d.y, d.z],
             range,
+            falloff,
+            attenuation,
+            theta,
+            phi,
             controller,
         });
     }
@@ -1195,13 +1215,17 @@ pub fn write_level(
     for (i, l) in level.lights.iter().enumerate() {
         let _ = write!(
             json,
-            "{}    {{\"type\": {}, \"color\": [{}], \"position\": [{}], \"direction\": [{}], \"range\": {}, \"controller\": {}}}",
+            "{}    {{\"type\": {}, \"color\": [{}], \"position\": [{}], \"direction\": [{}], \"range\": {}, \"falloff\": {}, \"attenuation\": [{}], \"theta\": {}, \"phi\": {}, \"controller\": {}}}",
             separator(i),
             l.light_type,
             float_list(&l.color),
             float_list(&l.position),
             float_list(&l.direction),
             format_g(f64::from(l.range), 6),
+            format_g(f64::from(l.falloff), 6),
+            float_list(&l.attenuation),
+            format_g(f64::from(l.theta), 6),
+            format_g(f64::from(l.phi), 6),
             l.controller
         );
     }
@@ -1313,6 +1337,10 @@ pub fn read_level_manifest(bytes: &[u8]) -> Result<LevelManifest, ManifestError>
             position: manifest_floats(light.find("position")),
             direction: manifest_floats(light.find("direction")),
             range: light.number_or("range", 0.0) as f32,
+            falloff: light.number_or("falloff", 0.0) as f32,
+            attenuation: manifest_floats(light.find("attenuation")),
+            theta: light.number_or("theta", 0.0) as f32,
+            phi: light.number_or("phi", 0.0) as f32,
             controller: light.number_or("controller", 0.0) as u32,
         })
         .collect();
@@ -1459,6 +1487,10 @@ mod tests {
                     position: [100.0, 200.0, 300.0],
                     direction: [0.0, 0.0, -1.0],
                     range: 1250.0,
+                    falloff: 1.0,
+                    attenuation: [1.0, 0.25, 0.0625],
+                    theta: 0.5,
+                    phi: 1.25,
                     controller: 4,
                 },
             ],

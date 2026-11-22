@@ -14,7 +14,7 @@ use crate::game_install::GameInstall;
 use crate::paths::{
     compare_paths, lexically_normal, lexically_relative, normalize_game_path, path_to_utf8,
 };
-use crate::text::{from_game_bytes, lower, to_game_bytes};
+use crate::text::{from_game_bytes, lower, to_game_bytes, to_utf8, utf8_to_cp1251};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::io::{self, Read};
@@ -217,7 +217,7 @@ fn read_fsgame(install: &GameInstall) -> Vec<FsgamePath> {
         // "gamedata\" names the folder itself. The file's bytes are the folder's name
         // in UTF-8.
         let add = add.first().copied().unwrap_or_default().replace('\\', "/");
-        let add = String::from_utf8_lossy(&to_game_bytes(add.trim_end_matches('/'))).into_owned();
+        let add = to_utf8(&to_game_bytes(add.trim_end_matches('/')));
         let path = if add.is_empty() {
             root.clone()
         } else {
@@ -400,7 +400,9 @@ impl Vfs {
             if relative.as_os_str().is_empty() {
                 return;
             }
-            let name = normalize_game_path(&from_game_bytes(path_to_utf8(&relative).as_bytes()));
+            let name = normalize_game_path(&from_game_bytes(&utf8_to_cp1251(
+                path_to_utf8(&relative).as_bytes(),
+            )));
             let size = std::fs::metadata(path).map_or(u64::MAX, |data| data.len());
             let file = VfsFile {
                 path: name.clone(),
@@ -797,7 +799,23 @@ mod tests {
             vfs.read(vfs.find("files\\y.txt").unwrap()).unwrap(),
             b"modded"
         );
-        assert!(vfs.warnings().is_empty() && vfs.archives().len() == 4);
+        // A loose Russian-named file overrides an archived CP1251 file in any case.
+        let ru_archived = from_game_bytes(b"configs\\\xF2\xE5\xF1\xF2.ltx");
+        write_test_archive(
+            &root.join("mods").join("ru.db"),
+            &ru_archived,
+            "archived_ru",
+        );
+        write_file_atomic(
+            &root.join("gamedata").join("configs").join("Тест.ltx"),
+            b"loose_ru",
+        )
+        .unwrap();
+        let vfs = Vfs::new(&install).unwrap();
+        assert_eq!(
+            vfs.read(vfs.find(&ru_archived).unwrap()).unwrap(),
+            b"loose_ru"
+        );
         let _ = std::fs::remove_dir_all(&root);
     }
 

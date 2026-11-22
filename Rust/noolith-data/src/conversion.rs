@@ -25,15 +25,15 @@ use crate::animation::{MotionError, XRAY_ANIMATION_FPS, read_motions, write_nani
 use crate::cpp::f64_to_u64;
 use crate::file_io::{WriteError, message, write_file_atomic};
 use crate::game_install::{Edition, GameInstall, identify_install};
-use crate::json::{json_escape, merge_index_entries, parse_json, read_text_file};
+use crate::json::{json_escape, parse_json, read_text_file, write_index};
 use crate::level::{LevelError, list_levels, read_level, write_level};
 use crate::mesh::{
     BlendMode, MATERIAL_ADDITIVE, MATERIAL_MODULATE, Mesh, MeshMaterial, write_glb, write_nmesh,
 };
 use crate::ogf::{BonePhysics, OgfError, OgfModelInfo, read_ogf, read_ogf_physics};
 use crate::parallel::{parallel_map, thread_count};
-use crate::paths::{path_from_utf8, path_to_utf8, wildcard_match};
-use crate::text::{format_g, to_game_bytes, to_utf8};
+use crate::paths::{path_from_utf8, path_to_utf8, slashes, wildcard_match};
+use crate::text::{format_g, game_to_utf8, to_utf8};
 use crate::texture_conversion::{TextureConversionOptions, TextureError, convert_textures};
 use crate::texture_enhance::GpuTextureFn;
 use crate::vfs::{Vfs, VfsError, VfsFile};
@@ -329,10 +329,6 @@ impl Default for DataStatus {
     }
 }
 
-fn slashes(s: &str) -> String {
-    s.replace('\\', "/")
-}
-
 fn replace_extension(path: &str, ext: &str) -> String {
     let dot = path.rfind('.');
     let slash = path.rfind(['\\', '/']);
@@ -341,11 +337,6 @@ fn replace_extension(path: &str, ext: &str) -> String {
         (Some(dot), Some(slash)) if dot < slash => format!("{path}{ext}"),
         (Some(dot), _) => format!("{}{ext}", &path[..dot]),
     }
-}
-
-/// Returns a game string (bytes as chars) as Unicode text (`ToUtf8`).
-fn game_to_utf8(text: &str) -> String {
-    to_utf8(&to_game_bytes(text))
 }
 
 /// Writes a number as a C++ stream writes a float or a double.
@@ -423,40 +414,6 @@ where
         .flatten()
         .filter(|(key, _)| !key.is_empty())
         .collect()
-}
-
-/// Writes `entries` as the members of an object, sorted by key, one per line
-/// and indented by four.
-fn write_members(json: &mut String, entries: &BTreeMap<String, String>) {
-    for (i, (key, entry)) in entries.iter().enumerate() {
-        let separator = if i == 0 { "\n" } else { ",\n" };
-        // Writing to a String can't fail.
-        let _ = write!(json, "{separator}    \"{}\": {entry}", json_escape(key));
-    }
-}
-
-/// Writes an index file: `{"format", "version", <extra members>, "<member>":
-/// {key: entry, ...}}`, with the entries sorted by key. A run limited to a
-/// pattern keeps the entries of the existing file that it didn't redo.
-fn write_index(
-    path: &Path,
-    format: &str,
-    version: f64,
-    extra_members: &str,
-    member: &str,
-    mut entries: BTreeMap<String, String>,
-    merge_existing: bool,
-) -> Result<(), WriteError> {
-    if merge_existing {
-        merge_index_entries(path, format, version, member, &mut entries);
-    }
-    let mut json = format!(
-        "{{\n  \"format\": \"{format}\",\n  \"version\": {},\n{extra_members}  \"{member}\": {{",
-        number(version)
-    );
-    write_members(&mut json, &entries);
-    json += "\n  }\n}\n";
-    write_file_atomic(path, json.as_bytes())
 }
 
 fn blend_name(m: &MeshMaterial) -> &'static str {
@@ -746,15 +703,13 @@ fn model_entry(rel: &str, mesh: &Mesh, info: &OgfModelInfo) -> String {
     j
 }
 
-/// Converts a model to .nmesh (and .glb, if asked), and returns the bytes
-/// written and its index entry.
-fn convert_model(
-    vfs: &Vfs,
+fn convert_model_bytes(
+    raw: &[u8],
     f: &VfsFile,
     out_root: &Path,
     options: &ConversionOptions,
 ) -> Result<(u64, Option<IndexEntry>), ConvertError> {
-    let (mesh, info) = read_ogf(&vfs.read(f)?)?;
+    let (mesh, info) = read_ogf(raw)?;
     let rel = slashes(&replace_extension(&f.path, ""));
     let nmesh = write_nmesh(&mesh);
     write_file_atomic(
@@ -769,6 +724,18 @@ fn convert_model(
     }
     let entry = model_entry(&rel, &mesh, &info);
     Ok((bytes, Some((game_to_utf8(&rel), entry))))
+}
+
+/// Converts a model to .nmesh (and .glb, if asked), and returns the bytes
+/// written and its index entry.
+fn convert_model(
+    vfs: &Vfs,
+    f: &VfsFile,
+    out_root: &Path,
+    options: &ConversionOptions,
+) -> Result<(u64, Option<IndexEntry>), ConvertError> {
+    let raw = vfs.read(f)?;
+    convert_model_bytes(&raw, f, out_root, options)
 }
 
 pub fn convert_models(
@@ -935,14 +902,11 @@ fn bone_physics_entry(p: &BonePhysics) -> String {
     j
 }
 
-/// Reads a model's bones' physics, and returns the bytes read and its index
-/// entry (none for a model without a skeleton).
-fn convert_model_physics(
-    vfs: &Vfs,
+fn convert_physics_bytes(
+    data: &[u8],
     f: &VfsFile,
 ) -> Result<(u64, Option<IndexEntry>), ConvertError> {
-    let data = vfs.read(f)?;
-    let bones = read_ogf_physics(&data)?;
+    let bones = read_ogf_physics(data)?;
     if bones.is_empty() {
         return Ok((data.len() as u64, None));
     }
@@ -955,6 +919,106 @@ fn convert_model_physics(
         data.len() as u64,
         Some((key, format!("[{}]", entries.join(",")))),
     ))
+}
+
+/// Reads a model's bones' physics, and returns the bytes read and its index
+/// entry (none for a model without a skeleton).
+fn convert_model_physics(
+    vfs: &Vfs,
+    f: &VfsFile,
+) -> Result<(u64, Option<IndexEntry>), ConvertError> {
+    let data = vfs.read(f)?;
+    convert_physics_bytes(&data, f)
+}
+
+fn record_outcome(
+    report: &mut StepReport,
+    outcome: Result<(u64, Option<IndexEntry>), String>,
+) -> Option<IndexEntry> {
+    match outcome {
+        Ok((bytes, entry)) => {
+            report.converted += 1;
+            report.bytes_out += bytes;
+            entry
+        }
+        Err(error) => {
+            report.failed += 1;
+            report.errors.push(error);
+            None
+        }
+    }
+}
+
+/// Converts models and their physics in a single pass over the `.ogf` files so
+/// each archive entry is read and decompressed once.
+fn convert_models_and_physics(
+    vfs: &Vfs,
+    out_root: &Path,
+    options: &ConversionOptions,
+) -> Result<(StepReport, StepReport), ConvertError> {
+    let files = matching(
+        vfs,
+        &["meshes\\*.ogf", "levels\\*\\meshes\\*.ogf"],
+        &options.pattern,
+    );
+    let done = AtomicUsize::new(0);
+    let shared = Mutex::new((StepReport::default(), StepReport::default()));
+    let pairs = parallel_map(files.len(), options.threads, |i| {
+        let f = files[i];
+        let fail = |e: ConvertError| format!("{}: {e}", f.path);
+        let (model_res, phys_res) = match vfs.read(f) {
+            Ok(raw) => (
+                convert_model_bytes(&raw, f, out_root, options).map_err(fail),
+                convert_physics_bytes(&raw, f).map_err(fail),
+            ),
+            Err(error) => {
+                let text = format!("{}: {error}", f.path);
+                (Err(text.clone()), Err(text))
+            }
+        };
+        let mut reports = lock(&shared);
+        let m = record_outcome(&mut reports.0, model_res);
+        let p = record_outcome(&mut reports.1, phys_res);
+        let n = done.fetch_add(1, atomic::Ordering::SeqCst) + 1;
+        if let Some(progress) = options.progress {
+            progress("models", n, files.len());
+        }
+        (m, p)
+    });
+    let (mut models_report, mut physics_report) =
+        shared.into_inner().unwrap_or_else(PoisonError::into_inner);
+    models_report.errors.sort();
+    physics_report.errors.sort();
+    let mut model_entries = BTreeMap::new();
+    let mut physics_entries = BTreeMap::new();
+    for (m, p) in pairs {
+        if let Some((k, v)) = m.filter(|(k, _)| !k.is_empty()) {
+            model_entries.insert(k, v);
+        }
+        if let Some((k, v)) = p.filter(|(k, _)| !k.is_empty()) {
+            physics_entries.insert(k, v);
+        }
+    }
+    let merge = !all_files(options);
+    write_index(
+        &out_root.join("models.json"),
+        "noolith-models",
+        1.0,
+        "",
+        "models",
+        model_entries,
+        merge,
+    )?;
+    write_index(
+        &out_root.join("physics.json"),
+        "noolith-physics",
+        f64::from(PHYSICS_VERSION),
+        "",
+        "models",
+        physics_entries,
+        merge,
+    )?;
+    Ok((models_report, physics_report))
 }
 
 /// Writes physics.json: for every skeleton model, its bones' shapes, joints and
@@ -1158,6 +1222,13 @@ pub fn convert_install(
         let textures = convert_texture_step(vfs, out_root, options)?;
         run.record(STEP_TEXTURES, textures)?;
     }
+    let both_ogf = (options.steps & (STEP_MODELS | STEP_PHYSICS)) == (STEP_MODELS | STEP_PHYSICS);
+    let mut pending_physics = None;
+    if both_ogf {
+        let (models, physics) = convert_models_and_physics(vfs, out_root, options)?;
+        run.record(STEP_MODELS, models)?;
+        pending_physics = Some(physics);
+    }
     type Step = fn(&Vfs, &Path, &ConversionOptions) -> Result<StepReport, ConvertError>;
     let steps: [(u32, Step); 6] = [
         (STEP_MODELS, convert_models),
@@ -1168,6 +1239,15 @@ pub fn convert_install(
         (STEP_COPY, copy_raw),
     ];
     for (step, convert) in steps {
+        if both_ogf && step == STEP_MODELS {
+            continue;
+        }
+        if step == STEP_PHYSICS
+            && let Some(physics) = pending_physics.take()
+        {
+            run.record(STEP_PHYSICS, physics)?;
+            continue;
+        }
         if options.steps & step != 0 {
             run.record(step, convert(vfs, out_root, options)?)?;
         }

@@ -154,9 +154,7 @@ impl IniFiles for FileSystem {
     }
 }
 
-fn slashes(s: &str) -> String {
-    s.replace('\\', "/")
-}
+use crate::paths::slashes;
 
 /// A wildcard match with '*' and '?' only, in any case.
 fn wildcard_match(mask: &str, name: &str) -> bool {

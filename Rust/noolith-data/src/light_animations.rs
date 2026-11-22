@@ -117,7 +117,8 @@ impl LightAnimationLibrary {
             return Ok(None);
         };
         let mut items = Vec::new();
-        for item in (0u32..).map_while(|id| list.chunk(id)) {
+        let by_id = list.chunk_map();
+        for item in (0u32..).map_while(|id| by_id.get(&id).copied()) {
             let mut animation = LightAnimation::default();
             if let Some(mut common) = item.chunk(CHUNK_ITEM_COMMON) {
                 animation.name = lower(&common.string_z());

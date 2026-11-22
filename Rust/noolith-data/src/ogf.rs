@@ -498,7 +498,8 @@ fn read_visual(
             let Some(children) = r.chunk(OGF_CHILDREN) else {
                 return Ok(());
             };
-            for child in (0u32..).map_while(|id| children.chunk(id)) {
+            let by_id = children.chunk_map();
+            for child in (0u32..).map_while(|id| by_id.get(&id).copied()) {
                 read_visual(&child, out, info, depth + 1)?;
             }
         }

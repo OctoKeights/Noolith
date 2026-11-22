@@ -360,6 +360,33 @@ pub fn json_escape(text: &str) -> String {
     out
 }
 
+/// Writes an index file: `{"format", "version", <extra_members>, "<member>":
+/// {key: entry, ...}}`, with the entries sorted by key. A run limited to a
+/// pattern keeps the entries of the existing file that it didn't redo.
+pub(crate) fn write_index(
+    path: &Path,
+    format: &str,
+    version: f64,
+    extra_members: &str,
+    member: &str,
+    mut entries: BTreeMap<String, String>,
+    merge_existing: bool,
+) -> Result<(), crate::file_io::WriteError> {
+    if merge_existing {
+        merge_index_entries(path, format, version, member, &mut entries);
+    }
+    let mut json = format!(
+        "{{\n  \"format\": \"{format}\",\n  \"version\": {},\n{extra_members}  \"{member}\": {{",
+        crate::text::format_g(version, 6)
+    );
+    for (i, (key, entry)) in entries.iter().enumerate() {
+        let separator = if i == 0 { "\n" } else { ",\n" };
+        let _ = write!(json, "{separator}    \"{}\": {entry}", json_escape(key));
+    }
+    json += "\n  }\n}\n";
+    crate::file_io::write_file_atomic(path, json.as_bytes())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

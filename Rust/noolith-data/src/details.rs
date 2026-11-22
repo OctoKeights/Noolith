@@ -307,10 +307,11 @@ impl DetailData {
         self.size_z = header.u32()?;
 
         let objects = root.require_chunk(1, "details objects")?;
+        let by_id = objects.chunk_map();
         // Slots name objects with 6 bits, 0x3F meaning none, so only the first 63 can
         // be used.
         for i in 0..object_count.min(u32::from(EMPTY)) {
-            let object = match objects.chunk(i) {
+            let object = match by_id.get(&i).copied() {
                 Some(c) => read_object(c)?,
                 None => DetailObject::default(),
             };

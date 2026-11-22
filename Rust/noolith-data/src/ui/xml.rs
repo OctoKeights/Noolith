@@ -327,9 +327,7 @@ pub fn parse_xml(text: &str) -> Option<XmlNode> {
 /// game data root, with '/' ("configs/ui/ui_mm_main.xml").
 pub type XmlReadFile<'a> = dyn Fn(&str) -> Option<String> + 'a;
 
-fn slashes(path: &str) -> String {
-    path.replace('\\', "/")
-}
+use crate::paths::slashes;
 
 fn has_extension(file: &str) -> bool {
     match (file.rfind('.'), file.rfind(['/', '\\'])) {

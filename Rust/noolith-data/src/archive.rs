@@ -13,11 +13,13 @@
 //! Files inside are stored raw or LZO1X-compressed.
 
 use crate::compression::{XrKey, crc32, lzhuf_decompress, lzo1x_decompress, trivial_decrypt};
+use crate::paths::normalize_game_path;
 use crate::text::{from_game_bytes, lower};
 use std::fmt;
 use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
+#[cfg(not(any(unix, windows)))]
 use std::sync::{Mutex, PoisonError};
 
 /// Why an archive, or a file in it, could not be read. The messages are the
@@ -154,6 +156,9 @@ impl fmt::Display for TableEncoding {
 #[derive(Debug)]
 pub struct Archive {
     path: PathBuf,
+    #[cfg(any(unix, windows))]
+    file: File,
+    #[cfg(not(any(unix, windows)))]
     file: Mutex<File>,
     size: u64,
     header: String,
@@ -187,7 +192,7 @@ fn parse_record(record: &[u8]) -> Option<ArchiveEntry> {
     let (crc, rest) = split_u32(rest)?;
     let (name, offset) = rest.split_last_chunk::<4>()?;
     Some(ArchiveEntry {
-        name: lower(&from_game_bytes(name)).replace('/', "\\"),
+        name: normalize_game_path(&from_game_bytes(name)),
         size_real,
         size_compressed,
         crc,
@@ -330,6 +335,9 @@ impl Archive {
             .ok_or_else(|| ArchiveError::UnknownTable(path.to_path_buf()))?;
         Ok(Archive {
             path: path.to_path_buf(),
+            #[cfg(any(unix, windows))]
+            file,
+            #[cfg(not(any(unix, windows)))]
             file: Mutex::new(file),
             size,
             header,
@@ -397,16 +405,11 @@ impl Archive {
             });
         }
         let mut stored = vec![0u8; entry.size_compressed as usize];
-        {
-            // Every read seeks first, so a read that panicked leaves nothing behind.
-            let mut file = self.file.lock().unwrap_or_else(PoisonError::into_inner);
-            file.seek(SeekFrom::Start(u64::from(entry.offset)))
-                .and_then(|_| file.read_exact(&mut stored))
-                .map_err(|source| ArchiveError::ReadFile {
-                    name: entry.name.clone(),
-                    source,
-                })?;
-        }
+        self.read_exact_at(&mut stored, u64::from(entry.offset))
+            .map_err(|source| ArchiveError::ReadFile {
+                name: entry.name.clone(),
+                source,
+            })?;
         let data = if entry.size_compressed == entry.size_real {
             stored
         } else {
@@ -418,6 +421,37 @@ impl Archive {
         };
         let crc_matches = crc32(&data) == entry.crc;
         Ok(FileData { data, crc_matches })
+    }
+
+    /// Reads `buf.len()` bytes starting at `offset` without serializing concurrent
+    /// readers on platforms with positional file reads.
+    fn read_exact_at(&self, buf: &mut [u8], offset: u64) -> io::Result<()> {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::FileExt;
+            self.file.read_exact_at(buf, offset)
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::FileExt;
+            let mut rest = buf;
+            let mut at = offset;
+            while !rest.is_empty() {
+                let n = self.file.seek_read(rest, at)?;
+                if n == 0 {
+                    return Err(io::Error::from(io::ErrorKind::UnexpectedEof));
+                }
+                rest = &mut rest[n..];
+                at += n as u64;
+            }
+            Ok(())
+        }
+        #[cfg(not(any(unix, windows)))]
+        {
+            let mut file = self.file.lock().unwrap_or_else(PoisonError::into_inner);
+            file.seek(SeekFrom::Start(offset))?;
+            file.read_exact(buf)
+        }
     }
 }
 

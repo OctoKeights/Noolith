@@ -4,6 +4,7 @@
 //! level files and many other X-Ray formats.
 
 use crate::text::from_game_bytes;
+use std::collections::HashMap;
 use std::fmt;
 
 /// A value stored little-endian in a game file.
@@ -229,6 +230,16 @@ impl<'a> ByteReader<'a> {
     /// flagged compressed (which these lists never hold).
     pub fn chunks_with_ids(&self) -> impl Iterator<Item = (u32, ByteReader<'a>)> + use<'a> {
         self.chunks().filter(|&(id, _)| id & COMPRESSED == 0)
+    }
+
+    /// Indexes the first chunk of each id (ignoring the compressed bit) in a
+    /// single pass, so numbered chunk lists don't rescan from the start.
+    pub fn chunk_map(&self) -> HashMap<u32, ByteReader<'a>> {
+        let mut by_id = HashMap::new();
+        for (chunk_id, chunk) in self.chunks() {
+            by_id.entry(chunk_id & !COMPRESSED).or_insert(chunk);
+        }
+        by_id
     }
 
     pub fn require_chunk(&self, id: u32, what: &str) -> Result<ByteReader<'a>, ReadError> {
