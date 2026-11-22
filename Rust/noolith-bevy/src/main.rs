@@ -36,6 +36,7 @@ mod exposure;
 mod fog;
 mod game;
 mod game_menu;
+mod game_ui;
 mod grass;
 mod hands;
 mod items;
@@ -82,6 +83,7 @@ use exposure::ExposurePlugin;
 use fog::FogPlugin;
 use game::{GamePlugin, StartWeapon};
 use game_menu::GameMenuPlugin;
+use game_ui::GameUiPlugin;
 use grass::GrassPlugin;
 use hands::HandsPlugin;
 use items::ItemsPlugin;
@@ -354,6 +356,7 @@ fn main() -> AppExit {
         .insert_resource(StartTorch(options.torch))
         .add_plugins((
             GamePlugin,
+            GameUiPlugin,
             HandsPlugin,
             BulletsPlugin,
             ItemsPlugin,
