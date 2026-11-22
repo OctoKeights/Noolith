@@ -37,6 +37,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use avian3d::prelude::{ComputedMass, GravityScale, LinearVelocity, Position};
+use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 use bevy::solari::prelude::RaytracingMesh3d;
 
@@ -53,6 +54,7 @@ use crate::items::{self, LyingItem, Throwing};
 use crate::lamps;
 use crate::level::{self, LevelPart, LevelZones, Rendering};
 use crate::loading::LevelChoice;
+use crate::materials::DrawSettings;
 use crate::models::{self, AnimatedModel, Animates, ModelAssets, Placing, RuntimeModels};
 use crate::people::{Flesh, Hurt, Standing};
 use crate::physics::{Loose, RuntimeDrawing};
@@ -100,18 +102,20 @@ struct Anomaly {
     idle_owner: Option<Entity>,
     idle_light: Option<ZoneLight>,
     blowout_light: Option<ZoneLight>,
-    /// A visual zone's model.
+    /// A visual zone's model, and its name and place so it can be read off
+    /// the main thread and remade when the drawing settings change.
     model: Option<Entity>,
-    /// Its model's name and place while it's being read.
-    model_wanted: Option<(String, Transform)>,
+    visual: Option<(String, Transform)>,
+    model_pending: bool,
 }
 
 /// A zone's light: a point light, or a glowing ball under Solari; where it
-/// is, and the ball's glow, as last set.
+/// is, its size, and the ball's glow, as last set.
 struct ZoneLight {
     entity: Entity,
     glow: Option<Handle<StandardMaterial>>,
     at: Vec3,
+    size: f32,
     emissive: LinearRgba,
 }
 
@@ -154,6 +158,8 @@ struct Anomalies {
     lifted: HashMap<u32, Lift>,
     /// The game's bone physics, read the first time an artefact is thrown.
     physics: Option<Option<Arc<PhysicsLibrary>>>,
+    /// What the visual zones' models were last drawn with.
+    drawn_with: Option<DrawSettings>,
 }
 
 /// What the zones did in a frame to what isn't the player.
@@ -206,15 +212,31 @@ fn set_up(
     mut library: ResMut<RuntimeModels>,
     mut assets: ModelAssets,
 ) {
-    // The visual zones' models, as each is read on a worker thread.
+    // The visual zones' models, as each is read on a worker thread (and again
+    // when the drawing settings change).
     let settings = level::draw_settings(&shell, *rendering);
+    if anomalies.drawn_with != Some(settings) {
+        for anomaly in &mut anomalies.zones {
+            if let Some(model) = anomaly.model.take() {
+                commands.entity(model).try_despawn();
+            }
+            anomaly.model_pending = anomaly.visual.is_some();
+        }
+        anomalies.drawn_with = Some(settings);
+    }
     for anomaly in &mut anomalies.zones {
+        if !anomaly.model_pending {
+            continue;
+        }
         let Some((visual, place)) = anomaly
-            .model_wanted
-            .take_if(|(visual, _)| library.ask(&choice.game_dir, visual, "anomaly model"))
+            .visual
+            .as_ref()
+            .filter(|(visual, _)| library.ask(&choice.game_dir, visual, "anomaly model"))
+            .cloned()
         else {
             continue;
         };
+        anomaly.model_pending = false;
         let Some(model) = library.get(&choice.game_dir, &visual, "anomaly model", &mut assets)
         else {
             continue;
@@ -262,7 +284,7 @@ fn set_up(
         }
         let entity = commands
             .spawn((
-                Transform::from_translation(space::xray_direction(zone.position())),
+                Transform::from_translation(space::from_xray_position(zone.position())),
                 Name::new(spawn.section.clone()),
                 DespawnOnExit(AppState::Playing),
             ))
@@ -275,7 +297,7 @@ fn set_up(
         );
         // A visual zone's model: asked for now, read off the main thread.
         let visual = &spawn.state.visual;
-        let model_wanted =
+        let visual =
             (!visual.is_empty()).then(|| (visual.clone(), space::instance(&spawn.transform)));
         anomalies.zones.push(Anomaly {
             zone,
@@ -285,7 +307,8 @@ fn set_up(
             idle_light: None,
             blowout_light: None,
             model: None,
-            model_wanted,
+            model_pending: visual.is_some(),
+            visual,
         });
     }
     info!("Noolith: {} anomalies", anomalies.zones.len());
@@ -414,6 +437,15 @@ fn gather(
     anomalies.ids.retain(|_, id| by_id.contains_key(id));
 }
 
+/// The assets and lights `shine` updates for the anomalies.
+#[derive(SystemParam)]
+struct ZoneLights<'w, 's> {
+    unit_ball: Option<Res<'w, lamps::UnitBall>>,
+    meshes: ResMut<'w, Assets<Mesh>>,
+    materials: ResMut<'w, Assets<StandardMaterial>>,
+    point_lights: Query<'w, 's, &'static mut PointLight>,
+}
+
 /// A frame of every zone (`Tick`, `Apply` for the player): what it does to
 /// the player is done now, what it does to the rest is noted for `apply`.
 #[allow(clippy::too_many_arguments)]
@@ -429,11 +461,7 @@ fn run(
     mut players: Query<&mut Player>,
     cameras: Query<&Transform, (With<Camera3d>, With<LevelPart>)>,
     mut sounds: MessageWriter<PlaySound>,
-    mut lights: (
-        ResMut<Assets<Mesh>>,
-        ResMut<Assets<StandardMaterial>>,
-        Query<&mut PointLight>,
-    ),
+    mut lights: ZoneLights,
 ) {
     let dt = time.delta_secs();
     let Anomalies {
@@ -830,11 +858,7 @@ fn shine(
     wanted: Option<([f32; 3], [f32; 3], f32)>,
     raster: bool,
     lamp_intensity: f32,
-    (meshes, materials, point_lights): &mut (
-        ResMut<Assets<Mesh>>,
-        ResMut<Assets<StandardMaterial>>,
-        Query<&mut PointLight>,
-    ),
+    lights: &mut ZoneLights,
 ) {
     let Some((at, colour, range)) = wanted.filter(|(_, colour, range)| {
         *range > 0.0 && colour.iter().fold(0.0f32, |a, &b| a.max(b)) > 1e-4
@@ -844,6 +868,12 @@ fn shine(
         }
         return;
     };
+    if let Some(on) = light
+        && on.glow.is_none() != raster
+    {
+        commands.entity(on.entity).try_despawn();
+        *light = None;
+    }
     let brightest = colour.iter().fold(0.0f32, |a, &b| a.max(b));
     let hue = Color::linear_rgb(
         colour[0] / brightest,
@@ -851,18 +881,22 @@ fn shine(
         colour[2] / brightest,
     );
     let lumens = lamps::lumens_of(brightest * lamp_intensity, range);
-    let at = space::xray_direction(at);
+    let at = space::from_xray_position(at);
     let size = (range * 0.02).clamp(0.05, 0.5);
     let area = 4.0 * 3f32.sqrt() * size * size;
     let emissive = (hue.to_linear() * (lumens / (std::f32::consts::PI * area))).with_alpha(1.0);
     match light {
         Some(on) => {
             // Only what changed: a moved ball or a new glow is traced again.
-            if on.at != at {
+            if on.at != at || (!raster && on.size != size) {
                 on.at = at;
-                commands
-                    .entity(on.entity)
-                    .insert(Transform::from_translation(at));
+                on.size = size;
+                let transform = if raster {
+                    Transform::from_translation(at)
+                } else {
+                    Transform::from_translation(at).with_scale(Vec3::splat(size))
+                };
+                commands.entity(on.entity).insert(transform);
             }
             match &on.glow {
                 Some(glow) => {
@@ -870,14 +904,14 @@ fn shine(
                         .abs()
                         .max_element();
                     if change > on.emissive.to_vec3().max_element() * 0.01
-                        && let Some(mut material) = materials.get_mut(glow)
+                        && let Some(mut material) = lights.materials.get_mut(glow)
                     {
                         material.emissive = emissive;
                         on.emissive = emissive;
                     }
                 }
                 None => {
-                    if let Ok(mut point) = point_lights.get_mut(on.entity) {
+                    if let Ok(mut point) = lights.point_lights.get_mut(on.entity) {
                         point.color = hue;
                         point.intensity = lumens;
                         point.range = range;
@@ -904,22 +938,29 @@ fn shine(
                 entity,
                 glow: None,
                 at,
+                size,
                 emissive,
             });
         }
         None => {
             // Solari has no point lights: a glowing ball, traced and not
             // drawn, as the level's lamps.
-            let glow = materials.add(StandardMaterial {
+            let glow = lights.materials.add(StandardMaterial {
                 base_color: Color::BLACK,
                 emissive,
+                perceptual_roughness: 1.0,
+                reflectance: 0.0,
                 ..default()
             });
+            let ball = lights.unit_ball.as_ref().map_or_else(
+                || lights.meshes.add(lamps::octahedron(1.0)),
+                |b| b.0.clone(),
+            );
             let entity = commands
                 .spawn((
-                    RaytracingMesh3d(meshes.add(lamps::octahedron(size))),
+                    RaytracingMesh3d(ball),
                     MeshMaterial3d(glow.clone()),
-                    Transform::from_translation(at),
+                    Transform::from_translation(at).with_scale(Vec3::splat(size)),
                     DespawnOnExit(AppState::Playing),
                 ))
                 .id();
@@ -927,6 +968,7 @@ fn shine(
                 entity,
                 glow: Some(glow),
                 at,
+                size,
                 emissive,
             });
         }

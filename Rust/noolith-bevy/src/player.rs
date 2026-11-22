@@ -410,7 +410,7 @@ fn move_player(
             }
         }
     };
-    let xray = |v: Vec3| space::xray_direction(v.to_array()).to_array();
+    let xray = space::to_xray_direction;
 
     if player.rules.flying || !player.rules.on_ground {
         let velocity = space::xray_direction(wanted);
@@ -432,7 +432,7 @@ fn move_player(
 
     // Walking: along the floor, keeping the speed over the ground.
     let level = space::xray_direction(wanted);
-    let floor = space::xray_direction(player.floor.to_array()).to_array();
+    let floor = space::to_xray_direction(player.floor);
     let along = space::xray_direction(rules::along_floor(wanted, floor));
     let walking = MoveAndSlideConfig {
         planes: Dir3::new(player.floor).into_iter().collect(),

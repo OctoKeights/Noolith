@@ -9,6 +9,7 @@
 
 use bevy::math::{EulerRot, Mat3, Mat4, Quat, Vec3};
 use bevy::prelude::Transform;
+use noolith_data::level_spawn::{xray_angles_to_unreal, xray_rotations_to_unreal};
 
 /// A direction, from Unreal space to Bevy's.
 pub fn direction(unreal: [f32; 3]) -> Vec3 {
@@ -20,16 +21,52 @@ pub fn xray_direction(xray: [f32; 3]) -> Vec3 {
     Vec3::new(xray[0], xray[1], -xray[2])
 }
 
+/// A direction in Bevy's space back in X-Ray's.
+pub fn to_xray_direction(bevy: Vec3) -> [f32; 3] {
+    [bevy.x, bevy.y, -bevy.z]
+}
+
+/// A position in X-Ray's space (metres) in Bevy's (metres).
+pub fn from_xray_position(xray: [f32; 3]) -> Vec3 {
+    Vec3::new(xray[0], xray[1], -xray[2])
+}
+
 /// A position in Bevy's space back in X-Ray's (both metres).
 pub fn xray_position(bevy: Vec3) -> [f32; 3] {
     [bevy.x, bevy.y, -bevy.z]
+}
+
+/// X-Ray's position (metres) and heading, pitch and bank (degrees) in front
+/// of a parent, as the transform from it (`HudOffset`).
+pub fn xray_hud_offset(position: [f32; 3], orientation_deg: [f32; 3]) -> Transform {
+    // Fmatrix::setXYZ(x, y, z) is setHPB(y, x, z): the angles go in as pitch,
+    // heading, bank.
+    let [heading, pitch, bank] = orientation_deg.map(f32::to_radians);
+    instance(&xray_angles_to_unreal(&[pitch, heading, bank], &position))
+}
+
+/// X-Ray's aim offset (`aim_hud_offset_pos` in metres, `aim_hud_offset_rot`
+/// in radians) as a Bevy transform.
+pub fn xray_aim_offset(position: [f32; 3], rotation_rad: [f32; 3]) -> Transform {
+    instance(&xray_rotations_to_unreal(&rotation_rad, &position))
+}
+
+/// A move in X-Ray's space along the axes of a view looking `view`'s way
+/// (X-Ray's camera: i to the right, level; j up; k ahead), as Bevy's view
+/// has them: x right, y up, ahead along -z.
+pub fn xray_view_offset(view: [f32; 3], offset: [f32; 3]) -> Vec3 {
+    let ahead = Vec3::from_array(view);
+    let right = Vec3::Y.cross(ahead).try_normalize().unwrap_or(Vec3::X);
+    let up = ahead.cross(right);
+    let offset = Vec3::from_array(offset);
+    Vec3::new(offset.dot(right), offset.dot(up), -offset.dot(ahead))
 }
 
 /// A view from a place in X-Ray's space (metres), turned `yaw` degrees to
 /// the right of looking along its z and `pitch` degrees up.
 pub fn xray_view(position: [f32; 3], yaw: f32, pitch: f32) -> Transform {
     let rotation = Quat::from_euler(EulerRot::YXZ, -yaw.to_radians(), pitch.to_radians(), 0.0);
-    Transform::from_translation(xray_direction(position)).with_rotation(rotation)
+    Transform::from_translation(from_xray_position(position)).with_rotation(rotation)
 }
 
 /// A rotation (x, y, z, w), from Unreal space to Bevy's: what turns a
@@ -112,6 +149,12 @@ mod tests {
         ] {
             let unreal = [xray[2], xray[0], xray[1]];
             assert_eq!(xray_direction(xray), direction(unreal));
+            assert_eq!(
+                from_xray_position(xray),
+                position(unreal.map(|v| v * 100.0))
+            );
+            assert_eq!(to_xray_direction(xray_direction(xray)), xray);
+            assert_eq!(xray_position(from_xray_position(xray)), xray);
         }
         assert_eq!(xray_direction([0.0, 0.0, 1.0]), Vec3::NEG_Z);
     }
@@ -125,6 +168,15 @@ mod tests {
         assert!(near(*right.forward(), xray_direction([1.0, 0.0, 0.0])));
         let up = xray_view([0.0; 3], 0.0, 90.0);
         assert!(near(*up.forward(), Vec3::Y));
+    }
+
+    #[test]
+    fn view_offsets_follow_the_camera_axes() {
+        // Looking along X-Ray's +Z (Bevy's -Z): right is +X, up is +Y, ahead is -Z.
+        assert!(near(
+            xray_view_offset([0.0, 0.0, 1.0], [1.0, 2.0, 3.0]),
+            Vec3::new(1.0, 2.0, -3.0)
+        ));
     }
 
     #[test]

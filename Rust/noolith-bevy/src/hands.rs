@@ -37,7 +37,6 @@ use bevy::prelude::*;
 
 use noolith_data::game::player_hud::{HudItemDesc, HudMeasures, PlayerHud};
 use noolith_data::game::weapon::WeaponParams;
-use noolith_data::level_spawn::{xray_angles_to_unreal, xray_rotations_to_unreal};
 use noolith_game::animation::{Animator, Skeleton};
 use noolith_game::player as rules;
 use noolith_script::player::PlayerGame;
@@ -122,25 +121,16 @@ impl Plugin for HandsPlugin {
     }
 }
 
-/// X-Ray's position (metres) and heading, pitch and bank (degrees) in front
-/// of a parent, as the transform from it (`HudOffset`).
-fn hud_offset(position: [f32; 3], orientation: [f32; 3]) -> Transform {
-    // Fmatrix::setXYZ(x, y, z) is setHPB(y, x, z): the angles go in as pitch,
-    // heading, bank.
-    let [heading, pitch, bank] = orientation.map(f32::to_radians);
-    space::instance(&xray_angles_to_unreal(&[pitch, heading, bank], &position))
-}
-
 /// Where the hands and the item go for the screen's shape: the hands (or a
 /// model with the hands in it) from the camera, and the item from the bone
 /// that holds it.
 fn placing(measures: &HudMeasures, monolithic: bool) -> (Transform, Transform) {
-    let item = hud_offset(measures.item_position, measures.item_orientation);
+    let item = space::xray_hud_offset(measures.item_position, measures.item_orientation);
     if monolithic {
         (item, Transform::IDENTITY)
     } else {
         (
-            hud_offset(measures.hands_position, measures.hands_orientation),
+            space::xray_hud_offset(measures.hands_position, measures.hands_orientation),
             item,
         )
     }
@@ -256,17 +246,6 @@ fn hidden_bones(
     Some(hidden)
 }
 
-/// A move in X-Ray's space along the axes of a view looking `view`'s way
-/// (X-Ray's camera: i to the right, level; j up; k ahead), as Bevy's view
-/// has them: x right, y up, ahead along -z.
-fn view_axes(view: [f32; 3], offset: [f32; 3]) -> Vec3 {
-    let ahead = Vec3::from_array(view);
-    let right = Vec3::Y.cross(ahead).try_normalize().unwrap_or(Vec3::X);
-    let up = ahead.cross(right);
-    let offset = Vec3::from_array(offset);
-    Vec3::new(offset.dot(right), offset.dot(up), -offset.dot(ahead))
-}
-
 /// Spawns a model of the hands' with its animator, already in its motion,
 /// casting no shadow (nor did Unreal's). Returns it and its bones.
 #[allow(clippy::too_many_arguments)]
@@ -346,14 +325,15 @@ fn sync_hands(
         in_view
     } else {
         let (position, rotation) = hud.aim_offset(wide);
-        space::instance(&xray_rotations_to_unreal(&rotation, &position)) * in_view
+        space::xray_aim_offset(position, rotation) * in_view
     };
     // Before both, the sway: the view's place moved as the hands lag behind
     // its turns (`update_inertion`), along the view's own axes.
     let in_view = match players.single() {
         Ok(player) => {
             let sway = hud.sway(player.rules.view(), time.delta_secs());
-            Transform::from_translation(view_axes(player.rules.view(), sway)) * in_view
+            Transform::from_translation(space::xray_view_offset(player.rules.view(), sway))
+                * in_view
         }
         Err(_) => in_view,
     };
@@ -558,10 +538,7 @@ fn fire_point(
         .filter(|_| !current.fire_bone.is_empty())
         .and_then(|item| item.joint(&current.fire_bone))
         .and_then(|bone| bones.get(bone).ok())
-        .map(|bone| {
-            let [x, y, z] = current.fire_point;
-            bone.transform_point(space::position([z * 100.0, x * 100.0, y * 100.0]))
-        });
+        .map(|bone| bone.transform_point(space::from_xray_position(current.fire_point)));
     match on_model {
         Some(drawn) => eye.translation + (drawn - eye.translation) / HANDS_NEAR,
         None => eye.translation + *eye.forward() * BARREL,
@@ -586,6 +563,7 @@ fn flash(
     models: Query<&AnimatedModel>,
     bones: Query<&GlobalTransform>,
     mut flashes: Query<(Entity, &mut Flash)>,
+    unit_ball: Option<Res<crate::lamps::UnitBall>>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
 ) {
@@ -628,13 +606,6 @@ fn flash(
         "Noolith: the flash: {lumens} lm, {} m, {:?}, {} s",
         out.light_range, out.light_color, out.light_time
     );
-    let flash = (
-        Flash {
-            left: out.light_time,
-        },
-        Transform::from_translation(at),
-        DespawnOnExit(AppState::Playing),
-    );
     if rendering.raster {
         commands.spawn((
             PointLight {
@@ -645,7 +616,11 @@ fn flash(
                 shadow_maps_enabled: false,
                 ..default()
             },
-            flash,
+            Transform::from_translation(at),
+            Flash {
+                left: out.light_time,
+            },
+            DespawnOnExit(AppState::Playing),
         ));
     } else {
         let size = (out.light_range * 0.02).clamp(0.05, 0.5);
@@ -654,12 +629,22 @@ fn flash(
             base_color: Color::BLACK,
             emissive: (colour.to_linear() * (lumens / (std::f32::consts::PI * area)))
                 .with_alpha(1.0),
+            perceptual_roughness: 1.0,
+            reflectance: 0.0,
             ..default()
         });
+        let ball = unit_ball.as_ref().map_or_else(
+            || meshes.add(crate::lamps::octahedron(1.0)),
+            |b| b.0.clone(),
+        );
         commands.spawn((
-            bevy::solari::prelude::RaytracingMesh3d(meshes.add(crate::lamps::octahedron(size))),
+            bevy::solari::prelude::RaytracingMesh3d(ball),
             MeshMaterial3d(glow),
-            flash,
+            Transform::from_translation(at).with_scale(Vec3::splat(size)),
+            Flash {
+                left: out.light_time,
+            },
+            DespawnOnExit(AppState::Playing),
         ));
     }
 }
@@ -708,15 +693,15 @@ mod tests {
     fn an_offset_is_in_front_of_the_view() {
         // 20 cm to the right, 10 down and 40 ahead, not turned: Bevy's view
         // looks along -z.
-        let offset = hud_offset([0.2, -0.1, 0.4], [0.0; 3]);
+        let offset = space::xray_hud_offset([0.2, -0.1, 0.4], [0.0; 3]);
         assert!((offset.translation - Vec3::new(0.2, -0.1, -0.4)).length() < 1e-5);
         assert!(offset.rotation.angle_between(Quat::IDENTITY) < 1e-4);
         // A heading of 90 degrees turns what was ahead to the left, and a
         // pitch of 90 degrees up (`Fmatrix::setHPB`'s forward axis).
-        let turned = hud_offset([0.0; 3], [90.0, 0.0, 0.0]);
+        let turned = space::xray_hud_offset([0.0; 3], [90.0, 0.0, 0.0]);
         let ahead = turned.rotation * Vec3::NEG_Z;
         assert!((ahead - Vec3::NEG_X).length() < 1e-4, "{ahead}");
-        let pitched = hud_offset([0.0; 3], [0.0, 90.0, 0.0]);
+        let pitched = space::xray_hud_offset([0.0; 3], [0.0, 90.0, 0.0]);
         let ahead = pitched.rotation * Vec3::NEG_Z;
         assert!((ahead - Vec3::Y).length() < 1e-4, "{ahead}");
     }
@@ -741,10 +726,10 @@ mod tests {
     #[test]
     fn a_sway_is_along_the_views_axes() {
         // Looking along X-Ray's z: its x is the view's right, z ahead.
-        let local = view_axes([0.0, 0.0, 1.0], [0.1, 0.2, 0.3]);
+        let local = space::xray_view_offset([0.0, 0.0, 1.0], [0.1, 0.2, 0.3]);
         assert!((local - Vec3::new(0.1, 0.2, -0.3)).length() < 1e-6);
         // Looking along X-Ray's x: its -z is the view's right.
-        let local = view_axes([1.0, 0.0, 0.0], [0.0, 0.0, -0.1]);
+        let local = space::xray_view_offset([1.0, 0.0, 0.0], [0.0, 0.0, -0.1]);
         assert!(
             (local - Vec3::new(0.1, 0.0, 0.0)).length() < 1e-6,
             "{local}"

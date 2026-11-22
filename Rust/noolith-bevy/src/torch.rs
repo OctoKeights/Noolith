@@ -57,12 +57,21 @@ struct TorchBeam;
 #[derive(Component)]
 struct TorchOmni;
 
+/// Cached Solari meshes for the torch's glowing disc and hood, so switching
+/// the torch on and off reuses their BLASes.
+#[derive(Resource, Default)]
+struct TorchMeshes {
+    disc: Option<Handle<Mesh>>,
+    hood: Option<(u32, Handle<Mesh>)>,
+}
+
 pub struct TorchPlugin;
 
 impl Plugin for TorchPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<PlayerTorch>()
             .init_resource::<StartTorch>()
+            .init_resource::<TorchMeshes>()
             .add_systems(Update, switch_torch.run_if(in_state(AppState::Playing)))
             .add_systems(
                 PostUpdate,
@@ -202,6 +211,8 @@ fn shine_torch(
     cameras: Query<&Transform, (With<Camera3d>, With<LevelPart>)>,
     mut beams: Placed<TorchBeam, TorchOmni>,
     mut omnis: Placed<TorchOmni, TorchBeam>,
+    unit_ball: Option<Res<lamps::UnitBall>>,
+    mut torch_meshes: ResMut<TorchMeshes>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
 ) {
@@ -221,12 +232,12 @@ fn shine_torch(
     let beside = |offset: [f32; 3]| eyes.translation + space::xray_direction(offset);
     let beam_at = Transform::from_translation(beside(beam.from))
         .looking_to(space::xray_direction(beam.direction), Vec3::Y);
-    let drop = if rendering.raster {
-        0.0
+    let omni_at = if rendering.raster {
+        Transform::from_translation(beside(beam.omni))
     } else {
-        OMNI_BALL_DROP
+        Transform::from_translation(beside(beam.omni) - Vec3::Y * OMNI_BALL_DROP)
+            .with_scale(Vec3::splat(OMNI_BALL))
     };
-    let omni_at = Transform::from_translation(beside(beam.omni) - Vec3::Y * drop);
     if let Ok((_, mut transform)) = beams.single_mut() {
         *transform = beam_at;
         if let Ok((_, mut transform)) = omnis.single_mut() {
@@ -289,23 +300,40 @@ fn shine_torch(
         reflectance: 0.0,
         ..default()
     });
+    let disc_mesh = torch_meshes
+        .disc
+        .get_or_insert_with(|| meshes.add(disc()))
+        .clone();
+    let depth = hood_depth(spot_angle);
+    let depth_bits = depth.to_bits();
+    let hood_mesh = match &torch_meshes.hood {
+        Some((bits, handle)) if *bits == depth_bits => handle.clone(),
+        _ => {
+            let handle = meshes.add(hood(depth));
+            torch_meshes.hood = Some((depth_bits, handle.clone()));
+            handle
+        }
+    };
+    let omni_mesh = unit_ball
+        .as_ref()
+        .map_or_else(|| meshes.add(lamps::octahedron(1.0)), |ball| ball.0.clone());
     commands
         .spawn((
-            RaytracingMesh3d(meshes.add(disc())),
+            RaytracingMesh3d(disc_mesh),
             MeshMaterial3d(materials.add(glowing(colour, disc_radiance(lumens)))),
             beam_at,
             TorchBeam,
             part(),
         ))
         .with_child((
-            RaytracingMesh3d(meshes.add(hood(hood_depth(spot_angle)))),
+            RaytracingMesh3d(hood_mesh),
             MeshMaterial3d(black),
             NotShadowCaster,
             Transform::IDENTITY,
         ));
     let ball_area = 4.0 * 3f32.sqrt() * OMNI_BALL * OMNI_BALL;
     commands.spawn((
-        RaytracingMesh3d(meshes.add(lamps::octahedron(OMNI_BALL))),
+        RaytracingMesh3d(omni_mesh),
         MeshMaterial3d(materials.add(glowing(omni_colour, omni_lumens / (PI * ball_area)))),
         omni_at,
         TorchOmni,
