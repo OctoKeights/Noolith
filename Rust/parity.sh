@@ -19,6 +19,7 @@
 #   lanims    lanims.xr: the light animations
 #   gamemtl   gamemtl.xr: the game materials and their pairs
 #   senv      senvironment.xr: the sound environments and their reverb settings
+#   sndenv    every level.snd_env against its game's senvironment.xr: 4,000 points queried
 #   levelspawn, psstatic  a level's level.spawn and level.ps_static
 #   allspawn  every other .spawn: the spawn graph's packets and the patrol paths
 #   zones     every other .spawn: each object's state read as an A-Life object with its shapes,
@@ -308,6 +309,27 @@ run save -iname '*.scop' -o -iname '*.sav'
 run lanims -iname 'lanims.xr'
 run gamemtl -iname 'gamemtl.xr'
 run senv -iname 'senvironment.xr'
+total=0
+while IFS= read -r game; do
+    senv_file=$(find -L "$game" -type f -iname 'senvironment.xr' | sort | head -n 1)
+    [ -n "$senv_file" ] || continue
+    files=0
+    differ=0
+    find -L "$game" -type f -iname 'level.snd_env' | sort > "$tmp/list"
+    while IFS= read -r file; do
+        files=$((files + 1))
+        "$cpp" sndenv "$file" "$senv_file" > "$tmp/cpp" 2>/dev/null
+        "$rust" sndenv "$file" "$senv_file" > "$tmp/rust" 2>/dev/null
+        if ! cmp -s "$tmp/cpp" "$tmp/rust"; then
+            differ=$((differ + 1))
+            [ "$differ" -le 5 ] && echo "  differs: $file"
+        fi
+    done < "$tmp/list"
+    [ "$files" -gt 0 ] && echo "sndenv  $game: $files files, $differ differ"
+    total=$((total + files))
+    bad=$((bad + differ))
+done < "$tmp/games"
+echo "sndenv: $total files"
 run levelspawn -iname 'level*.spawn'
 run psstatic -iname 'level.ps_static'
 run ogf -iname '*.ogf'

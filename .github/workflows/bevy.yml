@@ -18,17 +18,11 @@ name: Bevy viewer
 on:
   push:
     paths:
-      - "Rust/noolith-bevy/**"
-      - "Rust/noolith-data/**"
-      - "Rust/noolith-game/**"
-      - "Rust/noolith-script/**"
+      - "Rust/**"
       - ".github/workflows/bevy.yml"
   pull_request:
     paths:
-      - "Rust/noolith-bevy/**"
-      - "Rust/noolith-data/**"
-      - "Rust/noolith-game/**"
-      - "Rust/noolith-script/**"
+      - "Rust/**"
       - ".github/workflows/bevy.yml"
 
 permissions:
@@ -73,7 +67,7 @@ jobs:
         id: luajit
         with:
           path: ~/luajit/src/libluajit.a
-          key: luajit-${{ runner.os }}-${{ env.LUAJIT_COMMIT }}
+          key: luajit-unwind-${{ runner.os }}-${{ env.LUAJIT_COMMIT }}
       - name: Build LuaJIT for the script engine
         if: steps.luajit.outputs.cache-hit != 'true'
         run: |
@@ -81,9 +75,12 @@ jobs:
           cd ~/luajit
           git fetch -q --depth 1 https://github.com/OpenXRay/LuaJIT "$LUAJIT_COMMIT"
           git checkout -q FETCH_HEAD
-          make -j4 BUILDMODE=static XCFLAGS="-DLUAJIT_ENABLE_GC64 -fPIC"
+          make -j4 BUILDMODE=static XCFLAGS="-DLUAJIT_ENABLE_GC64 -DLUAJIT_UNWIND_EXTERNAL -fPIC"
       - name: Tell the build where LuaJIT is
         run: echo "NOOLITH_LUAJIT_LIB_DIR=$HOME/luajit/src" >> "$GITHUB_ENV"
+      - name: Run the core workspace tests
+        working-directory: Rust
+        run: cargo test --locked --workspace
       - name: Check the formatting
         working-directory: Rust/noolith-bevy
         run: cargo fmt --check

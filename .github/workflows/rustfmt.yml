@@ -15,6 +15,9 @@ on:
 permissions:
   contents: read
 
+env:
+  RUST_VERSION: "1.100.0"
+
 jobs:
   rustfmt:
     name: cargo fmt --check
@@ -22,7 +25,12 @@ jobs:
     steps:
       - uses: actions/checkout@v6
       - name: Install rustfmt
-        run: rustup component add rustfmt
-      - name: Check formatting
+        run: |
+          rustup toolchain install "$RUST_VERSION" --profile minimal --component rustfmt
+          rustup default "$RUST_VERSION"
+      - name: Check core workspace formatting
         working-directory: Rust
+        run: cargo fmt --all --check
+      - name: Check Bevy front-end formatting
+        working-directory: Rust/noolith-bevy
         run: cargo fmt --all --check

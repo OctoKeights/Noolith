@@ -29,6 +29,14 @@ jobs:
       - uses: actions/checkout@v6
       - name: Install Clippy
         run: rustup toolchain install "$RUST_VERSION" --profile minimal --component clippy
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            Rust/target
+          key: clippy-${{ env.RUST_VERSION }}-${{ hashFiles('Rust/Cargo.lock', 'Rust/Cargo.toml') }}
+          restore-keys: clippy-${{ env.RUST_VERSION }}-
       - name: Run Clippy
         working-directory: Rust
         # Clippy links nothing, so the script engine is checked whole without LuaJIT
@@ -37,7 +45,7 @@ jobs:
         env:
           NOOLITH_LUAJIT_EXTERNAL: "1"
         run: |
-          cargo "+$RUST_VERSION" clippy --workspace --all-targets --message-format=short 2>&1 | tee clippy.txt
+          cargo "+$RUST_VERSION" clippy --locked --workspace --all-targets --message-format=short 2>&1 | tee clippy.txt
           if grep -qE "(^|: )(warning|error)(\[[A-Za-z0-9_]+\])?:" clippy.txt; then
             exit 1
           fi
