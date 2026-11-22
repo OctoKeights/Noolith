@@ -329,7 +329,7 @@ fn spawn_level(
     parts: Query<Entity, With<LevelPart>>,
     cameras: Query<&Transform, (With<Camera3d>, With<LevelPart>)>,
     mut grass: Option<ResMut<LevelGrass>>,
-    mut mesh_assets: ResMut<Assets<Mesh>>,
+    unit_ball: Option<Res<lamps::UnitBall>>,
     mut material_assets: MaterialAssets,
     mut media: ResMut<Assets<ScatteringMedium>>,
     environment: Option<Res<LevelEnvironment>>,
@@ -419,17 +419,17 @@ fn spawn_level(
     });
     let moved = data.physic.iter().map(|object| (object, None)).chain(lying);
     let mut placed = 0;
+    let ball = unit_ball.as_ref().map(|ball| &ball.0);
     for (object, item) in moved {
         let drawing = physics::Drawing {
             meshes: &data.meshes,
             looks: &looks,
             bindposes: data.physic_bindposes[object.model].as_ref(),
             raster,
-            lamp_intensity: shell.settings.get("noolith.LampIntensity"),
-            lamp_shadows: shell.settings.is_on("noolith.LampShadows"),
+            lamps: settings.lamps,
         };
         let mut light_assets = physics::LightAssets {
-            meshes: &mut mesh_assets,
+            ball,
             materials: &mut material_assets.standard,
         };
         let model = &data.physic_models[object.model];
@@ -450,7 +450,7 @@ fn spawn_level(
             &mut commands,
             &noolith_game::lamps::lamps(&data.lights, lamp_settings),
             raster,
-            &mut mesh_assets,
+            ball,
             &mut material_assets.standard,
         );
     }

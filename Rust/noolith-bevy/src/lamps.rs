@@ -2,9 +2,9 @@
 //! (NoolithLamp.cpp), on the `unreal-last` branch, with what it worked out in
 //! `noolith_game::lamps`.
 //!
-//! Under Bevy's own lighting (`--raster`) a lamp is a point light, faded out
-//! at the distance X-Ray stops drawing it. Solari has no point lights: there a
-//! lamp is a small glowing ball that isn't drawn, only traced, giving off as
+//! Under Bevy's own lighting (`--raster`) a lamp is a point or spot light,
+//! faded out at the distance X-Ray stops drawing it. Solari has neither: there
+//! a lamp is a small glowing ball that isn't drawn, only traced, giving off as
 //! much light, and faded out at the same distance: beyond it the ball is
 //! taken out of what Solari traces, so that its light samples go to the sun
 //! and the lamps near enough to show, not to every lamp of the level.
@@ -34,6 +34,11 @@ const BALL_SIZES: (f32, f32) = (0.05, 0.5);
 /// to its material, which Solari takes up again.
 const GLOW_STEPS: u32 = 16;
 
+/// One octahedron of radius 1 m shared by every glowing ball Solari traces,
+/// scaled to each light's size so its BLAS is built once.
+#[derive(Resource, Clone, Debug)]
+pub struct UnitBall(pub Handle<Mesh>);
+
 /// A lamp of the level, as worked out from the game's.
 #[derive(Component, Clone, Debug)]
 pub struct LevelLamp(pub Lamp);
@@ -52,11 +57,15 @@ pub struct LampsPlugin;
 
 impl Plugin for LampsPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(
+        app.add_systems(Startup, init_unit_ball).add_systems(
             Update,
             (fade_lamps, fade_glows).run_if(in_state(AppState::Playing)),
         );
     }
+}
+
+fn init_unit_ball(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>) {
+    commands.insert_resource(UnitBall(meshes.add(octahedron(1.0))));
 }
 
 /// A Bevy light's lumens for a lamp: as much light halfway to its range as
@@ -83,21 +92,64 @@ pub fn glow(lamp: &Lamp) -> (f32, f32) {
     (size, lumens(lamp) / (PI * area))
 }
 
+/// The components of a lamp's glowing ball under Solari (`fade_glows` adds it
+/// to what Solari traces when the camera is within its distance).
+pub fn glow_bundle(
+    ball: Handle<Mesh>,
+    materials: &mut Assets<StandardMaterial>,
+    lamp: Lamp,
+    at: Transform,
+) -> (
+    LampGlow,
+    MeshMaterial3d<StandardMaterial>,
+    Transform,
+    LevelLamp,
+) {
+    let colour = Color::linear_rgb(lamp.colour[0], lamp.colour[1], lamp.colour[2]);
+    let (size, radiance) = glow(&lamp);
+    let emissive = (colour.to_linear() * radiance).with_alpha(1.0);
+    let material = materials.add(StandardMaterial {
+        base_color: Color::BLACK,
+        emissive,
+        // No highlights, as no other material has.
+        perceptual_roughness: 1.0,
+        reflectance: 0.0,
+        ..default()
+    });
+    (
+        LampGlow {
+            ball,
+            material: material.clone(),
+            emissive,
+            step: GLOW_STEPS,
+        },
+        MeshMaterial3d(material),
+        at.with_scale(Vec3::splat(size)),
+        LevelLamp(lamp),
+    )
+}
+
 /// The lamps, where they are. Switched off or black ones give no light, so
 /// aren't spawned.
 pub fn spawn_lamps(
     commands: &mut Commands,
     lamps: &[Lamp],
     raster: bool,
-    meshes: &mut Assets<Mesh>,
+    ball: Option<&Handle<Mesh>>,
     materials: &mut Assets<StandardMaterial>,
 ) {
-    let ball = (!raster).then(|| meshes.add(octahedron(1.0)));
     for lamp in lamps.iter().filter(|lamp| lamp.visible) {
         let at = Transform::from_translation(space::position(lamp.position));
         let colour = Color::linear_rgb(lamp.colour[0], lamp.colour[1], lamp.colour[2]);
-        match &ball {
-            None => {
+        match (raster, ball) {
+            (false, Some(ball)) => {
+                commands.spawn((
+                    glow_bundle(ball.clone(), materials, lamp.clone(), at),
+                    LevelPart,
+                    DespawnOnExit(AppState::Playing),
+                ));
+            }
+            _ => {
                 commands.spawn((
                     PointLight {
                         color: colour,
@@ -114,32 +166,6 @@ pub fn spawn_lamps(
                     DespawnOnExit(AppState::Playing),
                 ));
             }
-            Some(ball) => {
-                let (size, radiance) = glow(lamp);
-                let emissive = (colour.to_linear() * radiance).with_alpha(1.0);
-                let glow = materials.add(StandardMaterial {
-                    base_color: Color::BLACK,
-                    emissive,
-                    // No highlights, as no other material has.
-                    perceptual_roughness: 1.0,
-                    reflectance: 0.0,
-                    ..default()
-                });
-                // fade_glows has the ball traced where the lamp shows.
-                commands.spawn((
-                    LampGlow {
-                        ball: ball.clone(),
-                        material: glow.clone(),
-                        emissive,
-                        step: GLOW_STEPS,
-                    },
-                    MeshMaterial3d(glow),
-                    at.with_scale(Vec3::splat(size)),
-                    LevelLamp(lamp.clone()),
-                    LevelPart,
-                    DespawnOnExit(AppState::Playing),
-                ));
-            }
         }
     }
 }
@@ -150,17 +176,25 @@ pub fn spawn_lamps(
 /// frame to frame. A lamp further away lights without them.
 pub const SHADOWED_LAMPS: usize = 8;
 
-/// Fades the point lights out towards the distance X-Ray stops drawing them
-/// at, from the camera, and gives the nearest few their shadows.
+/// A raster lamp's light: a point light, or a hanging lamp's spot light.
+type RasterLampQuery<'w, 's> = Query<
+    'w,
+    's,
+    (
+        Entity,
+        &'static LevelLamp,
+        &'static GlobalTransform,
+        Option<&'static mut PointLight>,
+        Option<&'static mut SpotLight>,
+        &'static mut Visibility,
+    ),
+>;
+
+/// Fades the point and spot lights out towards the distance X-Ray stops
+/// drawing them at, from the camera, and gives the nearest few their shadows.
 fn fade_lamps(
     cameras: Query<&GlobalTransform, With<Camera3d>>,
-    mut lamps: Query<(
-        Entity,
-        &LevelLamp,
-        &GlobalTransform,
-        &mut PointLight,
-        &mut Visibility,
-    )>,
+    mut lamps: RasterLampQuery,
     mut nearest: Local<Vec<(f32, Entity)>>,
 ) {
     let Some(camera) = cameras.iter().next() else {
@@ -168,7 +202,10 @@ fn fade_lamps(
     };
     let eye = camera.translation();
     nearest.clear();
-    for (entity, lamp, at, mut light, mut visibility) in &mut lamps {
+    for (entity, lamp, at, point, spot, mut visibility) in &mut lamps {
+        if point.is_none() && spot.is_none() {
+            continue;
+        }
         let distance = (at.translation() - eye).length() * 100.0;
         let fade = lamp.0.fade_at(distance);
         let shown = if fade > 0.0 {
@@ -178,7 +215,14 @@ fn fade_lamps(
         };
         visibility.set_if_neq(shown);
         let intensity = lumens(&lamp.0) * fade;
-        if light.intensity != intensity {
+        if let Some(mut light) = point
+            && light.intensity != intensity
+        {
+            light.intensity = intensity;
+        }
+        if let Some(mut light) = spot
+            && light.intensity != intensity
+        {
             light.intensity = intensity;
         }
         if lamp.0.shadows && fade > 0.0 {
@@ -188,14 +232,19 @@ fn fade_lamps(
         }
     }
     nearest.sort_by(|a, b| a.0.total_cmp(&b.0));
-    let shadowed: Vec<Entity> = nearest
-        .iter()
-        .take(SHADOWED_LAMPS)
-        .map(|&(_, entity)| entity)
-        .collect();
-    for (entity, _, _, mut light, _) in &mut lamps {
-        let shadows = shadowed.contains(&entity);
-        if light.shadow_maps_enabled != shadows {
+    for (entity, _, _, point, spot, _) in &mut lamps {
+        let shadows = nearest
+            .iter()
+            .take(SHADOWED_LAMPS)
+            .any(|&(_, chosen)| chosen == entity);
+        if let Some(mut light) = point
+            && light.shadow_maps_enabled != shadows
+        {
+            light.shadow_maps_enabled = shadows;
+        }
+        if let Some(mut light) = spot
+            && light.shadow_maps_enabled != shadows
+        {
             light.shadow_maps_enabled = shadows;
         }
     }
@@ -216,7 +265,7 @@ fn fade_glows(
     mut glows: Query<(
         Entity,
         &LevelLamp,
-        &Transform,
+        &GlobalTransform,
         &mut LampGlow,
         Has<RaytracingMesh3d>,
     )>,
@@ -227,7 +276,7 @@ fn fade_glows(
     };
     let eye = camera.translation();
     for (entity, lamp, at, mut glow, traced) in &mut glows {
-        let distance = (at.translation - eye).length() * 100.0;
+        let distance = (at.translation() - eye).length() * 100.0;
         let step = glow_step(lamp.0.fade_at(distance));
         if step == 0 {
             if traced {
@@ -372,5 +421,73 @@ mod tests {
             let [a, b, c] = [0, 1, 2].map(|i| Vec3::from(positions[face[i] as usize]));
             assert!((b - a).cross(c - a).dot(a + b + c) > 0.0);
         }
+    }
+
+    #[test]
+    fn fade_lamps_hides_far_lights_and_caps_shadows_across_points_and_spots() {
+        let mut app = App::new();
+        app.add_systems(Update, fade_lamps);
+        app.world_mut()
+            .spawn((Camera3d::default(), GlobalTransform::IDENTITY));
+        let make = || {
+            let light = LevelLight {
+                color: [1.0; 3],
+                range: 1000.0,
+                ..LevelLight::default()
+            };
+            Lamp::new(0, &light, LampSettings::default(), 1.0, true)
+        };
+        let mut spawned = Vec::new();
+        for i in 0..(SHADOWED_LAMPS + 3) {
+            let at = GlobalTransform::from_xyz((i as f32 + 1.0) * 5.0, 0.0, 0.0);
+            let lamp = LevelLamp(make());
+            let entity = if i % 2 == 0 {
+                app.world_mut()
+                    .spawn((PointLight::default(), Visibility::Inherited, at, lamp))
+                    .id()
+            } else {
+                app.world_mut()
+                    .spawn((SpotLight::default(), Visibility::Inherited, at, lamp))
+                    .id()
+            };
+            spawned.push(entity);
+        }
+        let far = app
+            .world_mut()
+            .spawn((
+                SpotLight {
+                    shadow_maps_enabled: true,
+                    ..default()
+                },
+                Visibility::Inherited,
+                GlobalTransform::from_xyz(500.0, 0.0, 0.0),
+                LevelLamp(make()),
+            ))
+            .id();
+        app.update();
+        for (i, entity) in spawned.into_iter().enumerate() {
+            let expected = i < SHADOWED_LAMPS;
+            let actual = app
+                .world()
+                .get::<PointLight>(entity)
+                .map(|l| l.shadow_maps_enabled)
+                .or_else(|| {
+                    app.world()
+                        .get::<SpotLight>(entity)
+                        .map(|l| l.shadow_maps_enabled)
+                })
+                .unwrap();
+            assert_eq!(actual, expected, "lamp {i}");
+        }
+        assert_eq!(
+            app.world().get::<Visibility>(far),
+            Some(&Visibility::Hidden)
+        );
+        assert!(
+            !app.world()
+                .get::<SpotLight>(far)
+                .unwrap()
+                .shadow_maps_enabled
+        );
     }
 }

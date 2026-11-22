@@ -30,7 +30,9 @@ use bevy::light::NotShadowCaster;
 use bevy::mesh::skinning::{SkinnedMesh, SkinnedMeshInverseBindposes};
 use bevy::prelude::*;
 use bevy::solari::prelude::RaytracingMesh3d;
+use noolith_data::level::LevelLight;
 use noolith_game::animation::{Key, Skeleton};
+use noolith_game::lamps::{Lamp, LampSettings};
 use noolith_game::physics::{
     AxisMotion, BodyShape, HangingLampState, Shell, ShellJoint, bind_pose, lamp, relative,
 };
@@ -115,9 +117,8 @@ pub struct Drawing<'a> {
     pub bindposes: Option<&'a Handle<SkinnedMeshInverseBindposes>>,
     /// Bevy's own lighting, not Solari's.
     pub raster: bool,
-    /// The player's Lamp brightness and Lamp shadows.
-    pub lamp_intensity: f32,
-    pub lamp_shadows: bool,
+    /// The player's settings for the lamps (`None` when Level lamps is off).
+    pub lamps: Option<LampSettings>,
 }
 
 /// A transform of the converter's space in Bevy's.
@@ -317,8 +318,15 @@ pub fn spawn_runtime(
         looks: &looks,
         bindposes: Some(&model.bindposes),
         raster: making.settings.raster,
-        lamp_intensity: making.shell.settings.get("noolith.LampIntensity"),
-        lamp_shadows: making.shell.settings.is_on("noolith.LampShadows"),
+        lamps: making
+            .shell
+            .settings
+            .is_on("noolith.LevelLights")
+            .then(|| LampSettings {
+                intensity: making.shell.settings.get("noolith.LampIntensity"),
+                shadows: making.shell.settings.is_on("noolith.LampShadows"),
+                fade: noolith_game::lamps::DEFAULT_FADE,
+            }),
     };
     let object = PlacedPhysic {
         model: 0,
@@ -337,7 +345,7 @@ pub fn spawn_runtime(
         bounds: model.scene.bounds,
     };
     let mut light_assets = LightAssets {
-        meshes: &mut making.assets.meshes,
+        ball: None,
         materials: &mut making.assets.materials.standard,
     };
     spawn(
@@ -374,9 +382,9 @@ pub fn spawn(
     }
 }
 
-/// The meshes and materials a lamp's glowing ball is made of under Solari.
+/// The shared ball mesh and materials a lamp's glow uses under Solari.
 pub struct LightAssets<'a> {
-    pub meshes: &'a mut Assets<Mesh>,
+    pub ball: Option<&'a Handle<Mesh>>,
     pub materials: &'a mut Assets<StandardMaterial>,
 }
 
@@ -551,71 +559,84 @@ fn spawn_lamp_lights(
     drawing: &Drawing,
     light_assets: &mut LightAssets,
 ) {
+    let Some(lamp_settings) = drawing.lamps else {
+        return;
+    };
     if state.health <= 0.0 {
         return;
     }
     let colour = state.light_colour();
     let mut light = |spot: bool, bone: &str, colour: [f32; 3], range: f32, shadows: bool| {
-        let brightest = colour[0].max(colour[1]).max(colour[2]);
-        if brightest <= 1e-4 || range <= 0.0 {
+        if range <= 0.0 {
             return;
         }
-        let [r, g, b] = colour.map(|channel| channel / brightest);
-        let hue = Color::linear_rgb(r, g, b);
-        let lumens = lamps::lumens_of(brightest * drawing.lamp_intensity, range);
-        let shadows = shadows && drawing.lamp_shadows;
-        let entity = if !drawing.raster {
-            // Solari has no point or spot lights: a glowing ball, traced and
-            // not drawn, as the level's lamps.
-            let size = (range * 0.02).clamp(0.05, 0.5);
-            let area = 4.0 * 3f32.sqrt() * size * size;
-            let glow = light_assets.materials.add(StandardMaterial {
-                base_color: Color::BLACK,
-                emissive: (hue.to_linear() * (lumens / (std::f32::consts::PI * area)))
-                    .with_alpha(1.0),
-                ..default()
-            });
-            commands
-                .spawn((
-                    RaytracingMesh3d(light_assets.meshes.add(lamps::octahedron(size))),
-                    MeshMaterial3d(glow),
+        let level_light = LevelLight {
+            color: colour,
+            range: range * 100.0,
+            ..LevelLight::default()
+        };
+        let lamp = Lamp::new(
+            0,
+            &level_light,
+            LampSettings {
+                shadows: shadows && lamp_settings.shadows,
+                ..lamp_settings
+            },
+            1.0,
+            true,
+        );
+        if !lamp.visible {
+            return;
+        }
+        let hue = Color::linear_rgb(lamp.colour[0], lamp.colour[1], lamp.colour[2]);
+        let lumens = lamps::lumens(&lamp);
+        let entity = match (drawing.raster, light_assets.ball) {
+            (false, Some(ball)) => commands
+                .spawn(lamps::glow_bundle(
+                    ball.clone(),
+                    light_assets.materials,
+                    lamp,
                     Transform::IDENTITY,
                 ))
-                .id()
-        } else if spot {
-            // X-Ray's cone is the whole angle, from 1 to 120 degrees; the
-            // light shines along the bone's z, the converter's x, which is
-            // the way Bevy's spot light looks.
-            let cone = state.spot_cone_angle.to_degrees().clamp(1.0, 120.0);
-            commands
-                .spawn((
-                    SpotLight {
-                        color: hue,
-                        intensity: lumens,
-                        range,
-                        radius: 0.0,
-                        outer_angle: (cone * 0.5).to_radians(),
-                        inner_angle: 0.0,
-                        shadow_maps_enabled: shadows,
-                        ..default()
-                    },
-                    Transform::IDENTITY,
-                ))
-                .id()
-        } else {
-            commands
+                .id(),
+            _ if spot => {
+                // X-Ray's cone is the whole angle, from 1 to 120 degrees; the
+                // light shines along the bone's z, the converter's x, which is
+                // the way Bevy's spot light looks.
+                let cone = state.spot_cone_angle.to_degrees().clamp(1.0, 120.0);
+                commands
+                    .spawn((
+                        SpotLight {
+                            color: hue,
+                            intensity: lumens,
+                            range,
+                            radius: 0.0,
+                            outer_angle: (cone * 0.5).to_radians(),
+                            inner_angle: 0.0,
+                            // fade_lamps gives the nearest few their shadows.
+                            shadow_maps_enabled: false,
+                            ..default()
+                        },
+                        Transform::IDENTITY,
+                        lamps::LevelLamp(lamp),
+                    ))
+                    .id()
+            }
+            _ => commands
                 .spawn((
                     PointLight {
                         color: hue,
                         intensity: lumens,
                         range,
                         radius: 0.0,
-                        shadow_maps_enabled: shadows,
+                        // fade_lamps gives the nearest few their shadows.
+                        shadow_maps_enabled: false,
                         ..default()
                     },
                     Transform::IDENTITY,
+                    lamps::LevelLamp(lamp),
                 ))
-                .id()
+                .id(),
         };
         commands.entity(on_bone(bone)).add_child(entity);
     };
@@ -725,12 +746,11 @@ mod moving {
             looks: &[],
             bindposes: Some(&bindposes),
             raster: true,
-            lamp_intensity: 5.0,
-            lamp_shadows: true,
+            lamps: Some(LampSettings::default()),
         };
-        let (mut meshes, mut materials) = (Assets::<Mesh>::default(), Assets::default());
+        let mut materials = Assets::default();
         let mut light_assets = LightAssets {
-            meshes: &mut meshes,
+            ball: None,
             materials: &mut materials,
         };
         let mut commands = app.world_mut().commands();
