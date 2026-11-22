@@ -153,17 +153,23 @@ impl Plugin for PeoplePlugin {
     }
 }
 
+/// A model's bounds in its rest pose (the converter's space), as a box in
+/// Bevy's: its middle and half its size.
+fn bounds_box((min, max): ([f32; 3], [f32; 3])) -> (Vec3, Vec3) {
+    let (a, b) = (space::position(min), space::position(max));
+    let (low, high) = (a.min(b), a.max(b));
+    ((low + high) / 2.0, (high - low) / 2.0)
+}
+
 /// A living one's body for bullets (Unreal's `EnableHitBody`): round its
 /// model's bounds in its rest pose, as tall as it is and as wide as a body.
-fn hit_body((min, max): ([f32; 3], [f32; 3])) -> (Collider, Transform) {
-    // The converter's space: cm, z up.
-    let half = |axis: usize| (max[axis] - min[axis]) / 2.0 / 100.0;
-    let height = half(2).max(0.4);
-    let radius = half(0).min(half(1)).clamp(0.2, 0.6);
-    let centre = space::position([0.0, 0.0, (min[2] + max[2]) / 2.0]);
+fn hit_body(bounds: ([f32; 3], [f32; 3])) -> (Collider, Transform) {
+    let (middle, half) = bounds_box(bounds);
+    let height = half.y.max(0.4);
+    let radius = half.x.min(half.z).clamp(0.2, 0.6);
     (
         Collider::capsule(radius, 2.0 * (height.max(radius) - radius)),
-        Transform::from_translation(centre),
+        Transform::from_translation(Vec3::Y * middle.y),
     )
 }
 
@@ -526,10 +532,9 @@ fn make(
         };
         // Its size to the anomalies (Unreal's `Gather`: round its model's
         // bounds).
-        let (min, max) = model.scene.bounds;
-        let half = Vec3::from_array([0, 1, 2].map(|i| (max[i] - min[i]) / 200.0));
+        let (middle, half) = bounds_box(model.scene.bounds);
         let standing = Standing {
-            centre: space::position([0.0, 0.0, (min[2] + max[2]) / 2.0]),
+            centre: Vec3::Y * middle.y,
             radius: half.length().clamp(0.3, 1.5),
             alive: switch.alive,
         };
@@ -620,6 +625,18 @@ fn walk(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_body_stands_round_its_model() {
+        // A stalker in the converter's space: 60 cm across, 50 deep, 180 tall
+        // from the ground.
+        let (collider, place) = hit_body(([-30.0, -25.0, 0.0], [30.0, 25.0, 180.0]));
+        let capsule = collider.shape_scaled().as_capsule().expect("a capsule");
+        assert!((capsule.radius - 0.25).abs() < 1e-5, "{}", capsule.radius);
+        // Half its height round its middle, 90 cm up.
+        assert!((capsule.half_height() + capsule.radius - 0.9).abs() < 1e-5);
+        assert!((place.translation - Vec3::Y * 0.9).length() < 1e-5);
+    }
 
     #[test]
     fn a_heading_faces_as_x_rays_does() {
