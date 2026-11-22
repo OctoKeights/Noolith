@@ -14,7 +14,7 @@
 // `rgba32float` texels from `render_data` (written by `particles_sim.wesl`).
 
 import bevy_pbr::render::{
-    forward_io::{Vertex, VertexOutput, FragmentOutput, decompress_vertex},
+    forward_io::{Vertex, VertexOutput, FragmentOutput},
     mesh_view_bindings::view,
     view_transformations::{position_world_to_clip, direction_view_to_world},
 };
@@ -32,10 +32,10 @@ struct ParticleUniform {
     _pad: u32,
 }
 
-@group(#{MATERIAL_BIND_GROUP}) @binding(0) var<uniform> particle: ParticleUniform;
-@group(#{MATERIAL_BIND_GROUP}) @binding(1) var base_texture: texture_2d<f32>;
-@group(#{MATERIAL_BIND_GROUP}) @binding(2) var base_sampler: sampler;
-@group(#{MATERIAL_BIND_GROUP}) @binding(3) var render_data: texture_2d<f32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(0) var<uniform> particle: ParticleUniform;
+@group(constants::MATERIAL_BIND_GROUP) @binding(1) var base_texture: texture_2d<f32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(2) var base_sampler: sampler;
+@group(constants::MATERIAL_BIND_GROUP) @binding(3) var render_data: texture_2d<f32>;
 
 fn load_slot_texel(idx: u32) -> vec4<f32> {
     return textureLoad(
@@ -48,7 +48,6 @@ fn load_slot_texel(idx: u32) -> vec4<f32> {
 @vertex
 fn vertex(vertex_in: Vertex) -> VertexOutput {
     var out: VertexOutput;
-    let v = decompress_vertex(vertex_in, vertex_in.instance_index);
     out.world_normal = vec3(0.0, 1.0, 0.0);
     @if(VERTEX_OUTPUT_INSTANCE_INDEX) {
         out.instance_index = vertex_in.instance_index;
@@ -56,8 +55,8 @@ fn vertex(vertex_in: Vertex) -> VertexOutput {
 
     if (particle.flags & FLAG_GPU) != 0u {
         @if(VERTEX_UVS_A) {
-            let corner = u32(v.uv.x + 0.5);
-            let quad = u32(v.uv.y + 0.5);
+            let corner = u32(vertex_in.uv.x + 0.5);
+            let quad = u32(vertex_in.uv.y + 0.5);
             let idx = (particle.slot_base + quad) * 6u;
             let p = load_slot_texel(idx);
             if p.w < -0.5 {
@@ -128,15 +127,15 @@ fn vertex(vertex_in: Vertex) -> VertexOutput {
     // CPU sprites: corners are already in Bevy world space.
     var world = vec3(0.0);
     @if(VERTEX_POSITIONS) {
-        world = v.position;
+        world = vertex_in.position;
     }
     out.world_position = vec4(world, 1.0);
     out.position = position_world_to_clip(world);
     @if(VERTEX_UVS_A) {
-        out.uv = v.uv;
+        out.uv = vertex_in.uv;
     }
     @if(VERTEX_COLORS) {
-        out.color = v.color;
+        out.color = vertex_in.color;
     }
     return out;
 }

@@ -772,7 +772,7 @@ mod tests {
         );
         push_chunk(&mut body, 7, format!("{shader}\0{texture}\0").as_bytes());
         if let Some(limit) = time_limit {
-            push_chunk(&mut body, 9, &limit.to_le_bytes());
+            push_chunk(&mut body, 8, &limit.to_le_bytes());
         }
         body
     }

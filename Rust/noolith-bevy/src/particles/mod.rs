@@ -26,7 +26,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use bevy::asset::{AssetPath, RenderAssetUsages, embedded_asset, embedded_path};
-use bevy::camera::visibility::NoFrustumCulling;
+use bevy::camera::visibility::{NoFrustumCulling, VisibilitySystems};
 use bevy::light::NotShadowCaster;
 use bevy::mesh::{Indices, MeshVertexBufferLayoutRef, PrimitiveTopology};
 use bevy::pbr::{Material, MaterialPipeline, MaterialPipelineKey};
@@ -329,24 +329,27 @@ impl ParticleAssets {
             return found.clone();
         }
         let verts = (count as usize) * 4;
-        let positions = vec![[0.0f32, 0.0, 0.0]; verts];
         let normals = vec![[0.0f32, 1.0, 0.0]; verts];
         let colors = vec![[1.0f32, 1.0, 1.0, 1.0]; verts];
+        let mut positions = Vec::with_capacity(verts);
         let mut uvs = Vec::with_capacity(verts);
+        let r = 100.0f32;
         for q in 0..count {
             for c in 0..4u32 {
+                positions.push([
+                    if c & 1 != 0 { r } else { -r },
+                    if c & 2 != 0 { r } else { -r },
+                    if q & 1 != 0 { r } else { -r },
+                ]);
                 uvs.push([c as f32, q as f32]);
             }
         }
-        let mut mesh = Mesh::new(
-            PrimitiveTopology::TriangleList,
-            RenderAssetUsages::RENDER_WORLD,
-        )
-        .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, positions)
-        .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, normals)
-        .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, uvs)
-        .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, colors)
-        .with_inserted_indices(Indices::U32(quad_indices(count as usize)));
+        let mut mesh = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::all())
+            .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, positions)
+            .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, normals)
+            .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, uvs)
+            .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, colors)
+            .with_inserted_indices(Indices::U32(quad_indices(count as usize)));
         mesh.enable_raytracing = false;
         let handle = meshes.add(mesh);
         self.quad_meshes.insert(count, handle.clone());
@@ -465,6 +468,7 @@ impl Plugin for ParticlesPlugin {
                 .chain()
                 .in_set(ParticlesSystems)
                 .after(TransformSystems::Propagate)
+                .before(VisibilitySystems::VisibilityPropagate)
                 .run_if(in_state(AppState::Playing)),
         );
     }
@@ -1284,3 +1288,6 @@ fn flush_gpu_particles(
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

@@ -33,6 +33,10 @@ use noolith_data::mesh::{
     BlendMode, Mesh, MeshBone, MeshMaterial, NmeshSection, NmeshSkin, NmeshVertex,
     compute_tangents, write_nmesh,
 };
+use noolith_data::particles::{
+    PA_KILL_OLD, PA_MOVE, PA_SOURCE, PAction, PD_BOX, PD_POINT, ParticleEffectDef,
+    ParticleGroupItem,
+};
 use noolith_data::texture::{
     NtexMip, PixelFormat, TextureImage, TextureKind, TextureRole, is_srgb_role, write_ntex,
 };
@@ -709,6 +713,7 @@ const PLAYER_CONFIGS: &str = concat!(
     "cam_dispersion = 1.0\ncam_max_angle = 50\ncam_max_angle_horz = 5\n",
     "cam_step_angle_horz = 0.35\nzoom_enabled = true\nscope_zoom_factor = 40\n",
     "scope_status = 0\nsilencer_status = 2\ngrenade_launcher_status = 0\n",
+    "flame_particles = pfx\\test_flash\nfire_point = 0.22, 0.0, 0.02\n",
     "[test_gun_hud]\nitem_visual = dynamics\\test\\test_gun_hud\nattach_place_idx = 0\n",
     "hands_position = 0, 0, 0\nhands_orientation = 6, 0, 0\n",
     "item_position = 0, 0, 0\nitem_orientation = 0, 0, 0\n",
@@ -954,6 +959,147 @@ fn game_materials() -> Vec<u8> {
     chunk(0x1002, &chunk(0, &earth))
 }
 
+fn push_domain(out: &mut Vec<u8>, kind: u32, p1: [f32; 3], p2: [f32; 3]) {
+    out.extend(kind.to_le_bytes());
+    for v in p1.into_iter().chain(p2).chain([0.0; 10]) {
+        out.extend(v.to_le_bytes());
+    }
+}
+
+/// A synthetic `particles.xr` with a looping ember column (`pfx\test_embers`,
+/// grouped as `zones\test_brazier` with level collision enabled) and a brief
+/// muzzle flash (`pfx\test_flash`).
+fn particles_xr() -> Vec<u8> {
+    let make_effect = |name: &str,
+                       box_half: f32,
+                       vel_min: [f32; 3],
+                       vel_max: [f32; 3],
+                       size: f32,
+                       colour: [f32; 3],
+                       rate: f32,
+                       max_age: f32,
+                       max_particles: u32,
+                       flags: u32,
+                       time_limit: Option<f32>| {
+        let mut actions = Vec::new();
+        actions.extend(3u32.to_le_bytes());
+        // Source
+        actions.extend(PA_SOURCE.to_le_bytes());
+        actions.extend((PAction::ALLOW_ROTATE | (1 << 29)).to_le_bytes());
+        actions.extend(PA_SOURCE.to_le_bytes());
+        push_domain(
+            &mut actions,
+            PD_BOX,
+            [-box_half, 0.05, -box_half],
+            [box_half, 0.25, box_half],
+        );
+        push_domain(&mut actions, PD_BOX, vel_min, vel_max);
+        push_domain(&mut actions, PD_POINT, [0.0; 3], [0.0; 3]);
+        push_domain(&mut actions, PD_POINT, [size, size, size], [0.0; 3]);
+        push_domain(&mut actions, PD_POINT, colour, [0.0; 3]);
+        for f in [0.9f32, rate, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0] {
+            actions.extend(f.to_le_bytes());
+        }
+        // Move
+        actions.extend(PA_MOVE.to_le_bytes());
+        actions.extend(0u32.to_le_bytes());
+        actions.extend(PA_MOVE.to_le_bytes());
+        // KillOld
+        actions.extend(PA_KILL_OLD.to_le_bytes());
+        actions.extend(0u32.to_le_bytes());
+        actions.extend(PA_KILL_OLD.to_le_bytes());
+        actions.extend(max_age.to_le_bytes());
+        actions.extend(0u32.to_le_bytes());
+
+        let mut def = Vec::new();
+        def.extend(chunk(1, &1u16.to_le_bytes()));
+        def.extend(chunk(2, format!("{name}\0").as_bytes()));
+        def.extend(chunk(3, &max_particles.to_le_bytes()));
+        def.extend(chunk(4, &actions));
+        def.extend(chunk(5, &(ParticleEffectDef::SPRITE | flags).to_le_bytes()));
+        def.extend(chunk(7, b"particles\\alpha_add\0pfx\\test_ember\0"));
+        if let Some(limit) = time_limit {
+            def.extend(chunk(8, &limit.to_le_bytes()));
+        }
+        if flags & ParticleEffectDef::COLLISION != 0 {
+            let mut col = Vec::with_capacity(12);
+            for v in [0.7f32, 0.4, 0.01] {
+                col.extend(v.to_le_bytes());
+            }
+            def.extend(chunk(0x21, &col));
+        }
+        def
+    };
+
+    let effects = [
+        chunk(
+            0,
+            &make_effect(
+                "pfx\\test_embers",
+                0.25,
+                [-0.18, 0.85, -0.18],
+                [0.18, 1.5, 0.18],
+                0.38,
+                [1.0, 0.65, 0.2],
+                22.0,
+                1.5,
+                40,
+                ParticleEffectDef::COLLISION,
+                None,
+            ),
+        ),
+        chunk(
+            1,
+            &make_effect(
+                "pfx\\test_flash",
+                0.03,
+                [-0.1, -0.1, 0.8],
+                [0.1, 0.2, 1.8],
+                0.22,
+                [1.0, 0.8, 0.35],
+                60.0,
+                0.12,
+                8,
+                ParticleEffectDef::TIME_LIMIT,
+                Some(0.08),
+            ),
+        ),
+    ]
+    .concat();
+
+    let mut items = Vec::new();
+    items.extend(1u32.to_le_bytes());
+    items.extend_from_slice(b"pfx\\test_embers\0\0\0\0");
+    items.extend(0.0f32.to_le_bytes());
+    items.extend(0.0f32.to_le_bytes());
+    items.extend((ParticleGroupItem::ENABLED | ParticleGroupItem::DEFERRED_STOP).to_le_bytes());
+    let group = [
+        chunk(1, &3u16.to_le_bytes()),
+        chunk(2, b"zones\\test_brazier\0"),
+        chunk(4, &items),
+    ]
+    .concat();
+
+    [chunk(3, &effects), chunk(4, &chunk(0, &group))].concat()
+}
+
+/// `level.ps_static`: one ember brazier standing at `(-1.0, 0.35, 3.2)` in
+/// X-Ray metres, in front of the player start between the crates and the box.
+fn level_ps_static() -> Vec<u8> {
+    let mut entry = 0xFFFFu16.to_le_bytes().to_vec();
+    entry.extend_from_slice(b"zones\\test_brazier\0");
+    let matrix: [f32; 16] = [
+        1.0, 0.0, 0.0, 0.0, //
+        0.0, 1.0, 0.0, 0.0, //
+        0.0, 0.0, 1.0, 0.0, //
+        -1.0, 0.35, 3.2, 1.0,
+    ];
+    for v in matrix {
+        entry.extend(v.to_le_bytes());
+    }
+    [chunk(0, &1u32.to_le_bytes()), chunk(1, &entry)].concat()
+}
+
 /// The collision: the terrain and the box, of earth. All in the cell of
 /// (0, 0): the surfaces look into a neighbouring cell for 30 m.
 fn collision() -> Mesh {
@@ -1181,6 +1327,23 @@ fn main() {
         }),
         TextureRole::Diffuse,
     );
+    // Soft glowing ember disc for `particles.xr`.
+    add(
+        "textures/pfx/test_ember",
+        texture(64, |x, y| {
+            let dx = (x as f32 + 0.5) / 32.0 - 1.0;
+            let dy = (y as f32 + 0.5) / 32.0 - 1.0;
+            let r = (dx * dx + dy * dy).sqrt();
+            let glow = (1.0 - r).clamp(0.0, 1.0).powi(2);
+            [
+                255,
+                (190.0 + 65.0 * glow) as u8,
+                (80.0 + 140.0 * glow) as u8,
+                (glow * 255.0) as u8,
+            ]
+        }),
+        TextureRole::Diffuse,
+    );
 
     // The sky by day and at dusk, and the clouds: soft white blobs, which
     // repeat at the texture's edges as the game's do.
@@ -1267,10 +1430,12 @@ fn main() {
     );
 
     write(&game.join("gamemtl.xr"), &game_materials());
+    write(&game.join("particles.xr"), &particles_xr());
 
     // The level.
     let level = game.join("levels").join("test");
     write(&level.join("level.details"), &level_details());
+    write(&level.join("level.ps_static"), &level_ps_static());
     write(
         &level.join("collision_0_0.nmesh"),
         &write_nmesh(&collision()),

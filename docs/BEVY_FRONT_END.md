@@ -89,8 +89,8 @@ Lines are those of the Unreal files on `unreal-last`, headers included.
 | `NoolithSettings` | 166 | Noolith's settings, saved | `noolith-game::settings`: `Settings.ini` in the user's settings folder (done) | 1 |
 | `NoolithMenuGameMode`, `NoolithLevelMenu`, `NoolithDebugHUD` | 918 | Noolith's own menu (Play, Install, Settings, Quit); the level picker; textures on screen | `menu.rs`, `ui.rs`, `level.rs`'s corner, `noolith-game::games` (done, with each game's own Main menu button on Play; the picker's drop-down left out as Play lists the levels); textures on screen with the console | 1, 7, 9 |
 | `NoolithLoadingScreen`, `NoolithTestBootstrap`, `NoolithGameMode` | 642 | The loading screen; the level chosen at start (command line, menu) | `loading.rs`, the app's states in `main.rs` (done; the test models and commands with the tools) | 1, 9 |
-| `NoolithLevelActor`, `NoolithMeshLoader`, `NoolithTextureLoader`, `NoolithMeshInfo` | 2,471 | A level from `level.json`: cells, trees, collision, lights, `level.spawn` props and player start, static particles, zones | `noolith-game::spawn`, `::collision`, `scene.rs`, `level.rs` (cells, trees, their materials, lamps, grass, props, player start and collision done; static particles to come) | 2 |
-| `NoolithMaterialBuilder` | 1,088 | The base materials: opaque, masked, foliage, terrain (four detail textures by mask), water, glass, grass, sky, particles | `noolith-game::materials`, `materials.rs` and `shaders/` (done for the level's surfaces and the sky; particles in stage 8, the torch's light in stage 4) | 2 |
+| `NoolithLevelActor`, `NoolithMeshLoader`, `NoolithTextureLoader`, `NoolithMeshInfo` | 2,471 | A level from `level.json`: cells, trees, collision, lights, `level.spawn` props and player start, static particles, zones | `noolith-game::spawn`, `::collision`, `scene.rs`, `level.rs` (cells, trees, their materials, lamps, grass, props, player start, collision and static particles done) | 2, 8 |
+| `NoolithMaterialBuilder` | 1,088 | The base materials: opaque, masked, foliage, terrain (four detail textures by mask), water, glass, grass, sky, particles | `noolith-game::materials`, `::particles`, `materials.rs`, `particles/` and `shaders/` (done for the level's surfaces, the sky and particles; the torch's light in stage 4) | 2, 8 |
 | `NoolithLamp`, `NoolithTorch` | 376 | The level's lamps; the player's torch from `[torch_definition]` | `noolith-game::lamps`, `::torch`, `lamps.rs`, `torch.rs` (done but for the beam's spot texture) | 2, 4 |
 | `NoolithGrass`, `NoolithGpuGrass`, `NoolithGrass.usf` | 931 | `level.details` placed round the camera in 16 m blocks, on the GPU | `noolith-game::grass`, `grass.rs` (done, placed on the CPU; swaying in the wind to come) | 2 |
 | `NoolithEnvironment` | 986 | The day cycle and weather: sun, sky light, fog, the games' sky cube maps and clouds, ambient sounds | `noolith-game::environment`, `environment.rs`, `sky.rs`, `fog.rs`, `exposure.rs` (done but for the ambient sounds, which come with the sound) | 2, 5 |
@@ -98,16 +98,16 @@ Lines are those of the Unreal files on `unreal-last`, headers included.
 | `NoolithSkeletal` | 1,557 | Skinned meshes from `.nmesh`; `.nanim` motions; X-Ray's blending, partitions, FX motions, root motion | `noolith-game::animation`, `models.rs` (done) | 3 |
 | `NoolithPhysics` | 894 | Bone physics from `physics.json`; physic objects, doors, hanging lamps | `noolith-game::physics`, `physics.rs`, on Avian (done but for breaking joints and the game materials' friction) | 3 |
 | `NoolithCharacter` | 897 | First-person walking, jumping, crouching, sprinting, flying, noclip; held until the level is built | `noolith-game::player`, `player.rs` (done; its hands with theirs) | 4 |
-| `NoolithPlayerHud` | 473 | The hands and the item in them, playing the core's motions | `hands.rs` (done, the shot's flash of light too; its flame, smoke and shells with the particles, stage 8) | 4 |
+| `NoolithPlayerHud` | 473 | The hands and the item in them, playing the core's motions | `hands.rs` (done: the shot's flash of light, flame, smoke and shells) | 4, 8 |
 | `NoolithItems` | 388 | Items lying in the level, picked up and dropped | `items.rs` (done: the level's own, picked up, thrown out by anomalies, and dropped from the inventory) | 4, 6, 7 |
-| `NoolithCombat` | 512 | The health of people and monsters; bullets flown as traces; deaths | `noolith-game::bullets`, `bullets.rs` (the bullets, done); `noolith-game::health`, `people.rs` (the health and the deaths, done) | 4 |
+| `NoolithCombat` | 512 | The health of people and monsters; bullets flown as traces; deaths | `noolith-game::bullets`, `bullets.rs` (the bullets and impact particles, done); `noolith-game::health`, `people.rs` (the health and the deaths, done) | 4, 8 |
 | `NoolithSound` | 936 | Decoded `.ogg` as 3D sounds; footsteps; reverb from `level.snd_env` or the space around | `noolith-game::sound`, `::reverb`, `sound.rs` (done; the reverb is Noolith's own, as Bevy's audio has none) | 5 |
 | `NoolithScripting`, `NoolithScriptEngine` (NoolithScript) | 2,790 | The script engine per game; a new game at level load; the actor's binder every frame; the weapon, hands and UI through the engine | `scripts.rs`, on `noolith-script` (LuaJIT in the build): done (with `game_ui`) | 6, 7 |
-| `NoolithScriptEffects` | 389 | The scripts' `sound_object` and `particles_object` | `noolith-game::script_sounds`, `script_effects.rs` (the sounds and the post-process effectors: done; the particles with stage 8) | 6 |
+| `NoolithScriptEffects` | 389 | The scripts' `sound_object` and `particles_object` | `noolith-game::script_sounds`, `::particles`, `script_effects.rs` (done: sounds, particles and post-process effectors) | 6, 8 |
 | `NoolithPopulation`, `NoolithServerEntities` | 1,200 | The game's config and characters; A-Life objects online as models walking the level graph | `people.rs` (online, walking, the dead as corpses, their health: done) | 6 |
-| `NoolithAnomalies` | 881 | Zones with their particles, sounds, lights and blowouts | `anomalies.rs` (the zones, what they do to the player and to what else is in them, sounds, lights, the visual zones' models: done; particles with stage 8) | 6 |
+| `NoolithAnomalies` | 881 | Zones with their particles, sounds, lights and blowouts | `anomalies.rs` (done: the zones, what they do to the player and to what else is in them, sounds, lights, particles and the visual zones' models) | 6, 8 |
 | `NoolithGameUi` | 1,544 | X-Ray's UI drawn from the core's draw list; mouse and keys; videos; saved games; the games' main menu, HUD, PDA, inventory | `noolith-game::game_ui`, `game_ui/` (done) | 7 |
-| `NoolithParticles`, `NoolithGpuParticles`, `NoolithParticles.usf` | 3,629 | `particles.xr` effects simulated on the GPU (or the CPU) and drawn as sprites | `particles`: the core's CPU simulation first, then a compute shader | 8 |
+| `NoolithParticles`, `NoolithGpuParticles`, `NoolithParticles.usf` | 3,629 | `particles.xr` effects simulated on the GPU (or the CPU) and drawn as sprites | `noolith-game::particles`, `particles/`, `shaders/particle.wesl`, `shaders/particles_prep.wesl`, `shaders/particles_sim.wesl` (done: GPU compute simulation and sprite pools, with CPU fallback) | 8 |
 | `NoolithGpuTextures`, `NoolithTextures.usf` | 520 | The converter's texture enhance pass on the GPU | the CPU path in the core; a compute shader later | 9 |
 | `NoolithTestRunner`, `NoolithTestLevelBuilder` | 867 | `noolith.Test`: convert, load, screenshot, commands, quit, for unattended checks | `--test` options; a console | 9 |
 | `NoolithNaniteImport`, `NoolithImportedAssets`, `NoolithTextureImport`, `NoolithBaseMaterials` | 637 | Editor imports (Nanite meshes, streaming textures), base material assets | Not ported: Unreal's editor only | |
@@ -205,7 +205,6 @@ When the game no longer needs the comparisons with the C++, the C++ core goes (S
   - Checked by CI: `--screenshot` takes a screenshot and quits, and CI draws a test level
     made of nothing from the games (`make_test_level` in `noolith-game`'s examples) with
     Solari and without, on Mesa's CPU Vulkan, and prints the pictures in its log.
-  - Still to come: the static particles.
   - **Try:** a level with and without path tracing: the terrain's details, bumps on walls,
     water, glass, leaves, the lamps indoors, and grass round the camera. It starts at the
     player start, with the level's props (boxes, barrels, furniture, items) about. The sky and
@@ -309,10 +308,8 @@ When the game no longer needs the comparisons with the C++, the C++ core goes (S
     pick up (within 2 m, near the view's line, nothing in the way), and the use key (`F`)
     takes it into the player's things, with the inventory's sound. Checked by CI without a
     window (`items/tests.rs`), and the test level has a box of ammunition lying in it.
-  - Still to come: the HUD's icon and tip for what can be picked up, and the items thrown
-    out of the inventory (stage 7); the artefacts the anomalies throw out, bullets hitting
-    the player, people and monsters, and their health (stage 6); the impacts' particles and
-    marks (stage 8). Of the hands: the shot's flame, smoke and shells (with the particles).
+  - Still to come: bullets hitting the player (when the people shoot), and the impacts'
+    wallmarks.
   - **Try:** walk round a level: stairs, slopes, doorways, jumping onto and off things,
     crouching under them. F2 flies, F3 flies through walls. L switches the torch: try it
     indoors and at night, with and without path tracing. `2` or `3` takes out the pistol
@@ -385,8 +382,7 @@ When the game no longer needs the comparisons with the C++, the C++ core goes (S
     within 80 m of the camera: Zaton's 430 point lights took some 450 ms of every frame
     under `--raster`. On Zaton: the story's corpse in the gravitational mine by the barge
     is drawn to its middle and thrown at each blowout. Not yet seen: an artefact thrown
-    out. Still to come of them: their particles (stage 8), the blowout's wind and the
-    camera's effector.
+    out. Still to come of them: the blowout's wind and the camera's effector.
   - Their health (`noolith-game::health`, the port of `UNoolithHealthComponent`): X-Ray's
     condition from each one's section, starting at the health the simulation has for it,
     its wounds bleeding on the game's clock. A living one has a body for the bullets, a
@@ -409,8 +405,7 @@ When the game no longer needs the comparisons with the C++, the C++ core goes (S
     `FullscreenMaterial`): double vision, grey, a colour's gain and offset, and noise.
     Their blur and colour maps aren't drawn, and a deferred stop doesn't fade out. On
     Zaton's start the PDA's new-objective chime plays.
-  - Still to come: bullets hitting the player (when the people shoot), and the scripts'
-    particles (stage 8).
+  - Still to come: bullets hitting the player (when the people shoot).
   - The people's models are read on worker threads the first time one comes online
     (`RuntimeModels::ask`), where Unreal read them on the game's thread, a hitch of 80 to
     370 ms each: until its model is there, one coming online waits, and the frames go on.
@@ -462,6 +457,43 @@ When the game no longer needs the comparisons with the C++, the C++ core goes (S
     Options and New game), or in Zaton press `I` for the inventory, `P` for the PDA, `F` to
     talk to stalkers at Skadovsk or search a body or stash, `F5` and `F9` to quick-save and
     quick-load, `Escape` for the game's pause menu, and `F10` for Noolith's settings.
+- **Stage 8, particles (22 November):**
+  - In the core (`noolith-game::particles`, `noolith-game::surfaces::gather_particle_region`):
+    reading `particles.xr`, classifying sprite shaders (`particles\blend`, `particles\add`,
+    `particles\alpha_add`, leaving out `distort` heat-haze passes), sub-millisecond frame clock
+    carry (`FrameClock`), CPU billboard/path-aligned/world-aligned sprite vertex expansion
+    (`SpriteBatch` with gamma-to-linear `pow(c, 2.2)` colours), `particles_object` script handle
+    state (`ScriptParticles`), `40 m x 60 m x 40 m` 2 m-grid level collision regions including
+    passable bushes, and `GpuParticles` frame command merging, `(buffer, dword)` write
+    deduplication and status tracking.
+  - Sprite drawing and CPU simulation (`particles/mod.rs`, `shaders/particle.wesl`, the port of
+    `UNoolithParticleSubsystem`, `ANoolithParticles` and `M_NoolithParticle*`): unlit two-sided
+    premultiplied-alpha quads (`NotShadowCaster`, `NoFrustumCulling`, `enable_raytracing = false`
+    so Solari never traces them as solid cards) scaled to `SUN_LUX / pi * view.exposure`, pausing
+    and hiding when `noolith.Particles` is off, while the game is paused, or beyond
+    `noolith.ParticleDistance` (`150 m` default). One-shot effects despawn once finished; static
+    level effects (`keep = true`) stay silent in place.
+  - GPU compute simulation (`particles/gpu.rs`, `shaders/particles_prep.wesl`,
+    `shaders/particles_sim.wesl`, the port of `FNoolithGpuParticles` and `NoolithParticles.usf`):
+    `write_cs`, `player_cs`, `effect_main_cs`, `effect_child_cs` and `player_finish_cs` run in
+    `RenderGraph` before `camera_driver` within baseline 8-storage-buffer limits, stepping up to
+    64 threads per emitter with keyed `ParticleRandom` sequences, 2D-grid triangle ray picks and
+    child emitter pools, writing 6 `Rgba32Float` texels per slot for static power-of-two quad
+    pools, and reading player completion back through a 4-slot async `map_async` staging ring
+    in `RenderSystems::Cleanup` (falling back automatically to the CPU simulator when
+    `noolith.GpuParticles` is off or compute limits are absent).
+  - All five game particle producers are wired: `level.ps_static` static level emitters
+    (`scene.rs`, `level.rs`), anomaly idle/disabled, blowout/entrance/hit/shield, per-object and
+    artefact effects (`anomalies.rs`), weapon muzzle flame, smoke and ejected shell particles on
+    the hands (`hands.rs`), bullet surface impact particles oriented along the hit normal
+    (`bullets.rs`), and Lua's `particles_object` (`scripts.rs`, `script_effects.rs`).
+  - Checked by CI: core tests (`noolith-game/src/particles.rs`, `surfaces.rs`), headless Bevy
+    tests (`particles/tests.rs`), and `make_test_level`'s colliding `zones\test_brazier` static
+    emitter and `pfx\test_flash` muzzle flash in CI's screenshots.
+  - **Try:** walk round Zaton's campfires, steam vents and anomaly fields (such as the
+    gravitational, burner and electro anomalies), fire a rifle or pistol at walls, metal and
+    earth to see muzzle flame, smoke, shells and surface sparks, and toggle **Particles**,
+    **GPU particles** and **Particle distance** in Noolith's settings (`F10`).
 
 ## Running it
 

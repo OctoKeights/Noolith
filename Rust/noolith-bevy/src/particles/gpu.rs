@@ -41,7 +41,7 @@ use noolith_data::particles_gpu::{
 use noolith_game::particles::{GpuParticleFrame, GpuParticles};
 
 const READBACK_SLOTS: usize = 4;
-const MAX_PENDING_FRAMES: usize = 64;
+const MAX_PENDING_FRAMES: usize = 4096;
 
 /// Whether the active render device supports the GPU particle compute shaders.
 #[derive(Resource, Clone, Copy, Debug, Default)]
@@ -143,7 +143,7 @@ impl GpuParticleSim {
             TextureDimension::D2,
             &pixel,
             TextureFormat::Rgba32Float,
-            RenderAssetUsages::RENDER_WORLD,
+            RenderAssetUsages::all(),
         );
         image.sampler = ImageSampler::nearest();
         image.texture_descriptor.usage = TextureUsages::TEXTURE_BINDING
@@ -649,8 +649,16 @@ fn run_gpu_particles(
         state.static_tables = None;
         state.collision_tables = None;
     }
-    for sub in extracted.items.drain(..) {
+    for mut sub in extracted.items.drain(..) {
         if sub.epoch == state.epoch {
+            // Upload static library and collision tables immediately on arrival so
+            // shader compilation warmup never loses them.
+            if let Some(ref tables) = sub.frame.tables.take() {
+                state.static_tables = Some(pack_static_tables(&render_device, tables));
+            }
+            if let Some(ref regions) = sub.frame.regions.take() {
+                state.collision_tables = Some(pack_collision_tables(&render_device, regions));
+            }
             if state.pending.len() >= MAX_PENDING_FRAMES {
                 state.pending.pop_front();
             }
@@ -685,14 +693,8 @@ fn run_gpu_particles(
         let sub = state.pending.pop_front().expect("checked front");
         let frame = &sub.frame;
 
-        if let Some(ref tables) = frame.tables {
-            state.static_tables = Some(pack_static_tables(&render_device, tables));
-        }
         if state.static_tables.is_none() {
             continue;
-        }
-        if let Some(ref regions) = frame.regions {
-            state.collision_tables = Some(pack_collision_tables(&render_device, regions));
         }
         if state.collision_tables.is_none() {
             state.collision_tables = Some(pack_collision_tables(

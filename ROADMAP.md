@@ -27,9 +27,10 @@
   8. particles;
   9. tools.
 
-  As of 22 November 2026, stages 1 to 7 are done (including the games' scripted main menus,
-  HUD, inventory, PDA, talk, trade, search, `.ogm` videos and saved games), and stage 8
-  (particles) is next. After stage 9, *Call of Pripyat* is the first full start-to-end
+  As of 22 November 2026, stages 1 to 8 are done (including the games' scripted main menus,
+  HUD, inventory, PDA, talk, trade, search, `.ogm` videos, saved games, and GPU compute / CPU
+  fallback particle effects across levels, anomalies, weapons, impacts and scripts), and stage 9
+  (tools) is next. After stage 9, *Call of Pripyat* is the first full start-to-end
   playthrough target, followed by *Clear Sky*, *Shadow of Chernobyl* and *Anomaly* (see below).
 
 ## What the Unreal version had (to 19 November 2026)
@@ -472,7 +473,7 @@ Nothing in the game uses them yet.
 
 ## After the port: what the games still need
 
-Once stages 8 and 9 of the Bevy port (`particles` and retiring `noolith-ffi`, `tools`)
+Once stage 9 of the Bevy port (`tools` and retiring `noolith-ffi`)
 catch up with what Unreal had, completion proceeds game by game in order of closeness to a full
 loop (`docs/PLAYTHROUGH_GAPS.md`):
 
