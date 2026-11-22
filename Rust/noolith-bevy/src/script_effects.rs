@@ -20,8 +20,8 @@
 //! double vision, grey, a colour's gain and offset, and noise. Their blur and
 //! colour maps aren't drawn.
 //!
-//! Still to come: the scripts' particles (`particles_object`), with the
-//! particles (stage 8).
+//! `ParticleBoard` and `play_particles` bridge Lua's `particles_object`
+//! handles to `particles/mod.rs`.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
