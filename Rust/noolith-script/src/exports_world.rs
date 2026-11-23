@@ -13,7 +13,9 @@ use crate::math::Fvector;
 use crate::server_objects::Kind;
 use crate::state::{Lua, Stack, Value};
 use noolith_data::cpp::{f64_to_i32, f64_to_u32};
+use noolith_data::game::shapes::RestrictorShapes;
 use noolith_data::ini::Ini;
+use noolith_data::text::lower;
 use std::collections::BTreeMap;
 use std::f32::consts::FRAC_PI_2;
 use std::ffi::c_int;
@@ -212,6 +214,20 @@ pub struct MonsterHome {
     pub max_radius: f32,
     pub aggressive: bool,
     pub middle_radius: f32,
+}
+
+/// A cross-level transition triggered by a `CSE_ALifeLevelChanger` or
+/// `jump_to_level`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LevelChange {
+    pub changer_id: u16,
+    pub dest_level: String,
+    pub game_vertex_id: u16,
+    pub level_vertex_id: u32,
+    pub position: [f32; 3],
+    pub angles: [f32; 3],
+    pub silent: bool,
+    pub invitation: String,
 }
 
 /// Active camera (`.anm`) and complex (`postprocess.ltx`) effectors.
@@ -540,6 +556,352 @@ impl Core {
             }
         }
         self.update_cam_effectors(dt);
+        self.check_level_changers();
+    }
+
+    /// Returns and clears any pending level transition (`CSE_ALifeLevelChanger` or
+    /// `jump_to_level`).
+    pub fn take_level_change(&self) -> Option<LevelChange> {
+        self.pending_level_change.borrow_mut().take()
+    }
+
+    /// Returns the currently prompted non-silent level transition, if any.
+    pub fn prompted_level_change(&self) -> Option<LevelChange> {
+        self.prompted_level_change.borrow().clone()
+    }
+
+    /// Accepts a prompted non-silent level transition.
+    pub fn confirm_level_change(&self) {
+        if let Some(change) = self.prompted_level_change.borrow_mut().take() {
+            *self.pending_level_change.borrow_mut() = Some(change);
+        }
+    }
+
+    /// Checks whether the actor has stepped into an online `CSE_ALifeLevelChanger`.
+    pub fn check_level_changers(&self) {
+        if self.pending_level_change.borrow().is_some() {
+            return;
+        }
+        let Some(actor_obj) = self.find_object(0) else {
+            return;
+        };
+        let Some(alife) = self.alife() else {
+            return;
+        };
+        let actor_pos = actor_obj.borrow().desc.position;
+        let current_level = lower(&self.level_name());
+        let objects: Vec<(u16, ObjectRef)> = self
+            .objects
+            .borrow()
+            .iter()
+            .map(|(id, o)| (*id, o.clone()))
+            .collect();
+
+        let mut hit_changer: Option<(u16, bool, String, LevelChange)> = None;
+        for (id, obj) in objects {
+            if id == 0 {
+                continue;
+            }
+            let Some(server) = alife.object(id) else {
+                continue;
+            };
+            let is_changer = server
+                .try_borrow()
+                .is_ok_and(|s| s.kind.is(Kind::LevelChanger));
+            if !is_changer {
+                continue;
+            }
+            let (enabled, invitation) = match obj.try_borrow() {
+                Ok(o) => (
+                    o.world.level_changer_enabled,
+                    o.world.level_changer_invitation.clone(),
+                ),
+                Err(_) => continue,
+            };
+            let Ok(s) = server.try_borrow() else {
+                continue;
+            };
+            let mut shapes = RestrictorShapes::default();
+            shapes.set_transform(
+                &[s.position.x, s.position.y, s.position.z],
+                &[s.angle.x, s.angle.y, s.angle.z],
+            );
+            for shape in &s.shapes {
+                if shape.kind == 0 {
+                    shapes.add_sphere(
+                        &[shape.sphere[0], shape.sphere[1], shape.sphere[2]],
+                        shape.sphere[3],
+                    );
+                } else {
+                    shapes.add_box(&shape.obb);
+                }
+            }
+            if !shapes.inside(&actor_pos, 0.5) {
+                continue;
+            }
+            let mut dest_level = lower(&s.level_to_change);
+            if dest_level.is_empty() {
+                let mut graphs = self.graphs().borrow_mut();
+                if let Some(game_graph) = graphs.game()
+                    && game_graph.valid_vertex_id(u32::from(s.changer_next_graph_id))
+                {
+                    let lid = game_graph.vertices()[s.changer_next_graph_id as usize].level_id;
+                    if let Some(lvl) = game_graph.levels().values().find(|l| l.id == lid) {
+                        dest_level = lower(&lvl.name);
+                    }
+                }
+            }
+            if dest_level.is_empty() {
+                continue;
+            }
+            let change = LevelChange {
+                changer_id: id,
+                dest_level,
+                game_vertex_id: s.changer_next_graph_id,
+                level_vertex_id: s.changer_next_node_id,
+                position: [
+                    s.changer_next_position.x,
+                    s.changer_next_position.y,
+                    s.changer_next_position.z,
+                ],
+                angles: [
+                    s.changer_next_angles.x,
+                    s.changer_next_angles.y,
+                    s.changer_next_angles.z,
+                ],
+                silent: s.silent_mode,
+                invitation: if invitation.is_empty() {
+                    "level_changer_invitation".to_string()
+                } else {
+                    invitation
+                },
+            };
+            drop(s);
+            let _ = current_level;
+            hit_changer = Some((id, enabled, change.invitation.clone(), change));
+            break;
+        }
+
+        let Some((id, enabled, invitation, change)) = hit_changer else {
+            self.inside_level_changer.set(0xFFFF);
+            *self.prompted_level_change.borrow_mut() = None;
+            return;
+        };
+        if self.inside_level_changer.get() == id {
+            return;
+        }
+        self.inside_level_changer.set(id);
+        if !enabled {
+            if !change.silent && self.is_game_ui_active() {
+                self.show_level_changer_dialog(&invitation, false);
+            }
+            return;
+        }
+        if change.silent {
+            *self.pending_level_change.borrow_mut() = Some(change);
+        } else {
+            *self.prompted_level_change.borrow_mut() = Some(change);
+            if self.is_game_ui_active() {
+                self.show_level_changer_dialog(&invitation, true);
+            }
+        }
+    }
+
+    fn show_level_changer_dialog(&self, invitation: &str, enabled: bool) {
+        let escaped = invitation.replace('\\', "\\\\").replace('\'', "\\'");
+        let template = if enabled {
+            "message_box_change_level"
+        } else {
+            "message_box_change_level_disabled"
+        };
+        let code = format!(
+            "if CUIMessageBoxEx then \
+                local mb = CUIMessageBoxEx() \
+                mb:InitMessageBox('{template}') \
+                mb:SetText(game.translate_string('{escaped}')) \
+                if {enabled} then \
+                    mb:AddCallback('msg_box', ui_events.MESSAGE_BOX_YES_CLICKED, __noolith_confirm_level_change) \
+                    mb:AddCallback('msg_box', ui_events.MESSAGE_BOX_OK_CLICKED, __noolith_confirm_level_change) \
+                end \
+                __noolith_lchanger_mb = mb \
+                mb:ShowDialog(true) \
+            end"
+        );
+        let _ = self.run_string(&code);
+    }
+
+    /// Resolves a `LevelChange` target for `jump_to_level <dest_level>`.
+    pub fn jump_to_level_target(&self, dest_level: &str) -> Option<LevelChange> {
+        let wanted = lower(dest_level);
+        if let Some(alife) = self.alife() {
+            for id in alife.ids() {
+                let Some(obj) = alife.object(id) else {
+                    continue;
+                };
+                let o = obj.borrow();
+                if !o.kind.is(Kind::LevelChanger) {
+                    continue;
+                }
+                let mut target_lvl = lower(&o.level_to_change);
+                if target_lvl.is_empty() {
+                    let mut graphs = self.graphs().borrow_mut();
+                    if let Some(gg) = graphs.game()
+                        && gg.valid_vertex_id(u32::from(o.changer_next_graph_id))
+                    {
+                        let lid = gg.vertices()[o.changer_next_graph_id as usize].level_id;
+                        if let Some(lvl) = gg.levels().values().find(|l| l.id == lid) {
+                            target_lvl = lower(&lvl.name);
+                        }
+                    }
+                }
+                if target_lvl == wanted {
+                    return Some(LevelChange {
+                        changer_id: id,
+                        dest_level: wanted,
+                        game_vertex_id: o.changer_next_graph_id,
+                        level_vertex_id: o.changer_next_node_id,
+                        position: [
+                            o.changer_next_position.x,
+                            o.changer_next_position.y,
+                            o.changer_next_position.z,
+                        ],
+                        angles: [
+                            o.changer_next_angles.x,
+                            o.changer_next_angles.y,
+                            o.changer_next_angles.z,
+                        ],
+                        silent: true,
+                        invitation: String::new(),
+                    });
+                }
+            }
+        }
+        let mut graphs = self.graphs().borrow_mut();
+        let gg = graphs.game()?;
+        let lvl = gg.find_level(&wanted)?;
+        let lid = lvl.id;
+        let (gvid, v) = gg
+            .vertices()
+            .iter()
+            .enumerate()
+            .find(|(_, v)| v.level_id == lid)?;
+        Some(LevelChange {
+            changer_id: 0xFFFF,
+            dest_level: wanted,
+            game_vertex_id: gvid as u16,
+            level_vertex_id: v.level_vertex_id,
+            position: v.level_point,
+            angles: [0.0; 3],
+            silent: true,
+            invitation: String::new(),
+        })
+    }
+
+    /// Tears down the current level's online objects while preserving `Engine`
+    /// and `ALife` for a transition to `change.dest_level`. Moves `se_actor` to
+    /// the destination game vertex FIRST so `utils.level_changing()` returns
+    /// `true` during binder `save` and `net_destroy`.
+    pub fn begin_level_change(&self, change: &LevelChange) {
+        self.sync_actor_inventory();
+        let _ = self.run_string(
+            "if db and db.storage and db.storage[0] then db.storage[0].disable_input_time = nil end __noolith_lchanger_mb = nil",
+        );
+        if let Some(actor) = self.alife().and_then(|alife| alife.actor()) {
+            let mut a = actor.borrow_mut();
+            a.position = Fvector::new(change.position[0], change.position[1], change.position[2]);
+            a.angle = Fvector::new(change.angles[0], change.angles[1], change.angles[2]);
+            a.torso = Fvector::new(change.angles[1], change.angles[0], 0.0);
+            if change.game_vertex_id != 0xFFFF {
+                a.game_vertex_id = change.game_vertex_id;
+            }
+            if change.level_vertex_id != 0xFFFF_FFFF {
+                a.level_vertex_id = change.level_vertex_id;
+            }
+        }
+        if let Some(player) = self.game_actor() {
+            let mut p = player.borrow_mut();
+            p.position = change.position;
+            p.heading = change.angles[1];
+            p.level = change.dest_level.clone();
+        }
+        let online_objects: Vec<ObjectRef> = self.objects.borrow().values().cloned().collect();
+        for obj in &online_objects {
+            self.save_binder_data(obj);
+        }
+        self.destroy_all_objects();
+        let _ = self.run_string(
+            "if rawget(_G, 'db') then \
+                db.zone_by_name = {} \
+                db.script_ids = {} \
+                db.heli = {} \
+                db.camp_storage = {} \
+                db.heli_enemies = {} \
+                db.heli_enemy_count = 0 \
+                db.anim_obj_by_name = {} \
+                db.signal_light = {} \
+                db.anomaly_by_name = {} \
+                db.level_doors = {} \
+                db.no_weap_zones = {} \
+            end \
+            if rawget(_G, 'smart_terrain_control') then \
+                smart_terrain_control.current_smart_id = nil \
+            end \
+            if rawget(_G, 'sr_light') and sr_light.clean_up then \
+                sr_light.clean_up() \
+            end",
+        );
+        if let Some(alife) = self.alife() {
+            alife.switch_all_offline_for_level_change(self);
+        }
+        self.alife_switches.borrow_mut().clear();
+        self.pending_level_objects.borrow_mut().clear();
+        *self.level_scheduler.borrow_mut() = noolith_data::scheduler::ObjectScheduler::new();
+        self.clear_attached_items();
+        if let Ok(mut post) = self.post_effectors.try_borrow_mut() {
+            post.playing = noolith_data::game::post_process::PostProcessEffectors::default();
+            post.night_vision = false;
+        }
+        if let Ok(mut cam) = self.cam_effectors.try_borrow_mut() {
+            cam.cam.clear();
+            for (_, entry) in std::mem::take(&mut cam.complex) {
+                if entry.sound_handle != 0 {
+                    self.host().stop_sound(entry.sound_handle, false);
+                }
+            }
+        }
+        self.weapon_blocks.set(0);
+        self.weapon_shown.set(true);
+        self.hud_visible.set(true);
+        self.inside_level_changer.set(0xFFFF);
+        *self.pending_level_change.borrow_mut() = None;
+        *self.prompted_level_change.borrow_mut() = None;
+    }
+
+    /// Switches `level.name()` to `change.dest_level` once the new level is ready.
+    pub fn finish_level_change(&self, change: &LevelChange) {
+        self.set_level_name(&change.dest_level);
+        if let Some(alife) = self.alife() {
+            alife.mark_switchables_dirty();
+        }
+    }
+
+    /// Executes a complete level transition in-place (used by the script harness
+    /// and tests) and spawns the actor's `game_object` on the destination level.
+    pub fn change_level(&self, change: &LevelChange) -> Option<ObjectRef> {
+        self.begin_level_change(change);
+        self.finish_level_change(change);
+        let heading = change.angles[1];
+        let direction = [-heading.sin(), 0.0, heading.cos()];
+        self.host().set_actor_position(change.position);
+        self.host().set_actor_direction(heading);
+        self.spawn_object(crate::game_object::ObjectSpawn {
+            id: 0,
+            name: "actor".to_string(),
+            section: "actor".to_string(),
+            position: change.position,
+            direction,
+            ..crate::game_object::ObjectSpawn::default()
+        })
     }
 
     pub fn add_cam_effector(
@@ -1163,6 +1525,14 @@ pub(crate) fn add_world(class: ClassBuilder<'_, ObjectHandle>) -> ClassBuilder<'
         )
         .function("bone_position", f!(bone_position))
         .function("get_bone_id", |s| number(s, 0.0))
+        .function(
+            "location_on_path",
+            f!(|s| {
+                let pos = read(s, GameObject::position)?;
+                let _ = s.put(3, pos);
+                Ok(0)
+            }),
+        )
         .function("best_cover", f!(best_cover))
         .function("find_best_cover", f!(best_cover))
         .function(
@@ -1489,6 +1859,13 @@ macro_rules! heli_bool_prop {
 }
 
 pub fn register_world(lua: &mut Lua) -> Result<(), String> {
+    lua.register("__noolith_confirm_level_change", |s| {
+        if let Some(core) = s.core() {
+            core.confirm_level_change();
+        }
+        Ok(0)
+    });
+
     lua.class::<CoverPoint>("cover_point")
         .function(
             "position",
@@ -2425,6 +2802,66 @@ mod tests {
                 Value::Number(1.0),
                 Value::Bool(true),
                 Value::Number(4.0),
+                Value::Bool(true),
+            ]
+        );
+    }
+
+    #[test]
+    fn level_change_preserves_binder_saved_packet_and_alife_state() {
+        use super::LevelChange;
+
+        let (mut eng, log) = engine(&[
+            (
+                "configs/system.ltx",
+                "[actor]\nclass = O_ACTOR\nscript_binding = bnd.init\n",
+            ),
+            ("configs/alife.ltx", "[alife]\n"),
+            ("scripts/_g.script", "function start_game_callback() end"),
+            (
+                "scripts/bnd.script",
+                "saved_val = 0
+                 class 'ab' (object_binder)
+                 function ab:__init(o) super(o) self.v = 0 end
+                 function ab:save(p) p:w_u32(self.v) end
+                 function ab:load(r) self.v = r:r_u32() saved_val = self.v end
+                 function init(o) local b = ab(o) b.v = 12345 o:bind_object(b) end",
+            ),
+        ]);
+        eng.start();
+        eng.set_level_name("zaton");
+        assert_eq!(eng.start_game(), Ok(()), "{:?}", log.borrow());
+        eng.spawn_object(ObjectSpawn {
+            id: 0,
+            name: "actor".into(),
+            section: "actor".into(),
+            ..ObjectSpawn::default()
+        })
+        .unwrap();
+        eng.alife().unwrap().give_info(0, "pilot_paid");
+
+        let actor_after = eng.change_level(&LevelChange {
+            changer_id: 1,
+            dest_level: "jupiter".into(),
+            game_vertex_id: 0,
+            level_vertex_id: 0,
+            position: [10.0, 2.0, -30.0],
+            angles: [0.0, 1.5, 0.0],
+            silent: true,
+            invitation: String::new(),
+        });
+        assert!(actor_after.is_some());
+        let seen = eng
+            .lua()
+            .run_str(
+                "return level.name(), bnd.saved_val, level.object_by_id(0):has_info('pilot_paid')",
+            )
+            .unwrap();
+        assert_eq!(
+            seen,
+            vec![
+                Value::Str("jupiter".into()),
+                Value::Number(12345.0),
                 Value::Bool(true),
             ]
         );

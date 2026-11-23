@@ -1462,6 +1462,43 @@ impl ALife {
         }
     }
 
+    /// Marks the cached switchable candidate list dirty (e.g. after changing levels).
+    pub fn mark_switchables_dirty(&self) {
+        self.switchables_dirty.set(true);
+    }
+
+    /// Switches all online non-actor objects offline when leaving the current level.
+    pub fn switch_all_offline_for_level_change(&self, core: &Core) {
+        let groups: Vec<ServerRef> = self
+            .objects
+            .borrow()
+            .values()
+            .filter_map(|e| {
+                let o = e.object.borrow();
+                (o.id != 0 && o.online && o.parent_id == 0xFFFF && o.kind.is(Kind::Group))
+                    .then(|| e.object.clone())
+            })
+            .collect();
+        for group in groups {
+            let _ = self.switch_offline(core, &group);
+        }
+        let remaining: Vec<ServerRef> = self
+            .objects
+            .borrow()
+            .values()
+            .filter_map(|e| {
+                let o = e.object.borrow();
+                (o.id != 0 && o.online).then(|| e.object.clone())
+            })
+            .collect();
+        for object in remaining {
+            object.borrow_mut().online = false;
+            let _ = core.virtual_nothing(&object, "switch_offline", &[]);
+        }
+        self.online_creatures.borrow_mut().clear();
+        self.switchables_dirty.set(true);
+    }
+
     /// Returns the objects that switch by themselves: people and monsters out of
     /// squads, and the squads.
     fn switchables(&self, core: &Core) -> Vec<u16> {

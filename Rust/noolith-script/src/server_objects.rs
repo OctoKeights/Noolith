@@ -551,6 +551,8 @@ pub struct ServerObject {
     pub pda_character: String,
     pub info_portion: String,
     pub document: String,
+    /// Saved client `object_binder:save` packet bytes across offline/level switches.
+    pub script_data: Vec<u8>,
 }
 
 impl ServerObject {
@@ -690,6 +692,7 @@ impl ServerObject {
             pda_character: String::new(),
             info_portion: String::new(),
             document: String::new(),
+            script_data: Vec::new(),
         };
         let line = |name: &str| system.and_then(|ini| ini.read_string(section, name));
 

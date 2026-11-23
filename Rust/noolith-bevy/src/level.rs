@@ -254,6 +254,7 @@ fn take_level(
     mut commands: Commands,
     start: Res<StartCamera>,
     saved: Option<Res<LoadedSave>>,
+    pending_change: Option<Res<crate::scripts::PendingLevelChange>>,
     mut level: ResMut<Level>,
     mut spawned: ResMut<Spawned>,
     mut mesh_assets: ResMut<Assets<Mesh>>,
@@ -281,23 +282,36 @@ fn take_level(
         ));
     }
     debug!("Noolith: {colliders} colliders");
-    let level_start = match saved.as_deref() {
-        Some(saved) => LevelStart {
+    let level_start = if let Some(saved) = saved.as_deref() {
+        LevelStart {
             view: None,
             start: Some((saved.feet, saved.yaw)),
             pitch: saved.pitch,
             min: scene.min,
             max: scene.max,
             collision: colliders > 0,
-        },
-        None => LevelStart {
+        }
+    } else if let Some(change) = pending_change.as_deref() {
+        LevelStart {
+            view: None,
+            start: Some((
+                space::from_xray_position(change.0.position),
+                change.0.angles[1],
+            )),
+            pitch: change.0.angles[0],
+            min: scene.min,
+            max: scene.max,
+            collision: colliders > 0,
+        }
+    } else {
+        LevelStart {
             view: start.0,
             start: scene.player_start,
             pitch: 0.0,
             min: scene.min,
             max: scene.max,
             collision: colliders > 0,
-        },
+        }
     };
     commands.insert_resource(level_start);
     let meshes: Vec<Handle<Mesh>> = scene

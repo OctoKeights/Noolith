@@ -378,9 +378,7 @@ fn load_saved_game(
     };
 
     despawn_music_owner(world);
-    if let Some(scripts) = world.get_non_send::<Scripts>() {
-        scripts.engine.activate_main_menu(false);
-    }
+    scripts::stop_scripts(world);
     game::ensure_game(world, &target_dir);
     if let Some(game_res) = world.get_non_send::<Game>() {
         game_res
@@ -436,9 +434,7 @@ fn start_new_game(world: &mut World, game: &str, game_dir: &Path) {
     let difficulty = world
         .get_non_send::<Scripts>()
         .map(|scripts| scripts.engine.game_difficulty());
-    if let Some(scripts) = world.get_non_send::<Scripts>() {
-        scripts.engine.activate_main_menu(false);
-    }
+    scripts::stop_scripts(world);
     game::ensure_game(world, game_dir);
     if let Some(game_res) = world.get_non_send::<Game>() {
         if let Some(d) = difficulty {

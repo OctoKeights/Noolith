@@ -169,6 +169,9 @@ impl NetPacket {
     pub fn w_u8(&mut self, v: u8) {
         self.data.push(v);
     }
+    pub fn w_s8(&mut self, v: i8) {
+        self.data.push(v as u8);
+    }
     pub fn w_u16(&mut self, v: u16) {
         self.data.extend_from_slice(&v.to_le_bytes());
     }
@@ -339,6 +342,7 @@ pub fn register_net_packet(lua: &mut Lua) -> Result<(), String> {
     writer!(b, "w_u16", w_u16, |s| int(s, 2) as u16);
     writer!(b, "w_s16", w_s16, |s| int(s, 2) as i16);
     writer!(b, "w_u8", w_u8, |s| int(s, 2) as u8);
+    writer!(b, "w_s8", w_s8, |s| int(s, 2) as i8);
     writer!(b, "w_bool", w_bool, |s| s.boolean(2));
     b = b.method("w_float_q16", |this, stack| {
         this.0

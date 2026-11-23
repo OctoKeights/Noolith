@@ -308,6 +308,12 @@ impl Core {
         }
     }
 
+    /// Clears attached-item visuals when changing levels, keeping `(item_id, server_id)`
+    /// pairings intact so carried items persist across levels.
+    pub(crate) fn clear_attached_items(&self) {
+        self.actor_items.borrow_mut().attached.clear();
+    }
+
     /// Someone goes offline, and the level objects of what they carry go with them.
     pub fn destroy_item_objects_of(&self, owner: u16) {
         let Some(holder) = self.alife().and_then(|alife| alife.object(owner)) else {

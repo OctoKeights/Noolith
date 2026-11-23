@@ -141,8 +141,18 @@ mod harness {
         fn is_wfx_playing(&self) -> bool {
             self.disk.is_wfx_playing()
         }
+        fn set_actor_position(&self, position: [f32; 3]) {
+            self.disk.set_actor_position(position);
+        }
+        fn set_actor_direction(&self, heading: f32) {
+            self.disk.set_actor_direction(heading);
+        }
         fn frame(&self) -> FrameInfo {
-            FrameInfo::default()
+            FrameInfo {
+                delta_seconds: 0.033,
+                delta_ms: 33,
+                ..FrameInfo::default()
+            }
         }
     }
 
@@ -207,7 +217,8 @@ mod harness {
             .get(3)
             .filter(|a| !a.starts_with('-'))
             .map_or(10.0, |a| noolith_data::text::atof(a));
-        let (mut lua, mut new_game_lua, mut seed) = (Vec::new(), Vec::new(), None);
+        let (mut lua, mut new_game_lua, mut frame_lua, mut seed) =
+            (Vec::new(), Vec::new(), Vec::<(i32, String)>::new(), None);
         let disk = DiskHost::default();
         let (mut quiet, mut talk, mut search, mut trade, mut tips, mut stub_marshal) =
             (false, false, false, false, false, false);
@@ -244,6 +255,12 @@ mod harness {
                     i += 1;
                     new_game_lua.push(args[i].clone());
                 }
+                "--frame-lua" if i + 1 < args.len() => {
+                    i += 1;
+                    if let Some((f, code)) = args[i].split_once(':') {
+                        frame_lua.push((noolith_data::text::strtol(f).0, code.to_string()));
+                    }
+                }
                 "--seed" if i + 1 < args.len() => {
                     i += 1;
                     seed = Some(args[i].clone());
@@ -255,10 +272,12 @@ mod harness {
         let started_at = std::time::Instant::now();
         let elapsed = || g(started_at.elapsed().as_secs_f64());
 
-        let (clock, time_of_day, assumed) = (
+        let (clock, time_of_day, assumed, teleported_pos, teleported_heading) = (
             disk.time_ms.clone(),
             disk.time_of_day.clone(),
             disk.assumed.clone(),
+            disk.teleported_pos.clone(),
+            disk.teleported_heading.clone(),
         );
         let assume_sounds = disk.assume_sounds.get();
         let counts = Rc::new(Counts::default());
@@ -356,8 +375,8 @@ mod harness {
             g(f64::from(spawn.position[1])),
             g(f64::from(spawn.position[2]))
         );
-        let (position, direction) = (spawn.position, spawn.direction);
-        let actor_object = engine.spawn_object(spawn);
+        let (mut position, mut direction) = (spawn.position, spawn.direction);
+        let mut actor_object = engine.spawn_object(spawn);
         println!(
             "== actor object: {}",
             if actor_object.is_some() {
@@ -370,14 +389,54 @@ mod harness {
         let dt = 33u32;
         let frames = (seconds * 1000.0 / f64::from(dt)) as i32;
         let (mut online, mut offline) = (0, 0);
-        for _ in 0..frames {
+        for frame_idx in 0..frames {
             clock.set(clock.get() + dt);
             time_of_day.set(time_of_day.get() + dt as f32 / 1000.0 * 10.0);
+            for (at_frame, code) in &frame_lua {
+                if *at_frame == frame_idx {
+                    run_lua(&engine, code);
+                }
+            }
+            if let Some(p) = teleported_pos.take() {
+                position = p;
+            }
+            if let Some(h) = teleported_heading.take() {
+                direction = [-h.sin(), 0.0, h.cos()];
+            }
             if let Some(actor) = &actor_object {
                 engine.update_object(actor, dt, position, direction);
             }
+            if let Some(p) = teleported_pos.take() {
+                position = p;
+            }
+            if let Some(h) = teleported_heading.take() {
+                direction = [-h.sin(), 0.0, h.cos()];
+            }
             engine.update_alife(dt);
+            if let Some(p) = teleported_pos.take() {
+                position = p;
+            }
+            if let Some(h) = teleported_heading.take() {
+                direction = [-h.sin(), 0.0, h.cos()];
+            }
             engine.update_post_effectors(dt as f32 / 1000.0);
+            if let Some(change) = engine.take_level_change() {
+                let from_level = engine.level_name();
+                actor_object = engine.change_level(&change);
+                position = change.position;
+                let h = change.angles[1];
+                direction = [-h.sin(), 0.0, h.cos()];
+                teleported_pos.set(None);
+                teleported_heading.set(None);
+                println!(
+                    "== level change: {} -> {} ({} {} {})",
+                    from_level,
+                    change.dest_level,
+                    g(f64::from(position[0])),
+                    g(f64::from(position[1])),
+                    g(f64::from(position[2]))
+                );
+            }
             for s in engine.alife_switches.borrow_mut().drain(..) {
                 if s.online {
                     online += 1;

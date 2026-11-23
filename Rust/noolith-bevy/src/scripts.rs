@@ -30,6 +30,7 @@ use noolith_data::file_io::write_file_atomic;
 use noolith_game::game_ui::{UiCommand, parse_console_command, saves_dir_for, user_config_path};
 use noolith_script::alife::ALifeSwitch;
 use noolith_script::engine::{Engine, FrameInfo, Host, LogLevel, SoundPlay};
+use noolith_script::exports_world::LevelChange;
 use noolith_script::game_host::{GameClock, GameHost};
 use noolith_script::game_object::ObjectSpawn;
 
@@ -331,6 +332,11 @@ impl Default for PlayerInput {
     }
 }
 
+/// A cross-level transition in progress, keeping [`Scripts`] (`Engine` +
+/// `ALife`) alive across [`AppState::Loading`].
+#[derive(Resource, Clone, Debug)]
+pub struct PendingLevelChange(pub LevelChange);
+
 /// The level's scripts: starting them is tried once.
 #[derive(Resource, Default)]
 struct ScriptsTried(bool);
@@ -347,7 +353,7 @@ impl Plugin for ScriptsPlugin {
             .init_resource::<ScriptsTried>()
             .add_systems(
                 Update,
-                (bring_actor, run_scripts)
+                (bring_actor, run_scripts, check_level_change)
                     .chain()
                     .in_set(ScriptsFrame)
                     .after(PlayerMoves)
@@ -357,7 +363,7 @@ impl Plugin for ScriptsPlugin {
             .add_systems(Update, prepare_scripts.run_if(in_state(AppState::Loading)))
             // Off the level, leaving a menu's scripts to load a level, or back
             // to the menu from the loading screen.
-            .add_systems(OnExit(AppState::Playing), stop_scripts)
+            .add_systems(OnExit(AppState::Playing), leave_playing_scripts)
             .add_systems(OnExit(AppState::Menu), stop_scripts)
             .add_systems(OnEnter(AppState::Menu), stop_scripts);
     }
@@ -528,6 +534,14 @@ fn prepare_scripts(world: &mut World, mut frames: Local<u32>) {
         *frames = 0;
         return;
     }
+    if let Some(pending) = world.get_resource::<PendingLevelChange>().cloned()
+        && let Some(scripts) = world.get_non_send::<Scripts>()
+    {
+        scripts.engine.finish_level_change(&pending.0);
+        world.resource_mut::<ScriptsTried>().0 = true;
+        *frames = 0;
+        return;
+    }
     // The loading screen first: the start holds the main thread for seconds.
     *frames += 1;
     if *frames < 3 {
@@ -565,9 +579,12 @@ fn bring_actor(world: &mut World) {
     let Some((position, direction)) = placed else {
         return;
     };
+    let pending_change = world.remove_resource::<PendingLevelChange>();
     if !world.resource::<ScriptsTried>().0 {
         world.resource_mut::<ScriptsTried>().0 = true;
-        if let Some(scripts) = prepare(world) {
+        if let (Some(pending), Some(scripts)) = (&pending_change, world.get_non_send::<Scripts>()) {
+            scripts.engine.finish_level_change(&pending.0);
+        } else if let Some(scripts) = prepare(world) {
             world.insert_non_send(scripts);
         }
     }
@@ -586,7 +603,12 @@ fn bring_actor(world: &mut World) {
     if !scripts.actor {
         *scripts.front.weathers.borrow_mut() = weathers;
         *scripts.front.weather.borrow_mut() = weather;
-        if let Some(seconds) = time_of_day {
+        if pending_change.is_some() {
+            let kept_tod = scripts.clock.time_of_day();
+            if let Some(mut environment) = world.get_resource_mut::<LevelEnvironment>() {
+                environment.set_time_of_day(kept_tod);
+            }
+        } else if let Some(seconds) = time_of_day {
             scripts.clock.set_time_of_day(seconds);
         }
         if let Some(saved) = saved {
@@ -768,9 +790,86 @@ fn run_scripts(
     }
 }
 
+/// Transitions to `change.dest_level` while keeping `Scripts` (`Engine` +
+/// `ALife`) alive across [`AppState::Loading`].
+fn check_level_change(world: &mut World) {
+    if matches!(
+        *world.resource::<NextState<AppState>>(),
+        NextState::Pending(_)
+    ) {
+        return;
+    }
+    let change = world
+        .get_non_send::<Scripts>()
+        .and_then(|scripts| scripts.engine.take_level_change());
+    let Some(change) = change else {
+        return;
+    };
+    let Some(choice) = world.get_resource::<LevelChoice>().cloned() else {
+        return;
+    };
+    if !choice
+        .game_dir
+        .join("levels")
+        .join(&change.dest_level)
+        .exists()
+    {
+        warn!(
+            "Noolith: level changer target '{}' does not exist in {}",
+            change.dest_level,
+            choice.game_dir.display()
+        );
+        return;
+    }
+    info!(
+        "Noolith: changing level {} -> {}",
+        choice.level, change.dest_level
+    );
+    if let Some(mut scripts) = world.get_non_send_mut::<Scripts>() {
+        scripts.engine.begin_level_change(&change);
+        scripts.actor = false;
+        scripts.switches.clear();
+        scripts.front.sounds.clear();
+        scripts.front.particles.clear();
+        scripts.front.asked_weather.borrow_mut().clear();
+        scripts.front.actor_teleport.set(None);
+        scripts.front.actor_heading.set(None);
+        scripts.front.script_paused.set(false);
+    }
+    if let Some(game) = world.get_non_send::<Game>() {
+        game.player.set_world_level(&change.dest_level);
+    }
+    world.remove_resource::<LoadedSave>();
+    world.insert_resource(LevelChoice {
+        level: change.dest_level.clone(),
+        ..choice
+    });
+    world.insert_resource(PendingLevelChange(change));
+    if let Some(mut tried) = world.get_resource_mut::<ScriptsTried>() {
+        tried.0 = false;
+    }
+    world
+        .resource_mut::<NextState<AppState>>()
+        .set(AppState::Loading);
+}
+
+fn leave_playing_scripts(world: &mut World) {
+    if world.contains_resource::<PendingLevelChange>() {
+        if let Some(mut tried) = world.get_resource_mut::<ScriptsTried>() {
+            tried.0 = false;
+        }
+        if let Some(mut input) = world.get_resource_mut::<PlayerInput>() {
+            input.enabled = true;
+        }
+        return;
+    }
+    stop_scripts(world);
+}
+
 /// The level or menu is left: the actor's object goes (its `net_destroy`
 /// runs), and the engine with its game.
 pub(crate) fn stop_scripts(world: &mut World) {
+    world.remove_resource::<PendingLevelChange>();
     if let Some(scripts) = world.remove_non_send::<Scripts>() {
         scripts.engine.activate_main_menu(false);
         if scripts.actor

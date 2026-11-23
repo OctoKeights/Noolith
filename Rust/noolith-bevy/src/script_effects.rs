@@ -138,6 +138,12 @@ impl SoundBoard {
         self.seconds(name)
             .map_or(0, |seconds| (seconds * 1000.0) as u32)
     }
+
+    pub fn clear(&self) {
+        *self.sounds.borrow_mut() = ScriptSounds::default();
+        self.stopped.borrow_mut().clear();
+        self.retuned.borrow_mut().clear();
+    }
 }
 
 /// The scripts' particle effects (`particles_object`), as the engine's host has
@@ -195,6 +201,10 @@ impl ParticleBoard {
 
     pub fn take_actions(&self) -> Vec<ScriptParticleAction> {
         self.particles.borrow_mut().take_actions()
+    }
+
+    pub fn clear(&self) {
+        *self.particles.borrow_mut() = ScriptParticles::default();
     }
 }
 

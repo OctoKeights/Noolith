@@ -258,6 +258,8 @@ pub struct DiskHost {
     pub sound_vol: Cell<f32>,
     pub torch_on: Cell<bool>,
     pub wfx_playing: Cell<bool>,
+    pub teleported_pos: Rc<Cell<Option<[f32; 3]>>>,
+    pub teleported_heading: Rc<Cell<Option<f32>>>,
     /// Takes a sound set the data hasn't got as present (its first file), as the
     /// harness has no sound archives.
     pub assume_sounds: Cell<bool>,
@@ -278,6 +280,8 @@ impl Default for DiskHost {
             sound_vol: Cell::new(1.0),
             torch_on: Cell::new(false),
             wfx_playing: Cell::new(false),
+            teleported_pos: Rc::default(),
+            teleported_heading: Rc::default(),
             assume_sounds: Cell::new(false),
             assumed: Rc::default(),
             last_base: RefCell::new(String::new()),
@@ -393,6 +397,12 @@ impl Host for DiskHost {
     }
     fn is_wfx_playing(&self) -> bool {
         self.wfx_playing.get()
+    }
+    fn set_actor_position(&self, position: [f32; 3]) {
+        self.teleported_pos.set(Some(position));
+    }
+    fn set_actor_direction(&self, heading: f32) {
+        self.teleported_heading.set(Some(heading));
     }
     fn list_files(&self, folder: &str, mask: &str) -> Vec<String> {
         let ending = lower(mask.trim_start_matches('*'));
@@ -523,6 +533,9 @@ pub struct Core {
     pub(crate) weapon_blocks: Cell<i32>,
     pub(crate) post_effectors: RefCell<crate::game_object::PostEffectorStore>,
     pub(crate) cam_effectors: RefCell<crate::exports_world::EffectorStore>,
+    pub(crate) inside_level_changer: Cell<u16>,
+    pub(crate) pending_level_change: RefCell<Option<crate::exports_world::LevelChange>>,
+    pub(crate) prompted_level_change: RefCell<Option<crate::exports_world::LevelChange>>,
     /// The player as the game keeps them (their inventory and condition), when the
     /// host has one.
     game_actor: RefCell<Option<Rc<RefCell<noolith_data::game::actor::Actor>>>>,
@@ -757,6 +770,13 @@ impl Core {
             let saved = self.console.borrow().save_text() + &self.bindings_save_text();
             self.host.write_user_config(&saved);
             return;
+        }
+        if let Some(level) = text.strip_prefix("jump_to_level ") {
+            let level = level.trim();
+            if let Some(change) = self.jump_to_level_target(level) {
+                *self.pending_level_change.borrow_mut() = Some(change);
+                return;
+            }
         }
         // The key bindings and the main menu.
         if self.ui_console(text) {
@@ -1502,6 +1522,9 @@ impl Engine {
             weapon_blocks: Cell::new(0),
             post_effectors: Default::default(),
             cam_effectors: Default::default(),
+            inside_level_changer: Cell::new(0xFFFF),
+            pending_level_change: RefCell::new(None),
+            prompted_level_change: RefCell::new(None),
             game_actor: RefCell::new(None),
             people: Default::default(),
             trade: Default::default(),

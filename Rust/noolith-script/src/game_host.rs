@@ -73,6 +73,11 @@ impl GameClock {
         self.time_of_day.set(seconds.max(0.0));
     }
 
+    /// Current time of day in seconds since midnight.
+    pub fn time_of_day(&self) -> f32 {
+        self.time_of_day.get()
+    }
+
     /// Advances the game clock by `days`, `hours`, and `minutes` (`level.change_game_time`).
     pub fn advance_game_time(&self, days: u32, hours: u32, minutes: u32) -> f32 {
         let added = hours as f32 * 3600.0 + minutes as f32 * 60.0;

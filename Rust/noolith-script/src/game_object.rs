@@ -582,8 +582,19 @@ impl Core {
             self.call_binder(&object, "reload", &[Arg::Text(&section)], Wanted::Nothing)?;
             self.call_binder(&object, "reinit", &[], Wanted::Nothing)?;
             // `net_spawn` gets the object's server object (the actor's `se_actor`), as from
-            // the simulator.
+            // the simulator. Saved binder bytes (`object_binder:load`) restore before
+            // `net_spawn` runs.
             let server = self.alife().and_then(|alife| alife.object(id));
+            if let Some(bytes) = server
+                .as_ref()
+                .map(|s| s.borrow().script_data.clone())
+                .filter(|b| !b.is_empty())
+            {
+                let reader = crate::net_packet::ScriptPacket(Rc::new(RefCell::new(
+                    crate::net_packet::NetPacket::new(bytes),
+                )));
+                self.call_binder(&object, "load", &[Arg::Packet(&reader)], Wanted::Nothing)?;
+            }
             match self.call_binder(
                 &object,
                 "net_spawn",
@@ -655,6 +666,51 @@ impl Core {
             server.borrow_mut().position = Fvector::new(position[0], position[1], position[2]);
         }
         self.binder_update(object, delta_ms);
+    }
+
+    /// Writes an online object's `object_binder:save` packet onto its server object
+    /// when `id == 0` (`actor_binder`) or `net_save_relevant()` returns true.
+    pub fn save_binder_data(&self, object: &ObjectRef) {
+        let (id, has_binder, failed, name) = {
+            let o = object.borrow();
+            (
+                o.desc.id,
+                o.has_binder(),
+                o.binder_failed,
+                o.desc.name.clone(),
+            )
+        };
+        if !has_binder || failed {
+            return;
+        }
+        let relevant = if id == 0 {
+            true
+        } else {
+            matches!(
+                self.call_binder(object, "net_save_relevant", &[], Wanted::Bool),
+                Ok(Given::Bool(true))
+            )
+        };
+        if !relevant {
+            return;
+        }
+        let Some(server) = self.alife().and_then(|alife| alife.object(id)) else {
+            return;
+        };
+        let packet = crate::net_packet::ScriptPacket(Rc::new(RefCell::new(
+            crate::net_packet::NetPacket::default(),
+        )));
+        match self.call_binder(object, "save", &[Arg::Packet(&packet)], Wanted::Nothing) {
+            Ok(_) => {
+                server.borrow_mut().script_data = packet.0.borrow().data.clone();
+            }
+            Err(error) => {
+                self.log(
+                    LogLevel::Error,
+                    &format!("Saving the script of {name}: {error}"),
+                );
+            }
+        }
     }
 
     /// The object goes: its binder's `net_destroy` (where the scripts forget it),
@@ -787,6 +843,7 @@ impl Core {
                     }
                 }
                 (false, Some(existing), _) => {
+                    self.save_binder_data(&existing);
                     self.destroy_item_objects_of(id);
                     self.destroy_object(&existing);
                 }
