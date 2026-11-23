@@ -304,6 +304,7 @@ fn pick_up(
     scripts: Option<NonSend<Scripts>>,
     players: Query<(&Player, &Transform)>,
     items: Query<(&LyingItem, &Transform)>,
+    mut visibilities: Query<&mut Visibility>,
     query: SpatialQuery,
     colliders: Query<&ColliderOf>,
     mut sounds: MessageWriter<PlaySound>,
@@ -334,6 +335,20 @@ fn pick_up(
             let centre = centre_of(item, at);
             if all || centre.distance_squared(eye) < NEAR * NEAR {
                 world.move_item(item.id, &space::xray_position(centre));
+            }
+        }
+    }
+    for (item, _) in &items {
+        let target = if game.is_world_item_hidden(item.id) {
+            Visibility::Hidden
+        } else {
+            Visibility::Inherited
+        };
+        for &part in &item.parts {
+            if let Ok(mut vis) = visibilities.get_mut(part)
+                && *vis != target
+            {
+                *vis = target;
             }
         }
     }

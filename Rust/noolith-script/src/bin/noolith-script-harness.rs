@@ -230,8 +230,8 @@ mod harness {
         let (mut lua, mut new_game_lua, mut frame_lua, mut seed) =
             (Vec::new(), Vec::new(), Vec::<(i32, String)>::new(), None);
         let disk = DiskHost::default();
-        let (mut quiet, mut talk, mut search, mut trade, mut tips, mut stub_marshal) =
-            (false, false, false, false, false, false);
+        let (mut quiet, mut talk, mut search, mut trade, mut mechanic, mut tips, mut stub_marshal) =
+            (false, false, false, false, false, false, false);
         let (mut sequences, mut upgrade_items, mut at_object) =
             (Vec::new(), Vec::new(), String::new());
         let (mut save_to, mut load_from) = (String::new(), String::new());
@@ -245,6 +245,7 @@ mod harness {
                 "--search" => search = true,
                 "--tips" => tips = true,
                 "--trade" => trade = true,
+                "--mechanic" => mechanic = true,
                 "--stub-marshal" => stub_marshal = true,
                 "--at" if i + 1 < args.len() => {
                     i += 1;
@@ -768,6 +769,86 @@ mod harness {
             }
             engine.set_game_ui_active(false);
             println!("== trade: {traders} of {people} people on the level trade");
+        }
+
+        if mechanic {
+            let ids = engine
+                .run_string("local t = {} for id = 1, 65534 do local o = level.object_by_id(id) if o and IsStalker(o) and o:alive() and o:id() ~= 0 then t[#t+1] = tostring(id) end end return table.concat(t, ',')")
+                .ok()
+                .and_then(|ids| ids.into_iter().next())
+                .unwrap_or_default();
+            engine.set_game_ui_active(true);
+            let mut mechanics = 0;
+            for id_str in ids.split(',').filter(|s| !s.is_empty()) {
+                let id = id_str.parse::<u16>().unwrap_or(0);
+                if !engine.is_mechanic(id) || !engine.start_upgrade(id) {
+                    continue;
+                }
+                let Some(partner) = engine.upgrade() else {
+                    continue;
+                };
+                mechanics += 1;
+                let window = engine.has_game_ui() && engine.game_ui().is_upgrade_shown();
+                if actor.borrow().money < 15000 {
+                    actor.borrow_mut().money = 15000;
+                }
+                let items = actor.borrow().inventory.all();
+                let upgradable: Vec<_> = items
+                    .iter()
+                    .filter(|it| partner.can_upgrade(it))
+                    .cloned()
+                    .collect();
+                println!(
+                    "  mechanic {} ({}): window {}, upgrades {} of {} items",
+                    partner.name(),
+                    partner.community(),
+                    if window { "open" } else { "not open" },
+                    upgradable.len(),
+                    items.len()
+                );
+                let mut did_repair = false;
+                let mut did_upgrade = false;
+                for target in &upgradable {
+                    if !did_repair {
+                        target.borrow_mut().condition = 0.85;
+                        engine.sync_actor_inventory();
+                        if partner.can_repair(target).0 {
+                            let money_before = actor.borrow().money;
+                            let repaired = partner.repair(target);
+                            println!(
+                                "    repaired {}: {} (cond {}, money {money_before} -> {})",
+                                target.borrow().section,
+                                repaired,
+                                g(f64::from(target.borrow().condition)),
+                                actor.borrow().money
+                            );
+                            did_repair = repaired;
+                        }
+                    }
+                    if !did_upgrade {
+                        let slots = partner.upgrades_of(target);
+                        if let Some(slot) = slots
+                            .iter()
+                            .find(|u| u.state == noolith_data::game::upgrades::UpgradeResult::Ok)
+                        {
+                            let money_before = actor.borrow().money;
+                            let ok = partner.install_upgrade(target, &slot.id);
+                            println!(
+                                "    installed {} on {}: {} (upgrades={}, money {money_before} -> {})",
+                                slot.id,
+                                target.borrow().section,
+                                ok,
+                                target.borrow().upgrades.len(),
+                                actor.borrow().money
+                            );
+                            did_upgrade = ok;
+                        }
+                    }
+                }
+                engine.stop_upgrade();
+            }
+            engine.set_game_ui_active(false);
+            println!("== mechanic: {mechanics} technicians tested");
         }
 
         for item in &upgrade_items {

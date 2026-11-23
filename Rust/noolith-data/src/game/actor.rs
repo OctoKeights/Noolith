@@ -14,9 +14,12 @@ use crate::game::combat::{
     Armor, BoneDamage, ConditionRules, Difficulty, HIT_TYPE_COUNT, Hit, HitEffect, HitType,
     Immunities, Wound, Wounds, compute_hit, difficulty_name,
 };
+use crate::game::grenade::{GrenadeParams, GrenadeThrow};
 use crate::game::items::{
-    HELMET_SLOT, ItemCatalogue, ItemInfo, ItemKind, NO_SLOT, OUTFIT_SLOT, SLOT_COUNT,
+    BOLT_SLOT, DETECTOR_SLOT, GRENADE_SLOT, HELMET_SLOT, INV_SLOT_2, INV_SLOT_3, ItemCatalogue,
+    ItemInfo, ItemKind, NO_SLOT, OUTFIT_SLOT, SLOT_COUNT,
 };
+use crate::game::upgrades::UpgradeManager;
 use crate::game::weapon::{
     ActorAccuracyParams, FireContext, ShooterState, Weapon, WeaponFrame, WeaponParams,
     actor_accuracy,
@@ -57,6 +60,8 @@ pub struct Item {
     /// A weapon's attached addons (`CSE_ALifeItemWeapon`'s flags: 1 scope, 2
     /// grenade launcher and 4 silencer).
     pub addons: u8,
+    /// Installed technician upgrades (`CSE_ALifeInventoryItem::m_upgrades`).
+    pub upgrades: Vec<String>,
     pub place: Place,
     /// When in a slot.
     pub slot: i32,
@@ -73,10 +78,19 @@ impl Default for Item {
             ammo_type: 0,
             portions: 1,
             addons: 0,
+            upgrades: Vec::new(),
             place: Place::Ruck,
             slot: NO_SLOT,
         }
     }
+}
+
+/// A bolt or grenade thrown from the actor's hand this frame.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ThrownItem {
+    pub section: String,
+    pub force: f32,
+    pub params: GrenadeParams,
 }
 
 /// An item as the inventory hands it out. The C++ gives a plain pointer to an
@@ -936,6 +950,8 @@ pub struct Actor {
     pub quick_slots: [String; 4],
     /// The slot in the hands (kWPN_1..6 choose it), or `NO_SLOT`.
     pub active_slot: i32,
+    /// Whether the left-hand detector (`DETECTOR_SLOT`) is currently held out.
+    pub detector_active: bool,
     /// Where the player is in X-Ray space (metres), with the heading (radians), for
     /// the maps.
     pub position: [f32; 3],
@@ -956,6 +972,9 @@ pub struct Actor {
     reload_pending: bool,
     outfit_armor: WornArmor,
     helmet_armor: WornArmor,
+    missile_throw: Option<(String, GrenadeThrow)>,
+    thrown_items: Vec<ThrownItem>,
+    just_thrown: bool,
 }
 
 impl Default for Actor {
@@ -971,6 +990,7 @@ impl Default for Actor {
             condition: ActorCondition::default(),
             quick_slots: Default::default(),
             active_slot: NO_SLOT,
+            detector_active: false,
             position: [0.0; 3],
             heading: 0.0,
             level: String::new(),
@@ -985,6 +1005,9 @@ impl Default for Actor {
             reload_pending: false,
             outfit_armor: WornArmor::default(),
             helmet_armor: WornArmor::default(),
+            missile_throw: None,
+            thrown_items: Vec::new(),
+            just_thrown: false,
         }
     }
 }
@@ -1051,13 +1074,49 @@ impl Actor {
         self.set_difficulty(self.difficulty);
         self.weapon.bind(None, None, None);
         self.reload_pending = false;
+        self.detector_active = false;
+        self.missile_throw = None;
+        self.thrown_items.clear();
+        self.just_thrown = false;
         self.outfit_armor = WornArmor::default();
         self.helmet_armor = WornArmor::default();
         self.money = f32_to_i32(catalogue.float("actor", "money", 0.0));
 
         let supplies = self.read_specific_character(read_config);
         self.spawn_supplies(&supplies);
+        if self.inventory.item_from_slot(BOLT_SLOT).is_none() && catalogue.get("bolt").is_some() {
+            self.inventory.add("bolt", true);
+        }
         self.fill_quick_slots();
+    }
+
+    /// Drains any bolts or grenades thrown since the last call.
+    pub fn take_thrown_items(&mut self) -> Vec<ThrownItem> {
+        std::mem::take(&mut self.thrown_items)
+    }
+
+    /// Recomputes `item.info` with `item.upgrades` applied via `UpgradeManager`.
+    pub fn refresh_item_upgrades(&self, item: &ItemRef) {
+        let Some(cat) = self.the_catalogue() else {
+            return;
+        };
+        let Some(ini) = cat.ini() else {
+            return;
+        };
+        let (section, upgrades) = {
+            let i = item.borrow();
+            (i.section.clone(), i.upgrades.clone())
+        };
+        let Some(base) = cat.get(&section) else {
+            return;
+        };
+        if upgrades.is_empty() {
+            item.borrow_mut().info = Some(base);
+            return;
+        }
+        let mut mgr = UpgradeManager::new(ini.clone());
+        let updated = mgr.apply_to_info(&base, &upgrades);
+        item.borrow_mut().info = Some(Rc::new(updated));
     }
 
     /// Reads the actor's `specific_character` (gameplay\character_desc_general.xml
@@ -1344,7 +1403,18 @@ impl Actor {
         };
         self.weapon
             .bind(if params.is_some() { active } else { None }, params, c);
-        self.weapon.update(dt, &ctx)
+        if let Some((_, throw)) = &mut self.missile_throw {
+            throw.hold(dt);
+        }
+        if self.inventory.item_from_slot(DETECTOR_SLOT).is_none() {
+            self.detector_active = false;
+        }
+        let mut frame = self.weapon.update(dt, &ctx);
+        if self.just_thrown {
+            self.just_thrown = false;
+            frame.swing = true;
+        }
+        frame
     }
 
     /// Picks an item up off the ground, with its rounds, condition and portions.
@@ -1486,20 +1556,101 @@ impl Actor {
     /// kWPN_N: the slot's item goes into the hands, or out of them when it's there
     /// already.
     pub fn select_slot(&mut self, slot: i32) {
+        self.missile_throw = None;
         if slot == self.active_slot || self.inventory.item_from_slot(slot).is_none() {
             self.active_slot = NO_SLOT;
         } else {
             self.active_slot = slot;
+            if slot == INV_SLOT_3 {
+                self.detector_active = false;
+            }
+        }
+    }
+
+    fn active_missile_params(&self) -> Option<(ItemRef, GrenadeParams)> {
+        if self.active_slot != GRENADE_SLOT && self.active_slot != BOLT_SLOT {
+            return None;
+        }
+        let item = self.active_item()?;
+        let ini = self.the_catalogue()?.ini().cloned()?;
+        let section = item.borrow().section.clone();
+        let params = GrenadeParams::load(&ini, &section)?;
+        Some((item, params))
+    }
+
+    fn finish_missile_throw(&mut self, item: &ItemRef, params: GrenadeParams, force: f32) {
+        let section = item.borrow().section.clone();
+        let is_grenade = item
+            .borrow()
+            .info
+            .as_ref()
+            .is_some_and(|info| info.kind == ItemKind::Grenade);
+        self.thrown_items.push(ThrownItem {
+            section: section.clone(),
+            force,
+            params,
+        });
+        self.just_thrown = true;
+        if is_grenade {
+            self.raise(item, "drop");
+            self.inventory.remove(item);
+            let next = self
+                .inventory
+                .ruck()
+                .into_iter()
+                .find(|i| i.borrow().section == section)
+                .or_else(|| {
+                    self.inventory.ruck().into_iter().find(|i| {
+                        i.borrow()
+                            .info
+                            .as_ref()
+                            .is_some_and(|info| info.kind == ItemKind::Grenade)
+                    })
+                });
+            if let Some(next) = next {
+                self.inventory.to_slot(Some(&next), GRENADE_SLOT);
+            } else {
+                self.active_slot = NO_SLOT;
+            }
         }
     }
 
     /// The weapon's keys by their bind names (`CActor::IR_OnKeyboardPress` and
     /// `IR_OnKeyboardRelease`): kWPN_FIRE and kWPN_ZOOM work held (the zoom key is
     /// a knife's second blow), kWPN_1..6 (knife, pistol, rifle, grenade,
-    /// binoculars and bolt), kWPN_RELOAD and the fire modes when pressed. Returns
-    /// false if the action isn't one of them, or is one that only a press does and
-    /// this is its release.
+    /// binoculars and bolt), kDETECTOR, kWPN_RELOAD and the fire modes when pressed.
+    /// Returns false if the action isn't one of them, or is one that only a press
+    /// does and this is its release.
     pub fn weapon_key(&mut self, action: &str, down: bool) -> bool {
+        if let Some((item, params)) = self.active_missile_params() {
+            match action {
+                "wpn_fire" => {
+                    if down && !self.condition.is_dead() {
+                        let mut throw = GrenadeThrow::new(&params);
+                        throw.start(true);
+                        let force = throw.release();
+                        self.missile_throw = None;
+                        self.finish_missile_throw(&item, params, force);
+                    }
+                    return true;
+                }
+                "wpn_zoom" => {
+                    if down && !self.condition.is_dead() {
+                        let mut throw = GrenadeThrow::new(&params);
+                        if throw.start(false) {
+                            self.missile_throw = Some((item.borrow().section.clone(), throw));
+                        }
+                    } else if let Some((_, mut throw)) = self.missile_throw.take()
+                        && throw.active()
+                    {
+                        let force = throw.release();
+                        self.finish_missile_throw(&item, params, force);
+                    }
+                    return true;
+                }
+                _ => {}
+            }
+        }
         match action {
             "wpn_fire" => self.weapon.set_trigger(down),
             "wpn_zoom" => {
@@ -1510,6 +1661,20 @@ impl Actor {
                 }
             }
             _ if !down => return false,
+            "detector" => {
+                if self.inventory.item_from_slot(DETECTOR_SLOT).is_some() {
+                    self.detector_active = !self.detector_active;
+                    if self.detector_active && self.active_slot == INV_SLOT_3 {
+                        if self.inventory.item_from_slot(INV_SLOT_2).is_some() {
+                            self.active_slot = INV_SLOT_2;
+                        } else if self.inventory.item_from_slot(BOLT_SLOT).is_some() {
+                            self.active_slot = BOLT_SLOT;
+                        } else {
+                            self.active_slot = NO_SLOT;
+                        }
+                    }
+                }
+            }
             "wpn_reload" => {
                 self.start_reload();
             }
@@ -1536,6 +1701,7 @@ impl Actor {
     /// Lets go of the weapon's trigger and zoom (X-Ray's `IR_OnDeactivate`:
     /// something else takes the keys).
     pub fn release_weapon(&mut self) {
+        self.missile_throw = None;
         self.weapon.set_trigger(false);
         self.weapon.set_trigger2(false);
         self.weapon.set_zoomed(false);
@@ -1625,8 +1791,13 @@ impl Actor {
     /// Returns the parts a saved game keeps (JSON object text).
     pub fn to_json(&self) -> String {
         let c = &self.condition;
+        let det_part = if self.detector_active {
+            ", \"detectorActive\": true"
+        } else {
+            ""
+        };
         let mut o = format!(
-            "{{\"money\": {}, \"activeSlot\": {}, \"health\": {}, \"power\": {}, \"maxPower\": {}, \"radiation\": {}, \"satiety\": {}, \"bleeding\": {}, \"psyHealth\": {}, \"alcohol\": {},\n    \"wounds\": [",
+            "{{\"money\": {}, \"activeSlot\": {}{det_part}, \"health\": {}, \"power\": {}, \"maxPower\": {}, \"radiation\": {}, \"satiety\": {}, \"bleeding\": {}, \"psyHealth\": {}, \"alcohol\": {},\n    \"wounds\": [",
             self.money,
             self.active_slot,
             g9(c.health),
@@ -1672,8 +1843,21 @@ impl Actor {
             } else {
                 String::new()
             };
+            let upgrades_part = if !i.upgrades.is_empty() {
+                let mut u_str = String::from(", \"upgrades\": [");
+                for (ui, up) in i.upgrades.iter().enumerate() {
+                    if ui != 0 {
+                        u_str += ", ";
+                    }
+                    u_str += &format!("\"{}\"", json_escape(up));
+                }
+                u_str += "]";
+                u_str
+            } else {
+                String::new()
+            };
             o += &format!(
-                "{}{{\"section\": \"{}\", \"condition\": {}, \"ammo\": {}, \"ammoType\": {}, \"portions\": {}, \"place\": \"{}\", \"slot\": {}{}}}",
+                "{}{{\"section\": \"{}\", \"condition\": {}, \"ammo\": {}, \"ammoType\": {}, \"portions\": {}, \"place\": \"{}\", \"slot\": {}{}{}}}",
                 if first { "\n      " } else { ",\n      " },
                 json_escape(&i.section),
                 g9(i.condition),
@@ -1686,7 +1870,8 @@ impl Actor {
                     Place::Ruck => "ruck",
                 },
                 i.slot,
-                addons_part
+                addons_part,
+                upgrades_part
             );
             first = false;
         }
@@ -1704,6 +1889,10 @@ impl Actor {
         self.inventory.set_catalogue(Some(catalogue.clone()));
         self.money = f64_to_i32(root.number_or("money", f64::from(self.money)));
         self.active_slot = f64_to_i32(root.number_or("activeSlot", f64::from(NO_SLOT)));
+        self.detector_active = matches!(
+            root.find("detectorActive").map(|v| &v.value),
+            Some(Json::Bool(true))
+        );
         let c = &mut self.condition;
         c.health = root.number_or("health", 1.0) as f32;
         c.power = root.number_or("power", 1.0) as f32;
@@ -1763,6 +1952,16 @@ impl Actor {
                     i.ammo_type = f64_to_i32(v.number_or("ammoType", 0.0));
                     i.portions = f64_to_i32(v.number_or("portions", f64::from(i.portions)));
                     i.addons = f64_to_i32(v.number_or("addons", f64::from(i.addons))) as u8;
+                    if let Some(Json::Array(ups)) = v.find("upgrades").map(|u| &u.value) {
+                        i.upgrades = ups
+                            .iter()
+                            .map(|u| u.text().to_string())
+                            .filter(|u| !u.is_empty())
+                            .collect();
+                    }
+                }
+                if !item.borrow().upgrades.is_empty() {
+                    self.refresh_item_upgrades(&item);
                 }
                 let place = v.string_or("place", "ruck");
                 if place == "slot" {
@@ -2185,6 +2384,106 @@ mod tests {
                 && !actor.weapon_key("wpn_7", true)
                 && !actor.weapon_key("wpn_10", true),
             "other keys aren't"
+        );
+    }
+
+    #[test]
+    fn bolts_grenades_detectors_and_upgrades() {
+        let (_, catalogue) = catalogue_of(concat!(
+            "[inventory]\nmax_belt = 5\n[actor]\n[actor_condition]\n",
+            "[bolt]\nclass = II_BOLT\ninv_grid_x = 0\ninv_grid_y = 0\nslot = 5\nforce_min = 10\nforce_const = 20\nforce_max = 20\nforce_grow_speed = 10\ndestroy_time = 10000\n",
+            "[grenade_f1]\nclass = G_F1_S\ninv_grid_x = 1\ninv_grid_y = 0\nslot = 3\nforce_min = 10\nforce_const = 25\nforce_max = 30\nforce_grow_speed = 20\ndestroy_time = 2500\nblast = 3\nblast_r = 5\n",
+            "[detector_simple]\nclass = DET_SIMP\ninv_grid_x = 2\ninv_grid_y = 0\nslot = 8\naf_radius = 30\naf_vis_radius = 3\n",
+            "[wpn_ak74]\nclass = WP_AK74\ninv_grid_x = 3\ninv_grid_y = 0\nslot = 2\nammo_mag_size = 30\nammo_elapsed = 30\nammo_class = ammo_545\n",
+            "[ammo_545]\nclass = AMMO_S\ninv_grid_x = 4\ninv_grid_y = 0\nbox_size = 30\n",
+            "[wpn_pm]\nclass = WP_PM\ninv_grid_x = 5\ninv_grid_y = 0\nslot = 1\nammo_mag_size = 8\nammo_elapsed = 8\nammo_class = ammo_9x18\nupgrades = up_gr_pm\n",
+            "[ammo_9x18]\nclass = AMMO_S\ninv_grid_x = 6\ninv_grid_y = 0\nbox_size = 16\n",
+            "[up_gr_pm]\nelements = up_pm_mag\n",
+            "[up_pm_mag]\nsection = up_sect_pm_mag\nproperty = prop_ammo_size\nprecondition_functor = a\nprecondition_parameter = b\neffect_functor = a\neffect_parameter = b\nprereq_functor = a\nprereq_tooltip_functor = a\nprereq_params = b\nname = st_up\ndescription = st_desc\nicon = ui_up\n",
+            "[up_sect_pm_mag]\ncost = 200\nvalue = +4\nammo_mag_size = +4\n",
+        ));
+        let mut actor = Actor::default();
+        actor.new_game(&catalogue, None);
+        assert!(
+            actor.inventory.item_from_slot(BOLT_SLOT).is_some(),
+            "new_game provides an infinite bolt in BOLT_SLOT"
+        );
+        assert!(
+            actor.weapon_key("wpn_6", true) && actor.active_slot == BOLT_SLOT,
+            "kWPN_6 selects the bolt"
+        );
+        assert!(actor.weapon_key("wpn_fire", true));
+        let thrown = actor.take_thrown_items();
+        assert_eq!(thrown.len(), 1);
+        assert_eq!(thrown[0].section, "bolt");
+        assert!((thrown[0].force - 20.0).abs() < 1e-4);
+        assert!(
+            actor.inventory.item_from_slot(BOLT_SLOT).is_some(),
+            "throwing a bolt does not consume it"
+        );
+
+        actor.inventory.add("grenade_f1", true);
+        actor.inventory.add("grenade_f1", true);
+        assert!(actor.weapon_key("wpn_4", true) && actor.active_slot == GRENADE_SLOT);
+        assert!(actor.weapon_key("wpn_zoom", true));
+        let _ = actor.update_weapon(
+            0.5,
+            &[0.0, 1.7, 0.0],
+            &[0.0, 0.0, 1.0],
+            &ShooterState::default(),
+            true,
+            0.5,
+        );
+        assert!(actor.weapon_key("wpn_zoom", false));
+        let thrown = actor.take_thrown_items();
+        assert_eq!(thrown.len(), 1);
+        assert_eq!(thrown[0].section, "grenade_f1");
+        assert!(
+            thrown[0].force > 15.0,
+            "holding zoom wound up throw force ({})",
+            thrown[0].force
+        );
+        assert_eq!(
+            actor.active_slot, GRENADE_SLOT,
+            "second grenade from ruck auto-equipped into GRENADE_SLOT"
+        );
+        assert!(actor.weapon_key("wpn_fire", true));
+        assert_eq!(actor.take_thrown_items().len(), 1);
+        assert_eq!(
+            actor.active_slot, NO_SLOT,
+            "last grenade thrown leaves hands empty"
+        );
+
+        let pm = actor.inventory.add("wpn_pm", true).expect("pistol");
+        actor.inventory.add("wpn_ak74", true);
+        actor.inventory.add("detector_simple", true);
+        assert!(actor.weapon_key("wpn_3", true) && actor.active_slot == INV_SLOT_3);
+        assert!(actor.weapon_key("detector", true) && actor.detector_active);
+        assert_eq!(
+            actor.active_slot, INV_SLOT_2,
+            "activating detector holsters two-handed rifle for pistol"
+        );
+
+        pm.borrow_mut().upgrades.push("up_pm_mag".to_string());
+        actor.refresh_item_upgrades(&pm);
+        assert_eq!(
+            pm.borrow().info.as_ref().map(|i| i.mag_size),
+            Some(12),
+            "upgrade increased pistol mag_size from 8 to 12"
+        );
+
+        let saved = actor.to_json();
+        let mut restored = Actor::default();
+        assert!(restored.from_json(&saved, &catalogue));
+        assert!(restored.detector_active);
+        let restored_pm = restored
+            .inventory
+            .item_from_slot(INV_SLOT_2)
+            .expect("restored pistol");
+        assert_eq!(restored_pm.borrow().upgrades, vec!["up_pm_mag".to_string()]);
+        assert_eq!(
+            restored_pm.borrow().info.as_ref().map(|i| i.mag_size),
+            Some(12)
         );
     }
 }

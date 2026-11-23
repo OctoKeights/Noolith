@@ -22,6 +22,7 @@ use crate::exports_planner::core;
 use crate::ffi::*;
 use crate::math::Frect;
 use crate::state::{Lua, Stack, Value};
+use crate::ui::CorePtr;
 use noolith_data::cpp::{f64_to_i32, f64_to_u32};
 use noolith_data::game::news::{GameNews, GameNewsType, NewsLog};
 use noolith_data::game::tasks::{
@@ -29,7 +30,8 @@ use noolith_data::game::tasks::{
     TaskState, TaskType,
 };
 use noolith_data::text::from_game_bytes;
-use noolith_data::ui::pda::{MapSpot, MapWndExt, PdaWndExt, TaskView};
+use noolith_data::ui::hud::HudExt;
+use noolith_data::ui::pda::{MapSpot, MapWndExt, PdaWndExt, TaskListEntry, TaskView};
 use std::any::{Any, TypeId};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -431,9 +433,102 @@ impl Core {
             let (story, extra) = (text(TaskType::STORYLINE), text(TaskType::ADDITIONAL));
             game.set_active_task_texts(&story.0, &story.1, &extra.0, &extra.1);
         }
+        if pda.pda().on_select_task.borrow().is_none() {
+            let c_sel = CorePtr::new(self);
+            *pda.pda().on_select_task.borrow_mut() = Some(Rc::new(move |task_id: &str| {
+                let Some(core) = c_sel.upgrade() else { return };
+                let found = core
+                    .tasks()
+                    .tasks()
+                    .into_iter()
+                    .find(|t| t.borrow().id == task_id);
+                if let Some(task) = found {
+                    core.tasks().set_active_task(&task);
+                }
+            }));
+        }
+        let mut spots = Vec::new();
+        let mut contacts = 0u32;
+        if let Some(simulator) = self.alife() {
+            for (id, kinds) in self.map_spots().borrow().iter() {
+                let Some(object) = simulator.object(*id) else {
+                    continue;
+                };
+                let (vertex, x, z) = {
+                    let o = object.borrow();
+                    (o.game_vertex_id, o.position.x, o.position.z)
+                };
+                let level = simulator.level_name(self, simulator.level_of_vertex(self, vertex));
+                if level.is_empty() {
+                    continue;
+                }
+                for (kind, spot) in kinds {
+                    spots.push(MapSpot {
+                        kind: kind.clone(),
+                        level: level.clone(),
+                        x,
+                        z,
+                        hint: spot.hint.clone(),
+                    });
+                }
+            }
+            if let Some(actor_obj) = self.find_object(ACTOR) {
+                let apos = actor_obj.borrow().position();
+                for (&id, obj) in self.objects.borrow().iter() {
+                    if id == ACTOR {
+                        continue;
+                    }
+                    let Some(sobj) = simulator.object(id) else {
+                        continue;
+                    };
+                    let is_stalker = {
+                        let s = sobj.borrow();
+                        s.kind.is_trader()
+                            && s.kind != crate::server_objects::Kind::Trader
+                            && s.alive()
+                    };
+                    if !is_stalker {
+                        continue;
+                    }
+                    if let Ok(o) = obj.try_borrow()
+                        && o.position().distance_to_sqr(apos) <= 50.0 * 50.0
+                    {
+                        contacts += 1;
+                    }
+                }
+            }
+        }
+        if let Some(hud) = game.get_hud() {
+            hud.set_minimap_state(self.host().game_time(), contacts, spots.clone());
+        }
         if !game.is_pda_shown() {
             return;
         }
+        let active_story = manager
+            .active_task(TaskType::STORYLINE)
+            .map(|t| t.borrow().id.clone());
+        let active_extra = manager
+            .active_task(TaskType::ADDITIONAL)
+            .map(|t| t.borrow().id.clone());
+        let entries: Vec<TaskListEntry> = manager
+            .tasks()
+            .into_iter()
+            .filter_map(|task| {
+                let t = task.borrow();
+                if t.root.state != TaskState::IN_PROGRESS {
+                    return None;
+                }
+                let active = active_story.as_deref() == Some(t.id.as_str())
+                    || active_extra.as_deref() == Some(t.id.as_str());
+                Some(TaskListEntry {
+                    id: t.id.clone(),
+                    title: t.root.title.clone(),
+                    icon: t.root.icon_texture.clone(),
+                    active,
+                })
+            })
+            .collect();
+        pda.set_secondary_tasks(&entries);
         let view = |kind: TaskType| match manager.active_task(kind) {
             Some(task) => {
                 let t = task.borrow();
@@ -446,33 +541,9 @@ impl Core {
             None => TaskView::default(),
         };
         pda.set_active_tasks(&view(TaskType::STORYLINE), &view(TaskType::ADDITIONAL));
-        let (Some(map), Some(simulator)) = (pda.get_map(), self.alife()) else {
-            return;
-        };
-        let mut spots = Vec::new();
-        for (id, kinds) in self.map_spots().borrow().iter() {
-            let Some(object) = simulator.object(*id) else {
-                continue;
-            };
-            let (vertex, x, z) = {
-                let o = object.borrow();
-                (o.game_vertex_id, o.position.x, o.position.z)
-            };
-            let level = simulator.level_name(self, simulator.level_of_vertex(self, vertex));
-            if level.is_empty() {
-                continue;
-            }
-            for (kind, spot) in kinds {
-                spots.push(MapSpot {
-                    kind: kind.clone(),
-                    level: level.clone(),
-                    x,
-                    z,
-                    hint: spot.hint.clone(),
-                });
-            }
+        if let Some(map) = pda.get_map() {
+            map.set_spots(spots);
         }
-        map.set_spots(spots);
     }
 
     /// Returns the news (the HUD's message list and the PDA's log).

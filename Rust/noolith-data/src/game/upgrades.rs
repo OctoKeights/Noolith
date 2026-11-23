@@ -475,6 +475,65 @@ impl UpgradeManager {
         }
         value.to_string()
     }
+
+    /// Returns a copy of `base` with all numeric and string overrides from
+    /// `installed` upgrades applied (`inv_weight`, `cost`, `ammo_mag_size`,
+    /// `additional_inventory_weight2`, `artefact_count`, `fire_modes`, and
+    /// outfit/helmet protection & restore properties).
+    pub fn apply_to_info(
+        &mut self,
+        base: &crate::game::items::ItemInfo,
+        installed: &[String],
+    ) -> crate::game::items::ItemInfo {
+        let mut out = base.clone();
+        if installed.is_empty() || !self.root_of(&base.section) {
+            return out;
+        }
+        let s = &base.section;
+        out.weight = self.value(s, installed, "inv_weight", base.weight).max(0.0);
+        out.cost = self.value(s, installed, "cost", base.cost).max(0.0);
+        if base.mag_size > 0 {
+            out.mag_size = (self
+                .value(s, installed, "ammo_mag_size", base.mag_size as f32)
+                .round() as i32)
+                .max(1);
+        }
+        out.fire_modes = self.text(s, installed, "fire_modes", &base.fire_modes);
+        let add_w_key = if self.system.line_exist(s, "additional_inventory_weight2") {
+            "additional_inventory_weight2"
+        } else {
+            "additional_inventory_weight"
+        };
+        out.additional_weight = self.value(s, installed, add_w_key, base.additional_weight);
+        out.artefact_count = (self
+            .value(s, installed, "artefact_count", base.artefact_count as f32)
+            .round() as i32)
+            .clamp(0, 5);
+        for prop in [
+            "burn_protection",
+            "shock_protection",
+            "chemical_burn_protection",
+            "radiation_protection",
+            "telepatic_protection",
+            "strike_protection",
+            "explosion_protection",
+            "wound_protection",
+            "fire_wound_protection",
+            "health_restore_speed",
+            "radiation_restore_speed",
+            "satiety_restore_speed",
+            "power_restore_speed",
+            "bleeding_restore_speed",
+        ] {
+            let v = self.value(s, installed, prop, base.property(prop));
+            if v != 0.0 {
+                out.properties.insert(prop.to_string(), v);
+            } else {
+                out.properties.remove(prop);
+            }
+        }
+        out
+    }
 }
 
 #[cfg(test)]

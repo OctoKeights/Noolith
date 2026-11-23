@@ -35,6 +35,7 @@ use std::rc::Rc;
 
 use bevy::prelude::*;
 
+use noolith_data::game::items::DETECTOR_SLOT;
 use noolith_data::game::player_hud::{HudItemDesc, HudMeasures, PlayerHud};
 use noolith_data::game::weapon::WeaponParams;
 use noolith_game::animation::{Animator, Skeleton};
@@ -82,6 +83,11 @@ struct Hands {
     view: Option<Entity>,
     hands: Option<Entity>,
     item: Option<Entity>,
+    /// Secondary left-hand detector shown alongside a one-handed item.
+    secondary_loaded: Option<String>,
+    secondary_hands: Option<Entity>,
+    secondary_item: Option<Entity>,
+    secondary_desc: Option<HudItemDesc>,
     /// The item's bones that aren't shown: the addons it hasn't on.
     hidden: Vec<usize>,
     /// For picking one of a motion's variants.
@@ -216,10 +222,39 @@ impl Hands {
             commands.entity(view).despawn();
         }
         (self.hands, self.item) = (None, None);
+        (self.secondary_hands, self.secondary_item) = (None, None);
+        self.secondary_loaded = None;
+        self.secondary_desc = None;
         self.showing = false;
         self.loaded = None;
         self.played = None;
     }
+
+    fn hide_secondary(&mut self, commands: &mut Commands) {
+        if let Some(sec_hands) = self.secondary_hands.take() {
+            commands.entity(sec_hands).despawn();
+        }
+        self.secondary_item = None;
+        self.secondary_loaded = None;
+        self.secondary_desc = None;
+    }
+}
+
+fn arm_bones(skeleton: &Skeleton, left: bool) -> Vec<usize> {
+    skeleton
+        .names
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, name)| {
+            let lower = name.to_lowercase();
+            let matched = if left {
+                lower.starts_with("l_") || lower.starts_with("bip01_l")
+            } else {
+                lower.starts_with("r_") || lower.starts_with("bip01_r")
+            };
+            matched.then_some(idx)
+        })
+        .collect()
 }
 
 /// The bones of the item's model that aren't shown: those of the addons the
@@ -458,6 +493,20 @@ fn sync_hands(
             }
         }
         hands.showing = true;
+        sync_secondary_detector(
+            &mut commands,
+            &game.player,
+            &mut hud,
+            &current,
+            wide,
+            &choice.game_dir,
+            &settings,
+            hands,
+            &mut library,
+            &mut assets,
+            &mut animated,
+            &mut placed,
+        );
         return;
     }
     if !hands.showing {
@@ -516,11 +565,159 @@ fn sync_hands(
             hands.played = Some(serial);
         }
     }
+    sync_secondary_detector(
+        &mut commands,
+        &game.player,
+        &mut hud,
+        &current,
+        wide,
+        &choice.game_dir,
+        &settings,
+        hands,
+        &mut library,
+        &mut assets,
+        &mut animated,
+        &mut placed,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn sync_secondary_detector(
+    commands: &mut Commands,
+    player: &PlayerGame,
+    hud: &mut PlayerHud,
+    current: &HudItemDesc,
+    wide: bool,
+    game_dir: &std::path::Path,
+    settings: &DrawSettings,
+    hands: &mut Hands,
+    library: &mut RuntimeModels,
+    assets: &mut ModelAssets,
+    animated: &mut Query<&mut AnimatedModel>,
+    placed: &mut Query<&mut Transform, Without<Player>>,
+) {
+    let wanted = (!current.monolithic && current.attach_place == 0)
+        .then(|| {
+            let actor = player.actor()?;
+            let a = actor.borrow();
+            if !a.detector_active {
+                return None;
+            }
+            let det = a.inventory.item_from_slot(DETECTOR_SLOT)?;
+            let sec = det.borrow().section.clone();
+            drop(a);
+            hud.describe_item(&sec)
+        })
+        .flatten();
+
+    let Some(det_desc) = wanted else {
+        if hands.secondary_loaded.is_some() {
+            hands.hide_secondary(commands);
+            if let Some(mut primary) = hands.hands.and_then(|e| animated.get_mut(e).ok()) {
+                primary.set_hidden(Vec::new());
+            }
+        }
+        return;
+    };
+
+    let Some(view) = hands.view else {
+        return;
+    };
+    let (sec_in_view, sec_on_anchor) = placing(&det_desc.measures[usize::from(wide)], false);
+
+    if hands.secondary_loaded.as_deref() != Some(det_desc.section.as_str()) {
+        hands.hide_secondary(commands);
+        let hands_name = hud.hands_visual().to_owned();
+        if hands_name.is_empty() {
+            return;
+        }
+        let det_model = library.get(game_dir, &det_desc.visual, "hud model", assets);
+        let arms = library.get(game_dir, &hands_name, "hands model", assets);
+        let (Some(det_model), Some(arms)) = (det_model, arms) else {
+            return;
+        };
+        let mut arms_anim = Animator::new(arms.scene.skeleton.clone(), arms.scene.sets.clone());
+        let mut det_anim = Animator::new(
+            det_model.scene.skeleton.clone(),
+            det_model.scene.sets.clone(),
+        );
+        let idle_key = if wide && det_desc.anim("anm_idle_16x9").is_some() {
+            "anm_idle_16x9"
+        } else {
+            "anm_idle"
+        };
+        if let Some(anim_name) = det_desc.anim(idle_key) {
+            let _ = arms_anim.play(anim_name);
+            let item_name = det_desc.item_anim(idle_key).unwrap_or(anim_name);
+            if !det_anim.play(item_name) {
+                let _ = det_anim.play("idle");
+            }
+        } else {
+            let _ = det_anim.play("idle");
+        }
+        let anchor = usize::try_from(det_desc.attach_place)
+            .ok()
+            .and_then(|place| hud.anchors().get(place))
+            .and_then(|bone| {
+                let bone = bone.to_lowercase();
+                arms.scene
+                    .skeleton
+                    .names
+                    .iter()
+                    .position(|name| *name == bone)
+            });
+        let hide_right = arm_bones(&arms.scene.skeleton, false);
+        let materials = &mut assets.materials;
+        let (sec_arms, joints) = spawn_model(
+            commands,
+            &arms,
+            arms_anim,
+            sec_in_view,
+            false,
+            &hide_right,
+            settings,
+            materials,
+        );
+        commands.entity(view).add_child(sec_arms);
+        let (sec_item, _) = spawn_model(
+            commands,
+            &det_model,
+            det_anim,
+            sec_on_anchor,
+            true,
+            &[],
+            settings,
+            materials,
+        );
+        let holder = anchor.map_or(sec_arms, |bone| joints[bone]);
+        commands.entity(holder).add_child(sec_item);
+        hands.secondary_loaded = Some(det_desc.section.clone());
+        hands.secondary_hands = Some(sec_arms);
+        hands.secondary_item = Some(sec_item);
+        hands.secondary_desc = Some((*det_desc).clone());
+    } else if let Some(mut place) = hands
+        .secondary_hands
+        .and_then(|sec| placed.get_mut(sec).ok())
+        && *place != sec_in_view
+    {
+        *place = sec_in_view;
+    }
+
+    if let Some(mut primary) = hands.hands.and_then(|e| animated.get_mut(e).ok()) {
+        let hide_left = arm_bones(primary.animator.skeleton(), true);
+        primary.set_hidden(hide_left);
+    }
 }
 
 /// The shot's flash of light, for as long as it lasts (s).
 #[derive(Component)]
 struct Flash {
+    left: f32,
+}
+
+/// Short LED pulse emitted by a detector when it beeps.
+#[derive(Component)]
+struct DetectorFlash {
     left: f32,
 }
 
@@ -612,6 +809,7 @@ fn flash(
     models: Query<&AnimatedModel>,
     bones: Query<&GlobalTransform>,
     mut flashes: Query<(Entity, &mut Flash)>,
+    mut det_flashes: Query<(Entity, &mut DetectorFlash)>,
     unit_ball: Option<Res<crate::lamps::UnitBall>>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
@@ -622,10 +820,53 @@ fn flash(
             commands.entity(entity).despawn();
         }
     }
+    for (entity, mut flash) in &mut det_flashes {
+        flash.left -= time.delta_secs();
+        if flash.left <= 0.0 {
+            commands.entity(entity).despawn();
+        }
+    }
     let out = &frame.0;
     let (Some(game), Some(eye)) = (game, cameras.iter().next()) else {
         return;
     };
+    if out.detector_flash > 0.0 && rendering.raster {
+        let hud_ref = game.player.hud().borrow();
+        let det_pair = hud_ref
+            .current()
+            .filter(|c| c.attach_place == 1)
+            .map(|c| (c.as_ref(), hands.item))
+            .or_else(|| {
+                hands
+                    .secondary_desc
+                    .as_ref()
+                    .map(|c| (c, hands.secondary_item))
+            });
+        if let Some((det_desc, det_ent)) = det_pair {
+            let det_model = det_ent.and_then(|e| models.get(e).ok());
+            let det_at = fire_point(det_desc, det_model, &bones, eye);
+            for (entity, _) in &det_flashes {
+                commands.entity(entity).despawn();
+            }
+            let lumens =
+                crate::lamps::lumens_of(0.6 * shell.settings.get("noolith.LampIntensity"), 0.35);
+            commands.spawn((
+                PointLight {
+                    color: Color::linear_rgb(0.25, 1.0, 0.35),
+                    intensity: lumens,
+                    range: 0.35,
+                    radius: 0.0,
+                    shadow_maps_enabled: false,
+                    ..default()
+                },
+                Transform::from_translation(det_at),
+                DetectorFlash {
+                    left: out.detector_flash.clamp(0.03, 0.12),
+                },
+                DespawnOnExit(AppState::Playing),
+            ));
+        }
+    }
     if !(out.shot && out.light && out.light_time > 0.0 && out.light_range > 0.0) {
         return;
     }

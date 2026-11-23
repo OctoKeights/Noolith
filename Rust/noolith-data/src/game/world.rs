@@ -206,10 +206,16 @@ impl World {
             return false;
         };
         let w = self.items.remove(at);
-        if !w.spawn_key.is_empty() {
+        if !w.spawn_key.is_empty() && !w.spawn_key.starts_with("alife:") {
             self.taken.insert(w.spawn_key);
         }
         true
+    }
+
+    /// Removes a transient item by `spawn_key` without marking it permanently taken.
+    pub fn remove_by_spawn_key(&mut self, key: &str) -> Option<u32> {
+        let at = self.items.iter().position(|w| w.spawn_key == key)?;
+        Some(self.items.remove(at).id)
     }
 
     /// Sets where an item is now (it fell or rolled).

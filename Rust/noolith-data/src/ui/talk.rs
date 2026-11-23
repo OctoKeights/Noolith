@@ -69,6 +69,7 @@ pub struct TalkWndData {
     our_name: RefCell<String>,
     others_name: RefCell<String>,
     break_disabled: Cell<bool>,
+    mechanic: Cell<bool>,
     /// The layout, kept for the items made from its templates.
     xml: RefCell<Option<Rc<XmlReader>>>,
     answers: Part,
@@ -82,6 +83,8 @@ pub struct TalkWndData {
     pub on_stop: RefCell<Option<Rc<dyn Fn()>>>,
     /// The trade button.
     pub on_trade: RefCell<Option<Rc<dyn Fn()>>>,
+    /// The technician upgrade/repair button (`mechanic_mode`).
+    pub on_upgrade: RefCell<Option<Rc<dyn Fn()>>>,
     /// Something was said: the phrase's text id (its voice file is named after it),
     /// and whether the player said it.
     pub on_phrase: RefCell<Option<PhraseFn>>,
@@ -353,6 +356,7 @@ pub trait TalkWndExt: Window {
         *d.our_name.borrow_mut() = our_name.to_string();
         *d.others_name.borrow_mut() = others_name.to_string();
         d.break_disabled.set(break_disabled);
+        d.mechanic.set(false);
         d.shown_answers.set(0);
         d.shown_questions.borrow_mut().clear();
         if let Some(answers) = part(&d.answers) {
@@ -362,6 +366,7 @@ pub trait TalkWndExt: Window {
             questions.clear_view();
         }
         if let Some(button) = part(&d.trade_button) {
+            button.set_text(&talk_translate("ui_st_trade"));
             button.show(trade);
         }
         if let Some(button) = part(&d.exit_button) {
@@ -369,6 +374,23 @@ pub trait TalkWndExt: Window {
         }
         add_new_answers(this);
         rebuild_questions(this);
+    }
+
+    /// Switches the talk window's bottom button between Trade and Technician
+    /// Upgrade/Repair (`CSpecificCharacter::upgrade_mode`).
+    fn set_talk_mechanic(&self, mechanic: bool) {
+        let d = self.tw();
+        d.mechanic.set(mechanic);
+        if let Some(button) = part(&d.trade_button) {
+            button.set_text(&talk_translate(if mechanic {
+                "ui_st_upgrade"
+            } else {
+                "ui_st_trade"
+            }));
+            if mechanic {
+                button.show(true);
+            }
+        }
     }
 
     fn get_talk(&self) -> Option<TalkRef> {
@@ -417,7 +439,11 @@ pub fn talk_wnd_send_message(
             return;
         }
         if is(&d.trade_button) {
-            call(&d.on_trade);
+            if d.mechanic.get() {
+                call(&d.on_upgrade);
+            } else {
+                call(&d.on_trade);
+            }
             return;
         }
         // A question with no button is the one a click from nobody would match.

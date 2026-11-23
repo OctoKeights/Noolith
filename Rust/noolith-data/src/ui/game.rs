@@ -13,7 +13,7 @@
 use crate::game::actor::{ActorRef, Item};
 use crate::game::news::GameNews;
 use crate::text::strtol;
-use crate::ui::actor_menu::{ActorMenu, ActorMenuExt, SearchPartner, TradePartner};
+use crate::ui::actor_menu::{ActorMenu, ActorMenuExt, SearchPartner, TradePartner, UpgradePartner};
 use crate::ui::core::{Rect, has_ui, with_ui};
 use crate::ui::dialog::DialogHolder;
 use crate::ui::hud::{Hud, HudExt};
@@ -76,6 +76,8 @@ pub struct GameUi {
     pub on_search_closed: Callback,
     /// Called once when the trade window has closed.
     pub on_trade_closed: Callback,
+    /// Called once when the technician upgrade window has closed.
+    pub on_upgrade_closed: Callback,
     this: Weak<GameUi>,
     custom_statics: RefCell<Vec<Rc<CustomStatic>>>,
     /// ui_custom_msgs.xml, read on first use.
@@ -114,6 +116,7 @@ impl GameUi {
             on_night_vision: RefCell::new(None),
             on_search_closed: RefCell::new(None),
             on_trade_closed: RefCell::new(None),
+            on_upgrade_closed: RefCell::new(None),
             this: this.clone(),
             custom_statics: RefCell::new(Vec::new()),
             messages_xml: RefCell::new(None),
@@ -349,6 +352,13 @@ impl GameUi {
                 .is_some_and(|m| m.trade_partner().is_some())
     }
 
+    pub fn is_upgrade_shown(&self) -> bool {
+        self.is_inventory_shown()
+            && self
+                .get_actor_menu()
+                .is_some_and(|m| m.upgrade_partner().is_some())
+    }
+
     fn inventory_key(&self) -> Option<i32> {
         let bindings = self.bindings.borrow().clone();
         bindings.map(|b| b.borrow().key("inventory", 0))
@@ -371,6 +381,10 @@ impl GameUi {
         if actor_menu.search_partner().is_some() {
             actor_menu.set_search(None);
             call(&self.on_search_closed);
+        }
+        if actor_menu.upgrade_partner().is_some() {
+            actor_menu.set_upgrade(None);
+            call(&self.on_upgrade_closed);
         }
         actor_menu.set_trade(Some(partner));
         // A deal that can't be made says so on the HUD for two seconds
@@ -401,8 +415,39 @@ impl GameUi {
             actor_menu.set_trade(None);
             call(&self.on_trade_closed);
         }
+        if actor_menu.upgrade_partner().is_some() {
+            actor_menu.set_upgrade(None);
+            call(&self.on_upgrade_closed);
+        }
         actor_menu.set_search(Some(partner));
         self.show_inventory(true);
+    }
+
+    /// Shows the technician upgrade/repair window (`CUIGameSP::StartUpgrade`).
+    pub fn show_upgrade(&self, partner: Option<Rc<dyn UpgradePartner>>) {
+        let (Some(actor_menu), Some(partner)) = (self.get_actor_menu(), partner) else {
+            return;
+        };
+        if self.is_inventory_shown() {
+            self.holder.stop_dialog(&*actor_menu);
+        }
+        if self.is_pda_shown() {
+            self.stop(&self.pda);
+        }
+        self.release_weapon();
+        if actor_menu.search_partner().is_some() {
+            actor_menu.set_search(None);
+            call(&self.on_search_closed);
+        }
+        if actor_menu.trade_partner().is_some() {
+            actor_menu.set_trade(None);
+            call(&self.on_trade_closed);
+        }
+        actor_menu.set_upgrade(Some(partner));
+        if let Some(key) = self.inventory_key() {
+            actor_menu.am().inventory_key.set(key);
+        }
+        self.holder.start_dialog(&actor_menu, true);
     }
 
     pub fn show_inventory(&self, show: bool) {
@@ -562,6 +607,10 @@ impl GameUi {
             if actor_menu.trade_partner().is_some() && !self.holder.is_dialog_open(&*actor_menu) {
                 actor_menu.set_trade(None);
                 call(&self.on_trade_closed);
+            }
+            if actor_menu.upgrade_partner().is_some() && !self.holder.is_dialog_open(&*actor_menu) {
+                actor_menu.set_upgrade(None);
+                call(&self.on_upgrade_closed);
             }
         }
         self.update_scope();

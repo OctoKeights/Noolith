@@ -20,6 +20,7 @@ use crate::game::actor::{Actor, ActorRef, Inventory, Item, ItemRef, Place};
 use crate::game::items::{
     DETECTOR_SLOT, HELMET_SLOT, INV_SLOT_2, INV_SLOT_3, ItemInfo, ItemKind, NO_SLOT, OUTFIT_SLOT,
 };
+use crate::game::upgrades::UpgradeResult;
 use crate::ini::Ini;
 use crate::ui::controls::*;
 use crate::ui::core::{BASE_HEIGHT, BASE_WIDTH, Color, Font, Rect, Vec2, color_argb, with_ui};
@@ -660,6 +661,32 @@ pub trait TradePartner {
     );
 }
 
+/// One upgrade cell in the technician upgrade tree (`CUIInventoryUpgradeWnd`).
+#[derive(Clone, Debug)]
+pub struct UpgradeSlotView {
+    pub id: String,
+    pub name: String,
+    pub description: String,
+    pub icon: String,
+    pub prereq: String,
+    pub scheme_x: i32,
+    pub scheme_y: i32,
+    pub state: UpgradeResult,
+}
+
+/// Technician partner for `CUIActorMenu`'s `mmUpgrade` mode (Cardan, Nitro).
+pub trait UpgradePartner {
+    fn name(&self) -> String;
+    fn community(&self) -> String;
+    fn icon(&self) -> String;
+    fn can_upgrade(&self, item: &ItemRef) -> bool;
+    fn can_repair(&self, item: &ItemRef) -> (bool, String);
+    fn repair(&self, item: &ItemRef) -> bool;
+    fn scheme_of(&self, item: &ItemRef) -> String;
+    fn upgrades_of(&self, item: &ItemRef) -> Vec<UpgradeSlotView>;
+    fn install_upgrade(&self, item: &ItemRef, upgrade_id: &str) -> bool;
+}
+
 fn same_partner<T: ?Sized>(a: &Option<Rc<T>>, b: &Option<Rc<T>>) -> bool {
     match (a, b) {
         (Some(a), Some(b)) => std::ptr::addr_eq(Rc::as_ptr(a), Rc::as_ptr(b)),
@@ -771,6 +798,16 @@ pub struct ActorMenuData {
     partner_bar: TradeBar,
     buy_button: Part,
     sell_button: Part,
+    // The technician upgrade/repair window (`mmUpgrade`).
+    upgrade: RefCell<Option<Rc<dyn UpgradePartner>>>,
+    upgraded_item: RefCell<Option<ItemRef>>,
+    upgrade_wnd: Part,
+    upgrade_scheme: Part,
+    upgrade_item_icon: Part,
+    repair_button: Part,
+    upgrade_info: Part,
+    upgrade_xml: RefCell<Option<Rc<XmlReader>>>,
+    upgrade_buttons: RefCell<Vec<(String, Wnd, UpgradeSlotView)>>,
     // `ui_actor_state_wnd`.
     health_state: Part,
     bleeding_icons: [Part; 3],
@@ -836,6 +873,15 @@ impl Default for ActorMenuData {
             partner_bar: TradeBar::default(),
             buy_button: Part::default(),
             sell_button: Part::default(),
+            upgrade: RefCell::new(None),
+            upgraded_item: RefCell::new(None),
+            upgrade_wnd: Part::default(),
+            upgrade_scheme: Part::default(),
+            upgrade_item_icon: Part::default(),
+            repair_button: Part::default(),
+            upgrade_info: Part::default(),
+            upgrade_xml: RefCell::new(None),
+            upgrade_buttons: RefCell::new(Vec::new()),
             health_state: Part::default(),
             bleeding_icons: Default::default(),
             radiation_icons: Default::default(),
@@ -1183,7 +1229,11 @@ fn soc_price(trade: &XmlReader, parent: Option<&Wnd>, bar: &TradeBar) {
 fn apply_mode(this: &dyn Window) {
     let d = menu(this);
     let search = d.search.borrow().clone();
-    let (searching, trading) = (search.is_some(), d.trade.borrow().is_some());
+    let (searching, trading, upgrading) = (
+        search.is_some(),
+        d.trade.borrow().is_some(),
+        d.upgrade.borrow().is_some(),
+    );
     let show = |p: &Part, on: bool| {
         if let Some(w) = part(p) {
             w.show(on);
@@ -1219,7 +1269,7 @@ fn apply_mode(this: &dyn Window) {
         }
     }
     show(&d.lists[DEAD_BODY_LIST], searching);
-    show(&d.lists[TRASH_LIST], !searching && !trading);
+    show(&d.lists[TRASH_LIST], !searching && !trading && !upgrading);
     show(&d.lists[BAG_LIST], !trading);
     for id in [
         ACTOR_TRADE_LIST,
@@ -1229,19 +1279,20 @@ fn apply_mode(this: &dyn Window) {
     ] {
         show(&d.lists[id], trading);
     }
-    show(&d.left_background, searching || trading);
+    show(&d.left_background, searching || trading || upgrading);
     show(&d.partner_weight_caption, searching || trading);
     show(&d.partner_weight, searching || trading);
     show(&d.take_all_button, searching);
     show(
         &d.partner_info,
-        search.as_ref().is_some_and(|s| s.person()) || trading,
+        search.as_ref().is_some_and(|s| s.person()) || trading || upgrading,
     );
     show(&d.partner_money, trading);
     show(&d.actor_bar.wnd, trading);
     show(&d.partner_bar.wnd, trading);
     show(&d.buy_button, trading);
     show(&d.sell_button, trading);
+    show(&d.upgrade_wnd, upgrading);
 }
 
 /// `CUIActorMenu::CanMoveToPartner`: they buy it, and can carry it with what's
@@ -2090,6 +2141,15 @@ fn update_info(this: &dyn Window) {
             color_argb(255, 255, 255, 255),
         );
     }
+    let upgrade = d.upgrade.borrow().clone();
+    if let Some(upgrade) = upgrade {
+        set_part_text(&d.partner_name, &translate(&upgrade.name()));
+        set_part_text(&d.partner_community, &translate(&upgrade.community()));
+        set_portrait(&d.partner_icon, &upgrade.icon());
+        if let Some(icon) = part(&d.partner_icon) {
+            icon.set_texture_color(color_argb(255, 255, 255, 255));
+        }
+    }
     let actor = actor_ref.borrow();
     set_part_text(&d.name, &translate(&actor.name));
     set_part_text(&d.community, &translate(&actor.community));
@@ -2374,6 +2434,206 @@ fn init_buttons(this: &dyn Window, xml: &XmlReader) {
     *d.sell_button.borrow_mut() = xml_init::create_3t_button(xml, "trade_sell_button", me, 0);
 }
 
+fn init_upgrade(this: &dyn Window) {
+    let d = menu(this);
+    let mut up_xml = XmlReader::new();
+    let loaded =
+        with_ui(|ui| ui.load_xml(&mut up_xml, "inventory_upgrade.xml", "ui")).unwrap_or(false);
+    if !loaded {
+        return;
+    }
+    let up_xml = Rc::new(up_xml);
+    let Some(wnd) = xml_init::create_window(&up_xml, "main", Some(this)) else {
+        return;
+    };
+    xml_init::create_static(&up_xml, "back", Some(&*wnd), 0);
+    *d.upgrade_item_icon.borrow_mut() =
+        xml_init::create_static(&up_xml, "item_static", Some(&*wnd), 0);
+    let repair = xml_init::create_3t_button(&up_xml, "repair_button", Some(&*wnd), 0);
+    if let Some(repair) = &repair {
+        repair.set_message_target(Some(this));
+    }
+    *d.repair_button.borrow_mut() = repair;
+    *d.upgrade_scheme.borrow_mut() = xml_init::create_window(&up_xml, "scheme", Some(&*wnd));
+    let info: Wnd = Static::new("upgrade_info");
+    info.set_auto_delete(true);
+    info.set_wnd_rect(Rect::new(16.0, 690.0, 325.0, 760.0));
+    if let Some(font) = with_ui(|ui| ui.fonts.get("letterica16").cloned()).flatten() {
+        info.set_font(Some(font));
+    }
+    info.set_text_color(color_argb(255, 210, 210, 210));
+    info.set_text_complex_mode(true);
+    wnd.attach_child(&info);
+    *d.upgrade_info.borrow_mut() = Some(info);
+    wnd.show(false);
+    *d.upgrade_wnd.borrow_mut() = Some(wnd);
+    *d.upgrade_xml.borrow_mut() = Some(up_xml);
+}
+
+fn template_cell_pos(
+    xml: &XmlReader,
+    scheme_name: &str,
+    col: i32,
+    row: i32,
+) -> (f32, f32, f32, f32) {
+    let w = xml.read_attrib_flt("templates:cell_item", 0, "width", 90.0);
+    let h = xml.read_attrib_flt("templates:cell_item", 0, "height", 44.0);
+    if let Some(templates) = xml.navigate_to_node("templates", 0) {
+        for tmpl in &templates.children {
+            if tmpl.name == "template" && tmpl.attribute("name") == Some(scheme_name) {
+                for (cur_col, column) in tmpl
+                    .children
+                    .iter()
+                    .filter(|c| c.name == "column")
+                    .enumerate()
+                {
+                    if cur_col as i32 == col {
+                        if let Some(cell) = column
+                            .children
+                            .iter()
+                            .filter(|c| c.name == "cell")
+                            .nth(row.max(0) as usize)
+                        {
+                            let x = cell
+                                .attribute("x")
+                                .map_or(col as f32 * 96.0, |v| crate::text::atof(v) as f32);
+                            let y = cell
+                                .attribute("y")
+                                .map_or(row as f32 * 50.0, |v| crate::text::atof(v) as f32);
+                            return (x, y, w, h);
+                        }
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    (col.max(0) as f32 * 96.0, row.max(0) as f32 * 50.0, w, h)
+}
+
+fn refresh_upgrade_panel(this: &dyn Window) {
+    let d = menu(this);
+    let Some(partner) = d.upgrade.borrow().clone() else {
+        return;
+    };
+    let Some(actor_ref) = d.actor.borrow().clone() else {
+        return;
+    };
+    for (_, btn, _) in d.upgrade_buttons.borrow_mut().drain(..) {
+        if let Some(parent) = btn.get_parent() {
+            parent.detach_child(&*btn);
+        }
+        window_destroy(&*btn);
+    }
+    let current = d
+        .upgraded_item
+        .borrow()
+        .clone()
+        .filter(|it| actor_has(&actor_ref, it));
+    let selected = current.or_else(|| {
+        let actor = actor_ref.borrow();
+        let inv = &actor.inventory;
+        actor
+            .active_item()
+            .or_else(|| inv.item_from_slot(INV_SLOT_3))
+            .or_else(|| inv.item_from_slot(INV_SLOT_2))
+            .or_else(|| inv.item_from_slot(OUTFIT_SLOT))
+            .or_else(|| inv.item_from_slot(HELMET_SLOT))
+    });
+    *d.upgraded_item.borrow_mut() = selected.clone();
+
+    let Some(item) = selected else {
+        if let Some(icon) = part(&d.upgrade_item_icon) {
+            icon.show(false);
+        }
+        if let Some(repair) = part(&d.repair_button) {
+            repair.show(false);
+        }
+        set_part_text(&d.upgrade_info, "");
+        return;
+    };
+
+    if let Some(icon) = part(&d.upgrade_item_icon) {
+        if let Some(info) = item.borrow().info.clone() {
+            let (gw, gh) = (
+                info.grid_width as f32 * ICON_CELL,
+                info.grid_height as f32 * ICON_CELL,
+            );
+            icon.init_texture("ui\\ui_icon_equipment");
+            icon.set_texture_rect(Rect::new(
+                info.grid_x as f32 * ICON_CELL,
+                info.grid_y as f32 * ICON_CELL,
+                info.grid_x as f32 * ICON_CELL + gw,
+                info.grid_y as f32 * ICON_CELL + gh,
+            ));
+            icon.set_stretch_texture(true);
+            let max_w = 300.0f32;
+            let max_h = 130.0f32;
+            let scale = (max_w / gw.max(1.0)).min(max_h / gh.max(1.0)).min(1.5);
+            let (sw, sh) = (gw * scale, gh * scale);
+            icon.set_wnd_rect(Rect::new(
+                170.0 - sw * 0.5,
+                214.0 - sh * 0.5,
+                170.0 + sw * 0.5,
+                214.0 + sh * 0.5,
+            ));
+            icon.show(true);
+        } else {
+            icon.show(false);
+        }
+    }
+
+    let cond = item.borrow().condition;
+    let (can_rep, rep_text) = partner.can_repair(&item);
+    if let Some(repair) = part(&d.repair_button) {
+        repair.show(cond < 0.99);
+        repair.set_texture_color(if can_rep {
+            color_argb(255, 255, 255, 255)
+        } else {
+            color_argb(140, 180, 120, 120)
+        });
+    }
+    if cond < 0.99 && !rep_text.is_empty() {
+        set_part_text(&d.upgrade_info, &rep_text.replace("\\n", "\n"));
+    } else {
+        set_part_text(&d.upgrade_info, "");
+    }
+
+    if !partner.can_upgrade(&item) {
+        return;
+    }
+    let (Some(scheme_wnd), Some(up_xml)) =
+        (part(&d.upgrade_scheme), d.upgrade_xml.borrow().clone())
+    else {
+        return;
+    };
+    let scheme_name = partner.scheme_of(&item);
+    let cells = partner.upgrades_of(&item);
+    for u in cells {
+        if u.scheme_x < 0 || u.scheme_y < 0 {
+            continue;
+        }
+        let (x, y, w, h) = template_cell_pos(&up_xml, &scheme_name, u.scheme_x, u.scheme_y);
+        let btn: Wnd = Button3t::new("upgrade_cell");
+        btn.set_auto_delete(false);
+        btn.set_wnd_rect(Rect::new(x, y, x + w, y + h));
+        if !u.icon.is_empty() {
+            btn.init_texture(&u.icon);
+            btn.set_stretch_texture(true);
+        }
+        let color = match u.state {
+            UpgradeResult::Installed => color_argb(255, 130, 255, 140),
+            UpgradeResult::Ok => color_argb(255, 255, 255, 255),
+            UpgradeResult::Group | UpgradeResult::Unknown => color_argb(130, 200, 90, 90),
+            _ => color_argb(150, 150, 150, 150),
+        };
+        btn.set_texture_color(color);
+        btn.set_message_target(Some(this));
+        scheme_wnd.attach_child(&btn);
+        d.upgrade_buttons.borrow_mut().push((u.id.clone(), btn, u));
+    }
+}
+
 /// `ui_actor_state_wnd`: the health, the state icons and the sensors.
 fn init_actor_state(this: &dyn Window, xml: &XmlReader) {
     let d = menu(this);
@@ -2581,6 +2841,7 @@ pub trait ActorMenuExt: Window {
         init_characters(this, xml);
         init_lists(this, xml);
         init_buttons(this, xml);
+        init_upgrade(this);
         init_actor_state(this, xml);
 
         // Sounds (`InitSounds`).
@@ -2651,6 +2912,9 @@ pub trait ActorMenuExt: Window {
             set_cell_limits(d, &actor.inventory);
             fill_quick_list(d, &actor);
         }
+        if d.upgrade.borrow().is_some() {
+            refresh_upgrade_panel(this);
+        }
         update_info(this);
     }
 
@@ -2666,6 +2930,7 @@ pub trait ActorMenuExt: Window {
         *d.search.borrow_mut() = partner;
         if some {
             *d.trade.borrow_mut() = None;
+            *d.upgrade.borrow_mut() = None;
             d.actor_offer.borrow_mut().clear();
             d.partner_offer.borrow_mut().clear();
         }
@@ -2691,6 +2956,7 @@ pub trait ActorMenuExt: Window {
         *d.trade.borrow_mut() = partner;
         if some {
             *d.search.borrow_mut() = None;
+            *d.upgrade.borrow_mut() = None;
         }
         d.actor_offer.borrow_mut().clear();
         d.partner_offer.borrow_mut().clear();
@@ -2702,6 +2968,33 @@ pub trait ActorMenuExt: Window {
 
     fn trade_partner(&self) -> Option<Rc<dyn TradePartner>> {
         self.am().trade.borrow().clone()
+    }
+
+    /// Sets the technician upgrade/repair window (`mmUpgrade`).
+    fn set_upgrade(&self, partner: Option<Rc<dyn UpgradePartner>>) {
+        let this = self.as_window();
+        let d = self.am();
+        if same_partner(&d.upgrade.borrow(), &partner) {
+            return;
+        }
+        let some = partner.is_some();
+        *d.upgrade.borrow_mut() = partner;
+        if some {
+            *d.search.borrow_mut() = None;
+            *d.trade.borrow_mut() = None;
+            d.actor_offer.borrow_mut().clear();
+            d.partner_offer.borrow_mut().clear();
+        } else {
+            *d.upgraded_item.borrow_mut() = None;
+        }
+        apply_mode(this);
+        if this.is_shown() {
+            d.dirty.set(true);
+        }
+    }
+
+    fn upgrade_partner(&self) -> Option<Rc<dyn UpgradePartner>> {
+        self.am().upgrade.borrow().clone()
     }
 }
 
@@ -2739,6 +3032,48 @@ pub fn actor_menu_send_message(
         take_all_from_partner(this);
         return;
     }
+    if is_part(sender, &d.repair_button) && clicked {
+        let partner = d.upgrade.borrow().clone();
+        let item = d.upgraded_item.borrow().clone();
+        if let (Some(partner), Some(item)) = (partner, item)
+            && partner.repair(&item)
+        {
+            play_action_sound(this, "attach");
+            d.dirty.set(true);
+        }
+        return;
+    }
+    if clicked && let Some(sender) = sender {
+        let hit = d
+            .upgrade_buttons
+            .borrow()
+            .iter()
+            .find(|(_, btn, _)| btn.is(sender))
+            .map(|(id, _, view)| (id.clone(), view.clone()));
+        if let Some((up_id, view)) = hit {
+            let info_line = format!(
+                "{}\n{}",
+                translate(&view.name),
+                if view.prereq.is_empty() {
+                    translate(&view.description)
+                } else {
+                    view.prereq.replace("\\n", "\n")
+                }
+            );
+            set_part_text(&d.upgrade_info, &info_line);
+            if view.state == UpgradeResult::Ok {
+                let partner = d.upgrade.borrow().clone();
+                let item = d.upgraded_item.borrow().clone();
+                if let (Some(partner), Some(item)) = (partner, item)
+                    && partner.install_upgrade(&item, &up_id)
+                {
+                    play_action_sound(this, "attach");
+                    d.dirty.set(true);
+                }
+            }
+            return;
+        }
+    }
     if is_part(sender, &d.properties) && message == msg::PROPERTY_CLICKED {
         on_property(this);
         return;
@@ -2749,7 +3084,14 @@ pub fn actor_menu_send_message(
             return;
         }
         match message {
-            msg::DRAG_DROP_ITEM_DB_CLICK => on_item_db_click(this, cell),
+            msg::DRAG_DROP_ITEM_DB_CLICK => {
+                if d.upgrade.borrow().is_some() {
+                    *d.upgraded_item.borrow_mut() = cell_game_item(cell);
+                    refresh_upgrade_panel(this);
+                } else {
+                    on_item_db_click(this, cell);
+                }
+            }
             msg::DRAG_DROP_ITEM_RBUTTON_CLICK => show_properties(this, cell),
             msg::DRAG_DROP_ITEM_SELECTED => {
                 for l in &d.lists {
@@ -2758,6 +3100,10 @@ pub fn actor_menu_send_message(
                             c.ci().selected.set(c.is(cell));
                         }
                     }
+                }
+                if d.upgrade.borrow().is_some() {
+                    *d.upgraded_item.borrow_mut() = cell_game_item(cell);
+                    refresh_upgrade_panel(this);
                 }
             }
             msg::DRAG_DROP_ITEM_FOCUSED_UPDATE => {

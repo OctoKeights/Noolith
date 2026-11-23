@@ -49,6 +49,7 @@ use noolith_data::light_animations::LightAnimationLibrary;
 use noolith_game::animation::Animator;
 use noolith_game::physics::PhysicsLibrary;
 
+use crate::bullets::ThrownBolt;
 use crate::game::{Game, GameFrame};
 use crate::items::{self, LyingItem, Throwing};
 use crate::lamps;
@@ -350,13 +351,21 @@ fn cell_of(at: [f32; 3]) -> (i32, i32) {
     ((at[0] / CELL).floor() as i32, (at[2] / CELL).floor() as i32)
 }
 
+type LooseFelt<'a> = (
+    Entity,
+    &'a Loose,
+    Option<&'a Flesh>,
+    Option<&'a LyingItem>,
+    Option<&'a ThrownBolt>,
+);
+
 /// What the zones feel this frame (`Gather`): the player, the people and
 /// monsters, and the loose objects with a skeleton.
 fn gather(
     mut anomalies: ResMut<Anomalies>,
     players: Query<(Entity, &Player, &Transform)>,
     walkers: Query<(Entity, &Flesh, &Standing, &GlobalTransform), With<AnimatedModel>>,
-    loose: Query<(Entity, &Loose, Option<&Flesh>, Option<&LyingItem>)>,
+    loose: Query<LooseFelt>,
     bodies: Query<(&Position, &LinearVelocity, &ComputedMass)>,
 ) {
     let anomalies = &mut *anomalies;
@@ -401,7 +410,7 @@ fn gather(
             flesh: Some(flesh.id),
         });
     }
-    for (entity, object, flesh, item) in &loose {
+    for (entity, object, flesh, item, bolt) in &loose {
         let parts: Vec<_> = object
             .bodies
             .iter()
@@ -428,6 +437,7 @@ fn gather(
                 creature: flesh.is_some(),
                 alive: false,
                 artefact: item.is_some_and(|item| item.artefact),
+                bolt: bolt.is_some(),
                 physics: true,
                 ..ZoneObject::default()
             },

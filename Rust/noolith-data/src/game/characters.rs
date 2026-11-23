@@ -45,6 +45,7 @@ pub struct SpecificCharacter {
     pub money_infinite: bool,
     pub no_random: bool,
     pub default_for_community: bool,
+    pub mechanic_mode: bool,
 }
 
 impl Default for SpecificCharacter {
@@ -70,6 +71,7 @@ impl Default for SpecificCharacter {
             money_infinite: false,
             no_random: false,
             default_for_community: false,
+            mechanic_mode: false,
         }
     }
 }
@@ -165,6 +167,7 @@ impl CharacterLibrary {
                 // `CSpecificCharacter::load_shared`.
                 c.no_random = attribute_int(node, "no_random", 0) == 1;
                 c.default_for_community = attribute_int(node, "team_default", 0) == 1;
+                c.mechanic_mode = child_int(node, "mechanic_mode", 0) != 0;
                 c.start_dialog = child_text(node, "start_dialog", "");
                 for child in &node.children {
                     if child.name == "actor_dialog" {

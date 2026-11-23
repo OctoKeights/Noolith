@@ -295,6 +295,9 @@ fn update_actor(
     if paused.is_some_and(|p| p.0) {
         frame.0.shots.clear();
         frame.0.sounds.clear();
+        frame.0.thrown.clear();
+        frame.0.detector_beep = None;
+        frame.0.detector_flash = 0.0;
         frame.0.shot = false;
         frame.0.recoil_pitch = 0.0;
         frame.0.recoil_yaw = 0.0;
@@ -358,6 +361,17 @@ fn update_actor(
             at: None,
             volume: sound.volume,
             pitch: 1.0,
+            looped: false,
+            parent: None,
+            distances: None,
+        });
+    }
+    if let Some((beep_sound, pitch)) = &out.detector_beep {
+        sounds.write(PlaySound {
+            sound: beep_sound.clone(),
+            at: None,
+            volume: 1.0,
+            pitch: *pitch,
             looped: false,
             parent: None,
             distances: None,

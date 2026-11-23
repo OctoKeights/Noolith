@@ -158,6 +158,8 @@ pub struct MapWndData {
     looks: RefCell<BTreeMap<String, SpotLook>>,
     /// map_spots.xml, kept for the looks.
     spots_xml: RefCell<Option<Rc<XmlReader>>>,
+    hint_wnd: Part,
+    hint_text: Part,
 }
 
 impl Default for MapWndData {
@@ -181,6 +183,8 @@ impl Default for MapWndData {
             spots: RefCell::new(Vec::new()),
             looks: RefCell::new(BTreeMap::new()),
             spots_xml: RefCell::new(None),
+            hint_wnd: Part::default(),
+            hint_text: Part::default(),
         }
     }
 }
@@ -285,6 +289,15 @@ pub trait MapWndExt: Window {
                 // Over the map.
                 map_frame.set_custom_draw(true);
             }
+            let hint_wnd = create_background(xml, "map_hint_item", this);
+            if let Some(hint_wnd) = &hint_wnd {
+                let _s2 = XmlScope::new(xml, xml.navigate_to_node("map_hint_item", 0));
+                *d.hint_text.borrow_mut() =
+                    xml_init::create_static(xml, "simple_text", Some(&**hint_wnd), 0);
+                hint_wnd.set_custom_draw(true);
+                hint_wnd.show(false);
+            }
+            *d.hint_wnd.borrow_mut() = hint_wnd;
         }
 
         // The maps: game.ltx's [global_map] and [level_maps_single], and each level's
@@ -610,9 +623,53 @@ pub fn map_wnd_on_mouse_action(this: &dyn Window, x: f32, y: f32, mouse_action: 
                 let from = d.drag_from.get();
                 this.move_map(cursor.x - from.x, cursor.y - from.y);
                 d.drag_from.set(cursor);
+                if let Some(hw) = part(&d.hint_wnd) {
+                    hw.show(false);
+                }
                 return true;
             }
             d.dragging.set(false);
+            if let (Some(hw), Some(ht)) = (part(&d.hint_wnd), part(&d.hint_text)) {
+                let mut found_hint = None;
+                if f.contains_point(&cursor) {
+                    let levels = d.levels.borrow().clone();
+                    let spots = d.spots.borrow().clone();
+                    for spot in spots.iter().rev() {
+                        if spot.hint.is_empty() {
+                            continue;
+                        }
+                        let look = look_of(d, &spot.kind);
+                        if !look.known {
+                            continue;
+                        }
+                        if let Some(l) = levels.iter().find(|l| l.name == spot.level) {
+                            let p = level_to_screen(d, &f, l, spot.x, spot.z);
+                            if rect_around(p, look.size).contains_point(&cursor) {
+                                found_hint = Some(translate(&spot.hint));
+                                break;
+                            }
+                        }
+                    }
+                }
+                if let Some(text) = found_hint.filter(|t| !t.is_empty()) {
+                    ht.set_text(&text.replace("\\n", "\n"));
+                    ht.adjust_height_to_text();
+                    let h = max_f32(36.0, ht.get_wnd_pos().y + ht.get_height() + 12.0);
+                    hw.set_height(h);
+                    let abs = this.get_absolute_rect();
+                    let mut rel = Vec2::new(cursor.x - abs.x1 + 14.0, cursor.y - abs.y1 + 14.0);
+                    if rel.x + hw.get_width() > this.get_width() {
+                        rel.x = max_f32(4.0, cursor.x - abs.x1 - hw.get_width() - 10.0);
+                    }
+                    if rel.y + h > this.get_height() {
+                        rel.y = max_f32(4.0, this.get_height() - h - 4.0);
+                    }
+                    hw.set_wnd_pos(rel);
+                    hw.show(true);
+                } else {
+                    hw.show(false);
+                }
+            }
         }
         msg::WINDOW_MOUSE_WHEEL_UP | msg::WINDOW_MOUSE_WHEEL_DOWN if f.contains_point(&cursor) => {
             this.zoom_map(
@@ -687,7 +744,19 @@ pub struct TaskView {
     pub icon: String,
 }
 
+/// One row in the expandable mission list (`CUITaskListWnd`).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct TaskListEntry {
+    pub id: String,
+    pub title: String,
+    pub icon: String,
+    pub active: bool,
+}
+
 type Part = RefCell<Option<Wnd>>;
+
+/// Callback invoked when a task row is selected in `CUITaskListWnd`.
+pub type SelectTaskFn = Rc<dyn Fn(&str)>;
 
 /// `CUIPdaWnd`'s data.
 #[derive(Default)]
@@ -697,6 +766,8 @@ pub struct PdaWndData {
     pub game_time: Cell<u64>,
     /// The keys that close it too (the one that opened it).
     pub close_keys: RefCell<Vec<i32>>,
+    /// Called when the player clicks a task in `CUITaskListWnd`.
+    pub on_select_task: RefCell<Option<SelectTaskFn>>,
     actor: RefCell<Option<ActorRef>>,
     tabs: Part,
     caption: Part,
@@ -711,6 +782,13 @@ pub struct PdaWndData {
     story_caption: Part,
     second_icon: Part,
     second_caption: Part,
+    second_task_btn: Part,
+    second_task_wnd: Part,
+    second_task_close: Part,
+    second_task_counter: Part,
+    second_task_list: Part,
+    second_task_rows: RefCell<Vec<(String, Wnd)>>,
+    shown_task_entries: RefCell<Vec<TaskListEntry>>,
     // Ranking.
     rank_name: Part,
     rank_icon: Part,
@@ -762,6 +840,10 @@ fn init_tasks_page(this: &dyn Window, tasks: &XmlReader) {
         };
         task_item("storyline_task_item", &d.story_icon, &d.story_caption);
         task_item("secondary_task_item", &d.second_icon, &d.second_caption);
+        if let Some(btn) = xml_init::create_3t_button(tasks, "btn_second_task", Some(page), 0) {
+            btn.set_message_target(Some(this));
+            *d.second_task_btn.borrow_mut() = Some(btn);
+        }
         if let Some(focus) = xml_init::create_3t_button(tasks, "btn_task_focus", Some(page), 0) {
             focus.set_message_target(Some(&*map));
         }
@@ -774,6 +856,24 @@ fn init_tasks_page(this: &dyn Window, tasks: &XmlReader) {
                     b.set_message_target(Some(&*map));
                 }
             }
+        }
+        if let Some(sec_wnd) = xml_init::create_window(tasks, "second_task_wnd", Some(&*map)) {
+            let _scope = XmlScope::new(tasks, tasks.navigate_to_node("second_task_wnd", 0));
+            create_background(tasks, "background_frame", &*sec_wnd);
+            xml_init::create_static(tasks, "t_caption", Some(&*sec_wnd), 0);
+            *d.second_task_counter.borrow_mut() =
+                xml_init::create_static(tasks, "t_counter", Some(&*sec_wnd), 0);
+            if let Some(close_btn) =
+                xml_init::create_3t_button(tasks, "btn_close", Some(&*sec_wnd), 0)
+            {
+                close_btn.set_message_target(Some(this));
+                *d.second_task_close.borrow_mut() = Some(close_btn);
+            }
+            *d.second_task_list.borrow_mut() =
+                xml_init::create_scroll_view(tasks, "task_list", Some(&*sec_wnd));
+            sec_wnd.set_custom_draw(true);
+            sec_wnd.show(false);
+            *d.second_task_wnd.borrow_mut() = Some(sec_wnd);
         }
         *d.map.borrow_mut() = Some(map);
     }
@@ -946,14 +1046,72 @@ pub trait PdaWndExt: Window {
             }
         };
         let d = self.pda();
-        show(&d.story_caption, &d.story_icon, storyline);
-        show(&d.second_caption, &d.second_icon, secondary);
+        if d.second_caption.borrow().is_some() {
+            show(&d.story_caption, &d.story_icon, storyline);
+            show(&d.second_caption, &d.second_icon, secondary);
+        } else {
+            // CoP's `pda_tasks.xml` displays whichever active quest is selected in
+            // `storyline_task_item` and lists all quests in `second_task_wnd`.
+            let top = if storyline.has { storyline } else { secondary };
+            show(&d.story_caption, &d.story_icon, top);
+        }
+    }
+
+    /// Populates the expandable `CUITaskListWnd` (`second_task_wnd`).
+    fn set_secondary_tasks(&self, entries: &[TaskListEntry]) {
+        let this = self.as_window();
+        let d = self.pda();
+        if *d.shown_task_entries.borrow() == entries {
+            return;
+        }
+        *d.shown_task_entries.borrow_mut() = entries.to_vec();
+        if let Some(counter) = part(&d.second_task_counter) {
+            counter.set_text(&entries.len().to_string());
+        }
+        let Some(list) = part(&d.second_task_list) else {
+            return;
+        };
+        list.clear_view();
+        d.second_task_rows.borrow_mut().clear();
+        let font = with_ui(|ui| ui.fonts.get("letterica18").cloned()).flatten();
+        for entry in entries {
+            let row: Wnd = PlainWindow::new("CUITaskListItem");
+            row.set_auto_delete(true);
+            row.set_wnd_rect(Rect::new(0.0, 0.0, 296.0, 32.0));
+            if !entry.icon.is_empty() {
+                let icon: Wnd = Static::new("st_story");
+                icon.set_auto_delete(true);
+                icon.set_wnd_rect(Rect::new(0.0, 4.0, 22.0, 24.0));
+                icon.init_texture(&entry.icon);
+                icon.set_stretch_texture(true);
+                row.attach_child(&icon);
+            }
+            let btn: Wnd = Button3t::new("task_row_btn");
+            btn.set_auto_delete(true);
+            btn.set_wnd_rect(Rect::new(26.0, 0.0, 294.0, 30.0));
+            if let Some(font) = font.clone() {
+                btn.set_font(Some(font));
+            }
+            btn.set_text(&translate(&entry.title));
+            btn.set_text_color(if entry.active {
+                0xFFFF_FFFF
+            } else {
+                0xFFB8_B8B8
+            });
+            btn.set_message_target(Some(this));
+            row.attach_child(&btn);
+            list.add_window(&row, true);
+            d.second_task_rows
+                .borrow_mut()
+                .push((entry.id.clone(), btn));
+        }
     }
 
     /// Returns whether the layout shows a second task beside the storyline one (the
     /// game then keeps two active).
     fn has_secondary_task_item(&self) -> bool {
         self.pda().second_caption.borrow().is_some()
+            || self.pda().second_task_wnd.borrow().is_some()
     }
 
     fn get_map(&self) -> Option<Wnd> {
@@ -1054,6 +1212,36 @@ pub fn pda_wnd_send_message(
     if is(&d.close_button) && message == msg::BUTTON_CLICKED {
         this.hide_dialog();
         return;
+    }
+    if is(&d.second_task_btn) && message == msg::BUTTON_CLICKED {
+        if let Some(sec_wnd) = part(&d.second_task_wnd) {
+            let next = !sec_wnd.is_shown();
+            sec_wnd.show(next);
+            play("interface\\pda\\pda_news");
+        }
+        return;
+    }
+    if is(&d.second_task_close) && message == msg::BUTTON_CLICKED {
+        if let Some(sec_wnd) = part(&d.second_task_wnd) {
+            sec_wnd.show(false);
+        }
+        return;
+    }
+    if message == msg::BUTTON_CLICKED
+        && let Some(sender) = sender
+    {
+        let hit = d
+            .second_task_rows
+            .borrow()
+            .iter()
+            .find(|(_, btn)| btn.is(sender))
+            .map(|(id, _)| id.clone());
+        if let Some(task_id) = hit {
+            if let Some(cb) = d.on_select_task.borrow().clone() {
+                cb(&task_id);
+            }
+            return;
+        }
     }
     if is(&d.tabs) && message == msg::TAB_CHANGED {
         let Some(tabs) = part(&d.tabs) else { return };

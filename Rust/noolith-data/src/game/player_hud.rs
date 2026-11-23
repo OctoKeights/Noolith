@@ -11,7 +11,7 @@
 //! out, and the next state follows.
 
 use crate::game::actor::Actor;
-use crate::game::items::ItemInfo;
+use crate::game::items::{DETECTOR_SLOT, ItemInfo};
 use crate::game::weapon::WeaponFrame;
 use crate::ini::{Ini, get_item};
 use crate::text::{atof, strtol};
@@ -402,6 +402,8 @@ impl PlayerHud {
             self.play(HudState::Shooting, "anm_attack2", None);
         } else if self.has("anm_attack") {
             self.play(HudState::Shooting, "anm_attack", None);
+        } else if self.has("anm_throw") {
+            self.play(HudState::Shooting, "anm_throw", None);
         }
     }
 
@@ -428,6 +430,12 @@ impl PlayerHud {
         self.rounds = rounds(actor);
         let info = actor
             .active_item()
+            .or_else(|| {
+                actor
+                    .detector_active
+                    .then(|| actor.inventory.item_from_slot(DETECTOR_SLOT))
+                    .flatten()
+            })
             .and_then(|item| item.borrow().info.clone());
         self.set_item(info.as_deref());
         if frame.swing {

@@ -12,25 +12,47 @@
 //! with them (stage 6).
 
 use avian3d::prelude::{
-    ColliderOf, Forces, RigidBody, SpatialQuery, SpatialQueryFilter, WriteRigidBodyForces,
+    Collider, ColliderOf, Forces, LinearVelocity, Mass, RigidBody, SpatialQuery,
+    SpatialQueryFilter, WriteRigidBodyForces,
 };
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 
+use noolith_data::game::combat::Hit;
+use noolith_data::game::grenade::{
+    GrenadeParams, grenade_blast, grenade_fragments, grenade_velocity,
+};
 use noolith_game::bullets::{Creature, Flights, Met, Tracer};
 
 use crate::game::{Game, GameFrame, WeaponFrame};
-use crate::models::AnimatedModel;
+use crate::level::{self, Rendering};
+use crate::loading::LevelChoice;
+use crate::models::{AnimatedModel, ModelAssets, RuntimeModels};
 use crate::particles::PlayParticles;
 use crate::people::{Flesh, Hurt, People};
+use crate::physics::{self, Loose, RuntimeDrawing};
 use crate::player::Player;
 use crate::scripts::Scripts;
+use crate::shell::Shell as GameShell;
 use crate::sound::{LevelSurfaces, PlaySound};
 use crate::{AppState, space};
 
 /// The bullets in flight in the level.
 #[derive(Resource, Default)]
 struct Bullets(Flights);
+
+/// Marker on a thrown bolt (`CMissile` without blast) so anomalous zones play
+/// `bolt_entrance_particles`.
+#[derive(Component)]
+pub struct ThrownBolt;
+
+/// A thrown bolt or grenade in flight until its fuse expires.
+#[derive(Component)]
+struct ThrownMissile {
+    fuse_s: f32,
+    params: GrenadeParams,
+    parts: Vec<Entity>,
+}
 
 pub struct BulletsPlugin;
 
@@ -39,7 +61,7 @@ impl Plugin for BulletsPlugin {
         app.init_resource::<Bullets>()
             .add_systems(
                 Update,
-                (fire, fly)
+                (fire, throw_missiles, detonate_missiles, fly)
                     .chain()
                     .after(GameFrame)
                     .run_if(in_state(AppState::Playing)),
@@ -73,6 +95,244 @@ fn fire(
                 .and_then(|p| p.walker_entity(shooter_id))
                 .map(Entity::to_bits);
             bullets.0.fire(&[shot], ballistics, shooter);
+        }
+    }
+}
+
+/// Spawns dynamic rigid-body bolts and grenades thrown by the player this frame.
+#[allow(clippy::too_many_arguments)]
+fn throw_missiles(
+    mut commands: Commands,
+    game: Option<NonSend<Game>>,
+    frame: Res<WeaponFrame>,
+    players: Query<(&Player, &Transform)>,
+    choice: Option<Res<LevelChoice>>,
+    shell: Option<Res<GameShell>>,
+    rendering: Option<Res<Rendering>>,
+    mut library: Option<ResMut<RuntimeModels>>,
+    mut assets: Option<ModelAssets>,
+) {
+    if frame.0.thrown.is_empty() {
+        return;
+    }
+    let (Some(game), Ok((player, place))) = (game, players.single()) else {
+        return;
+    };
+    let eye = place.translation + Vec3::Y * player.rules.eye_above_middle();
+    let view_xray = player.rules.view();
+    let forward_bevy = space::xray_direction(view_xray).normalize_or_zero();
+    let start_at = eye + forward_bevy * 0.55;
+    let ini = game.player.system_ini().clone();
+    for thrown in &frame.0.thrown {
+        let vel_xray = grenade_velocity(&view_xray, thrown.force, Some(&player.rules.velocity));
+        let vel_bevy = space::xray_direction(vel_xray);
+        let fuse_s = (thrown.params.destroy_time_ms as f32 * 0.001).max(0.05);
+        let mut spawned_parts: Option<Vec<Entity>> = None;
+        if let (Some(choice), Some(shell), Some(rendering), Some(lib), Some(assets)) = (
+            choice.as_deref(),
+            shell.as_deref(),
+            rendering.as_deref(),
+            library.as_deref_mut(),
+            assets.as_mut(),
+        ) && let Some(visual) = ini
+            .read_string(&thrown.section, "visual")
+            .map(str::to_owned)
+            && let Some(model) = lib.get(&choice.game_dir, &visual, "missile model", assets)
+        {
+            let mass = ini
+                .read_string(&thrown.section, "ph_mass")
+                .map_or(0.3, |m| noolith_data::text::atof(m) as f32)
+                .max(0.1);
+            let settings = level::draw_settings(shell, *rendering);
+            let mut drawing = RuntimeDrawing {
+                settings: &settings,
+                shell,
+                assets,
+            };
+            let parts = physics::spawn_runtime(
+                &mut commands,
+                &model,
+                None,
+                mass,
+                Transform::from_translation(start_at),
+                None,
+                vel_bevy,
+                &mut drawing,
+            );
+            if !parts.is_empty() {
+                spawned_parts = Some(parts);
+            }
+        }
+        let parts = spawned_parts.unwrap_or_else(|| {
+            let e = commands
+                .spawn((
+                    RigidBody::Dynamic,
+                    Collider::sphere(0.06),
+                    Mass(0.35),
+                    LinearVelocity(vel_bevy),
+                    Transform::from_translation(start_at),
+                    DespawnOnExit(AppState::Playing),
+                ))
+                .id();
+            vec![e]
+        });
+        let root = parts[0];
+        let is_bolt =
+            thrown.section == "bolt" || (thrown.params.blast <= 0.0 && thrown.params.frags <= 0);
+        commands.entity(root).insert((
+            Loose {
+                bodies: parts.clone(),
+            },
+            ThrownMissile {
+                fuse_s,
+                params: thrown.params.clone(),
+                parts,
+            },
+        ));
+        if is_bolt {
+            commands.entity(root).insert(ThrownBolt);
+        }
+    }
+}
+
+/// Ticks flying bolts and grenades and detonates expired fuses (`CExplosive::Explode`).
+#[allow(clippy::too_many_arguments)]
+fn detonate_missiles(
+    mut commands: Commands,
+    time: Res<Time>,
+    game: Option<NonSend<Game>>,
+    scripts: Option<NonSend<Scripts>>,
+    mut missiles: Query<(&mut ThrownMissile, &GlobalTransform)>,
+    query: SpatialQuery,
+    colliders: Query<&ColliderOf>,
+    kinds: Query<&RigidBody>,
+    flesh: Query<(Entity, &Flesh, &GlobalTransform)>,
+    mut dynamic_bodies: Query<(Entity, &GlobalTransform, Forces)>,
+    players: Query<(&Player, &Transform)>,
+    mut bullets: ResMut<Bullets>,
+    mut sounds: MessageWriter<PlaySound>,
+    mut particles: MessageWriter<PlayParticles>,
+    mut hurts: MessageWriter<Hurt>,
+) {
+    let dt = time.delta_secs();
+    if dt <= 0.0 {
+        return;
+    }
+    let core = scripts.as_deref().map(|s| s.engine.core());
+    for (mut missile, place) in &mut missiles {
+        missile.fuse_s -= dt;
+        if missile.fuse_s > 0.0 {
+            continue;
+        }
+        let det_bevy = place.translation();
+        let det_xray = space::xray_position(det_bevy);
+        for &part in &missile.parts {
+            commands.entity(part).despawn();
+        }
+        let params = &missile.params;
+        if params.blast <= 0.0 && params.frags <= 0 {
+            continue;
+        }
+        if !params.explode_sound.is_empty() {
+            sounds.write(PlaySound::at(&params.explode_sound, det_bevy));
+        }
+        if !params.explode_particles.is_empty() {
+            particles.write(PlayParticles::at(
+                &params.explode_particles,
+                Transform::from_translation(det_bevy),
+            ));
+        }
+        let cover_to = |target_bevy: Vec3, ignore_target: Option<Entity>| -> f32 {
+            let to = target_bevy - det_bevy;
+            let dist = to.length();
+            let Ok(dir) = Dir3::new(to) else {
+                return 1.0;
+            };
+            let mut excluded = missile.parts.clone();
+            if let Some(t) = ignore_target {
+                excluded.push(t);
+            }
+            let filter = SpatialQueryFilter::default().with_excluded_entities(excluded);
+            if let Some(hit) = query.cast_ray(det_bevy, dir, dist, true, &filter) {
+                let body = colliders.get(hit.entity).map_or(hit.entity, |of| of.body);
+                if Some(body) != ignore_target && kinds.get(body) == Ok(&RigidBody::Static) {
+                    return 0.0;
+                }
+            }
+            1.0
+        };
+        if params.blast_radius > 0.0 {
+            for (entity, creature, tf) in &flesh {
+                let target_bevy = tf.translation();
+                if target_bevy.distance(det_bevy) > params.blast_radius {
+                    continue;
+                }
+                let cover = cover_to(target_bevy, Some(entity));
+                let blast =
+                    grenade_blast(params, &det_xray, &space::xray_position(target_bevy), cover);
+                if blast.any() {
+                    hurts.write(Hurt {
+                        id: creature.id,
+                        hit: Hit {
+                            kind: blast.kind,
+                            power: blast.power,
+                            impulse: blast.impulse,
+                            direction: blast.direction,
+                            who: 0,
+                            ..Hit::default()
+                        },
+                    });
+                }
+            }
+            for (entity, tf, mut forces) in &mut dynamic_bodies {
+                if missile.parts.contains(&entity) || kinds.get(entity) != Ok(&RigidBody::Dynamic) {
+                    continue;
+                }
+                let target_bevy = tf.translation();
+                if target_bevy.distance(det_bevy) > params.blast_radius {
+                    continue;
+                }
+                let cover = cover_to(target_bevy, Some(entity));
+                let blast =
+                    grenade_blast(params, &det_xray, &space::xray_position(target_bevy), cover);
+                if blast.impulse > 0.001 {
+                    let push = space::xray_direction(blast.direction) * (blast.impulse * 0.02);
+                    forces.apply_linear_impulse(push);
+                }
+            }
+            if let (Some(game), Ok((player, player_tf))) = (&game, players.single())
+                && !player.rules.dead
+                && !player.rules.waiting
+                && player_tf.translation.distance(det_bevy) <= params.blast_radius
+            {
+                let cover = cover_to(player_tf.translation, None);
+                let blast = grenade_blast(
+                    params,
+                    &det_xray,
+                    &space::xray_position(player_tf.translation),
+                    cover,
+                );
+                if blast.any() {
+                    game.player.hit_actor(
+                        core,
+                        &Hit {
+                            kind: blast.kind,
+                            power: blast.power,
+                            impulse: blast.impulse,
+                            direction: blast.direction,
+                            bone: "bip01_spine1".to_owned(),
+                            who: 0,
+                            ..Hit::default()
+                        },
+                    );
+                }
+            }
+        }
+        if params.frags > 0
+            && let Some(game) = &game
+        {
+            let frags = grenade_fragments(params, &det_xray, 0, 0xFFFF);
+            bullets.0.fire(&frags, game.player.ballistics(), None);
         }
     }
 }
@@ -315,7 +575,10 @@ mod tests {
             .add_message::<PlayParticles>()
             .add_message::<Hurt>()
             .init_resource::<Bullets>()
-            .add_systems(Update, (fire, fly).chain());
+            .add_systems(
+                Update,
+                (fire, throw_missiles, detonate_missiles, fly).chain(),
+            );
         let wall = app
             .world_mut()
             .spawn((
@@ -469,6 +732,81 @@ mod tests {
         assert!(
             after < before,
             "NPC bullet damaged player ({before} -> {after})"
+        );
+    }
+
+    #[test]
+    fn a_thrown_grenade_detonates_and_respects_wall_cover() {
+        let (mut app, _, _) = world();
+        app.init_resource::<Taken>().add_systems(
+            Update,
+            (|mut hurts: MessageReader<Hurt>, mut taken: ResMut<Taken>| {
+                taken.0.extend(hurts.read().cloned());
+            })
+            .after(fly),
+        );
+        let mut rules = noolith_game::player::Player::facing(0.0, 0.0);
+        rules.place(true);
+        app.world_mut()
+            .spawn((Player::new(rules), Transform::from_xyz(0.0, 1.0, 0.0)));
+        // Unshielded target 3 m ahead of origin.
+        app.world_mut().spawn((
+            RigidBody::Kinematic,
+            Collider::capsule(0.3, 1.2),
+            Transform::from_xyz(-1.5, 1.0, -3.0),
+            Flesh {
+                id: 10,
+                material: noolith_game::health::HUMAN,
+            },
+        ));
+        // Thick wall at z = -4.5 shielding a second target at z = -6.0.
+        app.world_mut().spawn((
+            RigidBody::Static,
+            Collider::cuboid(6.0, 6.0, 0.5),
+            Transform::from_xyz(0.0, 1.0, -4.5),
+        ));
+        app.world_mut().spawn((
+            RigidBody::Kinematic,
+            Collider::capsule(0.3, 1.2),
+            Transform::from_xyz(1.5, 1.0, -6.0),
+            Flesh {
+                id: 20,
+                material: noolith_game::health::HUMAN,
+            },
+        ));
+        for _ in 0..3 {
+            app.update();
+        }
+        app.world_mut().resource_mut::<WeaponFrame>().0.thrown =
+            vec![noolith_data::game::actor::ThrownItem {
+                section: "grenade_f1".to_owned(),
+                force: 10.0,
+                params: GrenadeParams {
+                    destroy_time_ms: 150,
+                    blast: 3.5,
+                    blast_radius: 10.0,
+                    blast_impulse: 150.0,
+                    frags: 0,
+                    ..GrenadeParams::default()
+                },
+            }];
+        app.update();
+        app.world_mut()
+            .resource_mut::<WeaponFrame>()
+            .0
+            .thrown
+            .clear();
+        for _ in 0..16 {
+            app.update();
+        }
+        let taken = &app.world().resource::<Taken>().0;
+        assert!(
+            taken.iter().any(|h| h.id == 10 && h.hit.power > 0.0),
+            "unshielded target damaged by blast: {taken:?}"
+        );
+        assert!(
+            !taken.iter().any(|h| h.id == 20),
+            "wall-shielded target spared by cover raycast: {taken:?}"
         );
     }
 }

@@ -626,17 +626,20 @@ impl Core {
         {
             return false;
         }
-        let actor_dialogs = self.alife().and_then(|alife| {
-            let character = alife
-                .object(partner_id)
-                .filter(|object| object.borrow().kind.is_trader())
-                .map(|trader| trader.borrow().trader.specific_character.clone())
-                .filter(|character| !character.is_empty())?;
-            alife
-                .characters(self)
-                .find(&character)
-                .map(|character| character.actor_dialogs.clone())
-        });
+        let (actor_dialogs, mechanic_mode) = self
+            .alife()
+            .and_then(|alife| {
+                let character = alife
+                    .object(partner_id)
+                    .filter(|object| object.borrow().kind.is_trader())
+                    .map(|trader| trader.borrow().trader.specific_character.clone())
+                    .filter(|character| !character.is_empty())?;
+                alife
+                    .characters(self)
+                    .find(&character)
+                    .map(|c| (c.actor_dialogs.clone(), c.mechanic_mode))
+            })
+            .unwrap_or_default();
         self.dialogs.break_disabled.set(!break_allowed);
         let start_dialog = self.start_dialog_of(partner_id);
         // What the scripts see of the talk while it starts.
@@ -648,7 +651,7 @@ impl Core {
                 ACTOR,
                 partner_id,
                 &start_dialog,
-                actor_dialogs.unwrap_or_default(),
+                actor_dialogs,
             );
             talk.active()
         });
@@ -676,6 +679,12 @@ impl Core {
                             core.start_trade(partner_id);
                         }
                     }));
+                    let upgrade_core = CorePtr::new(self);
+                    *talk_wnd.tw().on_upgrade.borrow_mut() = Some(Rc::new(move || {
+                        if let Some(core) = upgrade_core.upgrade() {
+                            core.start_upgrade(partner_id);
+                        }
+                    }));
                     let phrase_core = CorePtr::new(self);
                     *talk_wnd.tw().on_phrase.borrow_mut() = Some(Rc::new(move |text, actor| {
                         if let Some(core) = phrase_core.upgrade() {
@@ -692,6 +701,9 @@ impl Core {
                     self.dialogs.break_disabled.get(),
                     trade,
                 );
+                if mechanic_mode {
+                    window.set_talk_mechanic(true);
+                }
             }
         }
         true
@@ -701,6 +713,7 @@ impl Core {
     pub fn stop_talk(&self) {
         self.stop_phrase_voice();
         self.stop_trade();
+        self.stop_upgrade();
         self.tell_talk(TalkSignal::Stop);
         if self.has_game_ui() {
             self.game_ui().hide_talk();

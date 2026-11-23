@@ -13,17 +13,19 @@
 use crate::cpp::{clamp_f32, f32_to_u32, max_f32, min_f32};
 use crate::game::actor::{Actor, ActorRef, ItemRef};
 use crate::game::items::{HELMET_SLOT, INV_SLOT_2, INV_SLOT_3, ItemInfo, ItemKind, OUTFIT_SLOT};
-use crate::ini::get_item;
-use crate::text::{atof, strtol};
+use crate::ini::{Ini, get_item};
+use crate::text::{atof, strtof, strtol};
 use crate::ui::controls::*;
 use crate::ui::core::{
-    BASE_HEIGHT, BASE_WIDTH, Color, DrawQuad, Rect, WHITE, color_argb, has_ui, with_ui,
+    BASE_HEIGHT, BASE_WIDTH, Color, DrawQuad, Rect, Vec2, WHITE, color_argb, has_ui, with_ui,
 };
+use crate::ui::pda::{LevelMap, MapSpot};
 use crate::ui::window::*;
 use crate::ui::xml::XmlReader;
 use crate::ui::xml_init::{self, XmlScope};
 use crate::window_type;
 use std::cell::{Cell, RefCell};
+use std::collections::BTreeMap;
 use std::rc::Rc;
 
 /// `INV_GRID_WIDTH`: the equipment icons' cell, in texels.
@@ -74,6 +76,23 @@ pub struct HudData {
     quick_icons: [Part; 4],
     quick_counters: [Part; 4],
     quick_texts: [Part; 4],
+    // `CUIZoneMap` (zone_map.xml).
+    minimap_present: Cell<bool>,
+    minimap_levels: RefCell<Vec<LevelMap>>,
+    minimap_spots: RefCell<Vec<MapSpot>>,
+    minimap_looks: RefCell<BTreeMap<String, (String, Vec2, Color)>>,
+    minimap_spots_xml: RefCell<Option<Rc<XmlReader>>>,
+    minimap_frame: Cell<Rect>,
+    minimap_back_rect: Cell<Rect>,
+    minimap_back_tex: RefCell<String>,
+    minimap_compass_rect: Cell<Rect>,
+    minimap_compass_tex: RefCell<String>,
+    minimap_center_rect: Cell<Rect>,
+    minimap_center_tex: RefCell<String>,
+    minimap_clock: Part,
+    minimap_counter: Part,
+    minimap_time: Cell<u64>,
+    minimap_contacts: Cell<u32>,
 }
 
 impl Default for HudData {
@@ -108,6 +127,22 @@ impl Default for HudData {
             quick_icons: Default::default(),
             quick_counters: Default::default(),
             quick_texts: Default::default(),
+            minimap_present: Cell::new(false),
+            minimap_levels: RefCell::new(Vec::new()),
+            minimap_spots: RefCell::new(Vec::new()),
+            minimap_looks: RefCell::new(BTreeMap::new()),
+            minimap_spots_xml: RefCell::new(None),
+            minimap_frame: Cell::new(Rect::new(26.0, 26.0, 192.0, 192.0)),
+            minimap_back_rect: Cell::new(Rect::new(9.0, 6.0, 210.0, 210.0)),
+            minimap_back_tex: RefCell::new(String::new()),
+            minimap_compass_rect: Cell::new(Rect::new(28.0, 20.0, 37.0, 50.0)),
+            minimap_compass_tex: RefCell::new(String::new()),
+            minimap_center_rect: Cell::new(Rect::new(107.0, 107.0, 111.0, 111.0)),
+            minimap_center_tex: RefCell::new(String::new()),
+            minimap_clock: Part::default(),
+            minimap_counter: Part::default(),
+            minimap_time: Cell::new(0),
+            minimap_contacts: Cell::new(0),
         }
     }
 }
@@ -552,8 +587,16 @@ pub trait HudExt: Window {
         }
         *d.quick_info.borrow_mut() = quick_info;
         d.use_tip.borrow_mut().clear();
+        init_minimap(this, d);
         self.update_quick_slots();
         true
+    }
+
+    fn set_minimap_state(&self, game_time: u64, contacts: u32, spots: Vec<MapSpot>) {
+        let d = self.hud();
+        d.minimap_time.set(game_time);
+        d.minimap_contacts.set(contacts);
+        *d.minimap_spots.borrow_mut() = spots;
     }
 
     fn set_hud_actor(&self, actor: Option<ActorRef>) {
@@ -707,15 +750,283 @@ pub trait HudExt: Window {
 
 impl<T: Window + ?Sized> HudExt for T {}
 
-/// Draws the windows, then the crosshair (`CHUDCrosshair`) while a weapon is in
-/// hand and not zoomed.
+fn parse_hud_rect(s: &str) -> Option<Rect> {
+    let mut v = [0.0f32; 4];
+    let mut p = s;
+    for (i, value) in v.iter_mut().enumerate() {
+        if i > 0 {
+            let skipped = p.trim_start_matches(|c: char| !"0123456789.-".contains(c));
+            if skipped.len() == p.len() {
+                return None;
+            }
+            p = skipped;
+        }
+        let (number, length) = strtof(p);
+        if length == 0 {
+            return None;
+        }
+        *value = number;
+        p = &p[length..];
+    }
+    Some(Rect::new(v[0], v[1], v[2], v[3]))
+}
+
+fn init_minimap(this: &dyn Window, d: &HudData) {
+    let mut zxml = XmlReader::new();
+    if !with_ui(|ui| ui.load_xml(&mut zxml, "zone_map.xml", "ui")).unwrap_or(false) {
+        d.minimap_present.set(false);
+        return;
+    }
+    let Some(fs) = with_ui(|ui| ui.fs.clone()) else {
+        return;
+    };
+    let kx = if with_ui(|ui| ui.widescreen).unwrap_or(false) {
+        0.8
+    } else {
+        1.0
+    };
+    let back_h = zxml.read_attrib_flt("minimap:background", 0, "height", 0.30) * BASE_HEIGHT;
+    let back_w = back_h * kx;
+    let frame_h = zxml.read_attrib_flt("minimap:level_frame", 0, "height", 0.217) * BASE_HEIGHT;
+    let frame_w = frame_h * kx;
+    let back_rect = Rect::new(9.0, 6.0, 9.0 + back_w, 6.0 + back_h);
+    let cx = (back_rect.x1 + back_rect.x2) * 0.5;
+    let cy = (back_rect.y1 + back_rect.y2) * 0.5;
+    let frame_rect = Rect::new(
+        cx - frame_w * 0.5,
+        cy - frame_h * 0.5,
+        cx + frame_w * 0.5,
+        cy + frame_h * 0.5,
+    );
+    d.minimap_back_rect.set(back_rect);
+    d.minimap_frame.set(frame_rect);
+    *d.minimap_back_tex.borrow_mut() = zxml.read(
+        "minimap:background:texture",
+        0,
+        "ui_inGame2_Radar_main_window",
+    );
+    *d.minimap_compass_tex.borrow_mut() =
+        zxml.read("minimap:compass:texture", 0, "ui_inGame2_Radar_compass");
+    let cw = zxml.read_attrib_flt("minimap:compass", 0, "width", 9.0) * kx;
+    let ch = zxml.read_attrib_flt("minimap:compass", 0, "height", 30.0);
+    let comp_cx = back_rect.x1 + zxml.read_attrib_flt("minimap:compass", 0, "x", 0.15) * back_w;
+    let comp_cy = back_rect.y1 + zxml.read_attrib_flt("minimap:compass", 0, "y", 0.11) * back_h;
+    d.minimap_compass_rect.set(Rect::new(
+        comp_cx - cw * 0.5,
+        comp_cy - ch * 0.5,
+        comp_cx + cw * 0.5,
+        comp_cy + ch * 0.5,
+    ));
+    *d.minimap_center_tex.borrow_mut() = zxml.read("minimap:center:texture", 0, "ui_minimap_point");
+    let ptw = zxml.read_attrib_flt("minimap:center", 0, "width", 4.0) * kx;
+    let pth = zxml.read_attrib_flt("minimap:center", 0, "height", 4.0);
+    d.minimap_center_rect.set(Rect::new(
+        cx - ptw * 0.5,
+        cy - pth * 0.5,
+        cx + ptw * 0.5,
+        cy + pth * 0.5,
+    ));
+
+    let clock = xml_init::create_static(&zxml, "minimap:clock_wnd", Some(this), 0);
+    if let Some(clock) = &clock {
+        let cl_x = back_rect.x1 + zxml.read_attrib_flt("minimap:clock_wnd", 0, "x", 0.15) * back_w;
+        let cl_y = back_rect.y1 + zxml.read_attrib_flt("minimap:clock_wnd", 0, "y", 0.86) * back_h;
+        clock.set_wnd_rect(Rect::new(cl_x - 20.0, cl_y - 8.0, cl_x + 20.0, cl_y + 8.0));
+    }
+    *d.minimap_clock.borrow_mut() = clock;
+
+    let counter =
+        xml_init::create_static(&zxml, "minimap:static_counter:text_static", Some(this), 0);
+    if let Some(counter) = &counter {
+        let ct_x =
+            back_rect.x1 + zxml.read_attrib_flt("minimap:static_counter", 0, "x", 0.94) * back_w;
+        let ct_y =
+            back_rect.y1 + zxml.read_attrib_flt("minimap:static_counter", 0, "y", 0.50) * back_h;
+        counter.set_wnd_rect(Rect::new(ct_x - 9.0, ct_y - 9.0, ct_x + 9.0, ct_y + 9.0));
+    }
+    *d.minimap_counter.borrow_mut() = counter;
+
+    d.minimap_levels.borrow_mut().clear();
+    let game = Ini::load("configs/game.ltx", &fs);
+    if let Some(s) = game.find_section("level_maps_single") {
+        for line in &s.data {
+            let level_ltx = Ini::load(&format!("levels/{}/level.ltx", line.name), &fs);
+            let (Some(texture), Some(bound_str)) = (
+                level_ltx.read_string("level_map", "texture"),
+                level_ltx.read_string("level_map", "bound_rect"),
+            ) else {
+                continue;
+            };
+            let Some(bound) = parse_hud_rect(bound_str) else {
+                continue;
+            };
+            d.minimap_levels.borrow_mut().push(LevelMap {
+                name: line.name.clone(),
+                texture: texture.to_string(),
+                bound,
+                global: Rect::default(),
+            });
+        }
+    }
+    let mut spots_xml = XmlReader::new();
+    if with_ui(|ui| ui.load_xml(&mut spots_xml, "map_spots.xml", "ui")).unwrap_or(false) {
+        *d.minimap_spots_xml.borrow_mut() = Some(Rc::new(spots_xml));
+    }
+    d.minimap_present.set(true);
+}
+
+fn hud_quad(texture: &str, screen: Rect, color: Color, angle: f32) {
+    if texture.is_empty() {
+        return;
+    }
+    with_ui(|ui| {
+        let (file, texels) = match ui.textures.find(texture) {
+            Some(t) => (t.file.clone(), t.rect),
+            None => (texture.to_string(), Rect::new(0.0, 0.0, -1.0, -1.0)),
+        };
+        ui.add_quad(DrawQuad {
+            texture: file,
+            texels,
+            screen,
+            color,
+            angle,
+            ..DrawQuad::default()
+        });
+    });
+}
+
+fn minimap_spot_look(d: &HudData, kind: &str) -> Option<(String, Vec2, Color)> {
+    if let Some(cached) = d.minimap_looks.borrow().get(kind).cloned() {
+        return (!cached.0.is_empty()).then_some(cached);
+    }
+    let mut entry = (String::new(), Vec2::new(11.0, 11.0), WHITE);
+    if let Some(xml) = d.minimap_spots_xml.borrow().clone()
+        && !kind.is_empty()
+    {
+        let mut spot_name = xml.read_attrib(&format!("{kind}:mini_map"), 0, "spot", "");
+        if spot_name.is_empty() {
+            spot_name = xml.read_attrib(&format!("{kind}:level_map"), 0, "spot", "");
+        }
+        let node = (!spot_name.is_empty())
+            .then(|| xml.navigate_to_node(&spot_name, 0))
+            .flatten();
+        if node.is_some() {
+            entry.1 = Vec2::new(
+                xml.read_attrib_flt_of(node, "width", 11.0),
+                xml.read_attrib_flt_of(node, "height", 11.0),
+            );
+            entry.0 = xml.read(&format!("{spot_name}:texture"), 0, "");
+            if let Some(tex) = xml.navigate_to_node(&format!("{spot_name}:texture"), 0) {
+                let c = |n: &str| (xml.read_attrib_int_of(Some(tex), n, 255) & 255) as Color;
+                entry.2 = (c("a") << 24) | (c("r") << 16) | (c("g") << 8) | c("b");
+            }
+        }
+    }
+    d.minimap_looks
+        .borrow_mut()
+        .insert(kind.to_string(), entry.clone());
+    (!entry.0.is_empty()).then_some(entry)
+}
+
+fn draw_minimap(d: &HudData) {
+    if !d.minimap_present.get() || !has_ui() {
+        return;
+    }
+    let Some(actor) = d.actor.borrow().clone() else {
+        return;
+    };
+    let (level_name, pos, heading) = {
+        let a = actor.borrow();
+        (a.level.clone(), a.position, a.heading)
+    };
+    let f = d.minimap_frame.get();
+    let cx = (f.x1 + f.x2) * 0.5;
+    let cy = (f.y1 + f.y2) * 0.5;
+    let radius_m = 75.0f32;
+    let px_per_mx = (f.width() * 0.5) / radius_m;
+    let px_per_mz = (f.height() * 0.5) / radius_m;
+
+    with_ui(|ui| ui.push_scissor(&f));
+    let levels = d.minimap_levels.borrow();
+    if let Some(l) = levels
+        .iter()
+        .find(|l| l.name.eq_ignore_ascii_case(&level_name))
+    {
+        let x1 = cx + (l.bound.x1 - pos[0]) * px_per_mx;
+        let x2 = cx + (l.bound.x2 - pos[0]) * px_per_mx;
+        let y1 = cy + (pos[2] - l.bound.y2) * px_per_mz;
+        let y2 = cy + (pos[2] - l.bound.y1) * px_per_mz;
+        hud_quad(&l.texture, Rect::new(x1, y1, x2, y2), WHITE, 0.0);
+    }
+    drop(levels);
+    let spots = d.minimap_spots.borrow();
+    for s in spots.iter() {
+        if !s.level.eq_ignore_ascii_case(&level_name) {
+            continue;
+        }
+        let Some((tex, size, color)) = minimap_spot_look(d, &s.kind) else {
+            continue;
+        };
+        let sx = cx + (s.x - pos[0]) * px_per_mx;
+        let sy = cy + (pos[2] - s.z) * px_per_mz;
+        hud_quad(
+            &tex,
+            Rect::new(
+                sx - size.x * 0.5,
+                sy - size.y * 0.5,
+                sx + size.x * 0.5,
+                sy + size.y * 0.5,
+            ),
+            color,
+            0.0,
+        );
+    }
+    drop(spots);
+    with_ui(|ui| ui.pop_scissor());
+
+    hud_quad(
+        &d.minimap_back_tex.borrow(),
+        d.minimap_back_rect.get(),
+        WHITE,
+        0.0,
+    );
+    hud_quad(
+        &d.minimap_center_tex.borrow(),
+        d.minimap_center_rect.get(),
+        WHITE,
+        0.0,
+    );
+    hud_quad(
+        &d.minimap_compass_tex.borrow(),
+        d.minimap_compass_rect.get(),
+        WHITE,
+        -heading,
+    );
+}
+
+/// Draws the minimap, the windows, then the crosshair (`CHUDCrosshair`) while a
+/// weapon is in hand and not zoomed.
 pub fn hud_draw(this: &dyn Window) {
+    let d = data::<HudData>(this);
+    draw_minimap(d);
     window_draw(this);
-    draw_crosshair(data::<HudData>(this));
+    draw_crosshair(d);
 }
 
 pub fn hud_update(this: &dyn Window) {
     let d = data::<HudData>(this);
+    if d.minimap_present.get() {
+        if let Some(clock) = get(&d.minimap_clock) {
+            let t = d.minimap_time.get();
+            let hour = (t / 3_600_000) % 24;
+            let minute = (t / 60_000) % 60;
+            clock.set_text(&format!("{hour:02}:{minute:02}"));
+        }
+        if let Some(counter) = get(&d.minimap_counter) {
+            let c = d.minimap_contacts.get();
+            counter.set_text(&if c > 0 { c.to_string() } else { String::new() });
+        }
+    }
     let actor = d.actor.borrow().clone();
     if let Some(actor) = actor {
         let (health, power) = {

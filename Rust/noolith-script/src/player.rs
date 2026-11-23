@@ -13,9 +13,14 @@
 //! m/s and angles radians. The front end converts them.
 
 use crate::engine::Core;
-use noolith_data::game::actor::{Actor, ActorCondition, Item, Motion};
+use crate::server_objects::Kind;
+use noolith_data::game::actor::{Actor, ActorCondition, Item, Motion, ThrownItem};
 use noolith_data::game::combat::{Difficulty, Hit};
-use noolith_data::game::items::ItemCatalogue;
+use noolith_data::game::detector::{
+    ArtefactVisibility, DetectedArtefact, Detector, DetectorFrame, DetectorParams,
+    read_artefact_detection,
+};
+use noolith_data::game::items::{DETECTOR_SLOT, ItemCatalogue, ItemKind};
 use noolith_data::game::player_hud::{HudState, PlayerHud};
 use noolith_data::game::weapon::{BallisticsConfig, ShooterState, Shot, WeaponParams};
 use noolith_data::game::world::{World, WorldItem};
@@ -24,6 +29,7 @@ use noolith_data::ui::core::FileSystem;
 use noolith_data::ui::hud::HudExt;
 use noolith_data::ui::input::KeyBindings;
 use std::cell::{Cell, RefCell};
+use std::collections::{BTreeMap, BTreeSet};
 use std::rc::{Rc, Weak};
 
 pub type ActorRef = Rc<RefCell<Actor>>;
@@ -61,6 +67,11 @@ pub struct PlayerGame {
     /// configs/default_controls.ltx's keys, for the weapon's keys while no script
     /// engine with the player's own bindings runs.
     default_keys: KeyBindings,
+    detector: RefCell<Option<(String, Detector)>>,
+    artefact_vis: RefCell<BTreeMap<u32, ArtefactVisibility>>,
+    detector_frame: RefCell<DetectorFrame>,
+    alife_world_items: RefCell<BTreeMap<u16, u32>>,
+    hidden_world_items: RefCell<BTreeSet<u32>>,
 }
 
 /// How the player moves this frame.
@@ -116,6 +127,11 @@ pub struct WeaponFrameOut {
     /// True when the scope's picture is over the screen, and the hands and the
     /// weapon aren't drawn.
     pub scope_shown: bool,
+    /// Bolts or grenades thrown by the player this frame.
+    pub thrown: Vec<ThrownItem>,
+    /// Optional detector beep `(sound, pitch)` and flash duration this frame.
+    pub detector_beep: Option<(String, f32)>,
+    pub detector_flash: f32,
 }
 
 /// The player's condition (`FNoolithActorStatus`).
@@ -192,6 +208,11 @@ impl PlayerGame {
             pickup_candidate: Cell::new(0),
             attached_to: RefCell::new(Weak::new()),
             default_keys,
+            detector: RefCell::new(None),
+            artefact_vis: RefCell::new(BTreeMap::new()),
+            detector_frame: RefCell::new(DetectorFrame::default()),
+            alife_world_items: RefCell::new(BTreeMap::new()),
+            hidden_world_items: RefCell::new(BTreeSet::new()),
         })
     }
 
@@ -296,6 +317,9 @@ impl PlayerGame {
         self.make_new_actor();
         self.dropped.borrow_mut().clear();
         self.world.borrow_mut().clear();
+        self.alife_world_items.borrow_mut().clear();
+        self.hidden_world_items.borrow_mut().clear();
+        self.artefact_vis.borrow_mut().clear();
         self.pickup_candidate.set(0);
         if let Some(core) = core {
             core.set_game_actor(None);
@@ -521,7 +545,177 @@ impl PlayerGame {
         if let Some(core) = core.filter(|core| view_fov > 0.0 && core.ui.borrow().is_some()) {
             core.ui_context().borrow_mut().view_fov = view_fov;
         }
+        drop(a);
+        out.thrown = actor.borrow_mut().take_thrown_items();
+        let det_frame = self.update_detector_and_artefacts(core, &actor, delta_seconds, eye);
+        if det_frame.beep && !det_frame.beep_sound.is_empty() {
+            out.detector_beep = Some((
+                det_frame.beep_sound.clone(),
+                det_frame.beep_frequency.clamp(0.5, 3.0),
+            ));
+        }
+        out.detector_flash = det_frame.flash_seconds;
+        *self.detector_frame.borrow_mut() = det_frame;
         out
+    }
+
+    /// Returns whether a `WorldItem` is currently hidden until revealed by a detector.
+    pub fn is_world_item_hidden(&self, world_id: u32) -> bool {
+        self.hidden_world_items.borrow().contains(&world_id)
+    }
+
+    /// Returns the most recent `DetectorFrame`.
+    pub fn detector_frame(&self) -> DetectorFrame {
+        self.detector_frame.borrow().clone()
+    }
+
+    fn update_detector_and_artefacts(
+        &self,
+        core: Option<&Core>,
+        actor: &ActorRef,
+        dt: f32,
+        eye: [f32; 3],
+    ) -> DetectorFrame {
+        // Sync online unowned A-Life artefacts onto `self.world` so they spawn 3D models
+        // and can be revealed & picked up with `kUSE`.
+        if let Some(core) = core
+            && let Some(alife) = core.alife()
+        {
+            let mut map = self.alife_world_items.borrow_mut();
+            let gone: Vec<u16> = map
+                .keys()
+                .copied()
+                .filter(|&sid| {
+                    core.find_object(sid).is_none()
+                        || alife
+                            .object(sid)
+                            .is_none_or(|s| s.borrow().parent_id != 0xFFFF)
+                })
+                .collect();
+            for sid in gone {
+                map.remove(&sid);
+                let key = format!("alife:{sid}");
+                if let Some(wid) = self.world.borrow_mut().remove_by_spawn_key(&key) {
+                    self.hidden_world_items.borrow_mut().remove(&wid);
+                    self.artefact_vis.borrow_mut().remove(&wid);
+                }
+            }
+            for (&sid, gobj) in core.objects.borrow().iter() {
+                if sid == 0 || map.contains_key(&sid) {
+                    continue;
+                }
+                let Some(sobj) = alife.object(sid) else {
+                    continue;
+                };
+                let (is_art, section) = {
+                    let s = sobj.borrow();
+                    (
+                        s.parent_id == 0xFFFF && s.kind.is(Kind::Artefact),
+                        s.section_name.clone(),
+                    )
+                };
+                if !is_art {
+                    continue;
+                }
+                let pos = gobj.borrow().desc.position;
+                let key = format!("alife:{sid}");
+                let wid = self.world.borrow_mut().add_spawned(&WorldItem {
+                    section,
+                    spawn_key: key,
+                    position: pos,
+                    ..WorldItem::default()
+                });
+                if wid != 0 {
+                    map.insert(sid, wid);
+                    self.dropped.borrow_mut().push(wid);
+                }
+            }
+        }
+
+        let (det_active, det_section, actor_pos) = {
+            let a = actor.borrow();
+            let sec = a
+                .detector_active
+                .then(|| a.inventory.item_from_slot(DETECTOR_SLOT))
+                .flatten()
+                .map(|it| it.borrow().section.clone());
+            (a.detector_active && sec.is_some(), sec, a.position)
+        };
+
+        let mut around: Vec<(u32, Option<u16>, DetectedArtefact)> = Vec::new();
+        {
+            let world = self.world.borrow();
+            let rev_alife: BTreeMap<u32, u16> = self
+                .alife_world_items
+                .borrow()
+                .iter()
+                .map(|(&sid, &wid)| (wid, sid))
+                .collect();
+            for w in world.items() {
+                let is_art = self
+                    .catalogue
+                    .get(&w.section)
+                    .is_some_and(|info| info.kind == ItemKind::Artefact)
+                    || w.section.starts_with("af_");
+                if !is_art {
+                    continue;
+                }
+                let mut det = DetectedArtefact {
+                    id: (w.id & 0xFFFF) as u16,
+                    position: w.position,
+                    ..DetectedArtefact::default()
+                };
+                read_artefact_detection(&self.system_ini, &w.section, &mut det);
+                if rev_alife.contains_key(&w.id) && det.rank > 0 {
+                    // Anomaly-zone spawned ranked artefacts start hidden in CoP until a detector
+                    // comes within `af_vis_radius`.
+                    det.can_hide = true;
+                }
+                around.push((w.id, rev_alife.get(&w.id).copied(), det));
+            }
+        }
+
+        let mut frame = DetectorFrame::default();
+        if det_active && let Some(sec) = det_section {
+            let mut slot = self.detector.borrow_mut();
+            if slot.as_ref().is_none_or(|(s, _)| *s != sec) {
+                *slot =
+                    DetectorParams::load(&self.system_ini, &sec).map(|p| (sec, Detector::new(p)));
+            }
+            if let Some((_, det)) = slot.as_mut() {
+                let list: Vec<DetectedArtefact> =
+                    around.iter().map(|(_, _, d)| d.clone()).collect();
+                let hand_pos = [actor_pos[0], actor_pos[1] + 1.2, actor_pos[2]];
+                frame = det.update(dt, &hand_pos, &eye, &list);
+            }
+        } else if let Some((_, det)) = self.detector.borrow_mut().as_mut() {
+            det.reset();
+        }
+
+        let mut vis_map = self.artefact_vis.borrow_mut();
+        let mut hidden = self.hidden_world_items.borrow_mut();
+        hidden.clear();
+        for (wid, sid, det) in &around {
+            if !det.can_hide {
+                continue;
+            }
+            let entry = vis_map.entry(*wid).or_default();
+            if frame.seen.contains(&det.id) {
+                entry.show();
+            } else {
+                entry.update(dt, det.rank);
+            }
+            if !entry.visible {
+                hidden.insert(*wid);
+            }
+            if let (Some(core), Some(sid)) = (core, sid)
+                && let Some(gobj) = core.find_object(*sid)
+                && let Ok(mut o) = gobj.try_borrow_mut()
+            {
+                o.world.artefact_visible = entry.visible;
+            }
+        }
+        frame
     }
 
     /// `ReleaseWeapon`: the fire key is let go (through the game's UI, which holds
@@ -650,6 +844,8 @@ impl PlayerGame {
     /// `SetWorldLevel`: sets the level whose items are lying about, queuing any
     /// previously dropped items on this level for the front end to spawn.
     pub fn set_world_level(&self, level: &str) {
+        self.alife_world_items.borrow_mut().clear();
+        self.hidden_world_items.borrow_mut().clear();
         let mut world = self.world.borrow_mut();
         world.set_level(&noolith_data::text::lower(level));
         let restored: Vec<u32> = world
@@ -681,7 +877,7 @@ impl PlayerGame {
                 &feet,
                 &eye,
                 &direction,
-                Some(&|w: &WorldItem| visible(w.id)),
+                Some(&|w: &WorldItem| !self.is_world_item_hidden(w.id) && visible(w.id)),
             )
         } else {
             0
@@ -735,6 +931,23 @@ impl PlayerGame {
         let Some(item) = self.world.borrow().find(id).cloned() else {
             return false;
         };
+        if let Some(sid_str) = item.spawn_key.strip_prefix("alife:")
+            && let Ok(sid) = sid_str.parse::<u16>()
+            && let Some(core) = core
+            && let Some(alife) = core.alife()
+            && let Some(sobj) = alife.object(sid)
+        {
+            self.world.borrow_mut().take(id);
+            self.alife_world_items.borrow_mut().remove(&sid);
+            self.hidden_world_items.borrow_mut().remove(&id);
+            self.artefact_vis.borrow_mut().remove(&id);
+            if self.pickup_candidate.get() == id {
+                self.pickup_candidate.set(0);
+            }
+            alife.move_item(&sobj, 0);
+            core.sync_actor_inventory();
+            return true;
+        }
         if !actor.borrow_mut().take_world_item(&item) {
             return false;
         }

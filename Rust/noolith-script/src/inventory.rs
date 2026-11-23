@@ -29,9 +29,12 @@ use noolith_data::game::characters::SpecificCharacter;
 use noolith_data::game::items::ItemInfo;
 use noolith_data::game::items::{NO_SLOT, SLOT_COUNT};
 use noolith_data::game::trade::{TradeDeal, trade_price};
+use noolith_data::game::upgrades::{UpgradeHost, UpgradeManager};
 use noolith_data::ini::Ini;
-use noolith_data::text::atof;
-use noolith_data::ui::actor_menu::{ActorMenuExt, SearchPartner, TradePartner};
+use noolith_data::text::{atof, from_game_bytes};
+use noolith_data::ui::actor_menu::{
+    ActorMenuExt, SearchPartner, TradePartner, UpgradePartner, UpgradeSlotView,
+};
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
@@ -228,7 +231,7 @@ impl Core {
         // supplies, something picked up).
         let all = player.borrow().inventory.all();
         for item in all {
-            let (item_id, section, condition, rounds, ammo_type, addons) = {
+            let (item_id, section, condition, rounds, ammo_type, addons, upgrades) = {
                 let i = item.borrow();
                 (
                     i.id,
@@ -237,6 +240,7 @@ impl Core {
                     i.ammo,
                     i.ammo_type,
                     i.addons,
+                    i.upgrades.clone(),
                 )
             };
             if self.actor_items.borrow().server_of.contains_key(&item_id) {
@@ -267,6 +271,7 @@ impl Core {
                 let mut o = object.borrow_mut();
                 if o.kind.is(Kind::Item) {
                     o.condition = condition;
+                    o.upgrades = upgrades;
                 }
                 if o.kind.is(Kind::Weapon) {
                     o.ammo_elapsed = rounds.max(0) as u16;
@@ -304,6 +309,7 @@ impl Core {
                 let mut o = object.borrow_mut();
                 if o.kind.is(Kind::Item) {
                     o.condition = i.condition;
+                    o.upgrades = i.upgrades.clone();
                 }
                 if o.kind.is(Kind::Weapon) {
                     o.ammo_elapsed = i.ammo.max(0) as u16;
@@ -355,6 +361,7 @@ impl Core {
                 let o = object.borrow();
                 let mut i = item.borrow_mut();
                 i.condition = o.condition;
+                i.upgrades = o.upgrades.clone();
                 if o.kind.is(Kind::Weapon) {
                     i.ammo = i32::from(o.ammo_elapsed);
                     i.addons = o.addon_flags;
@@ -364,6 +371,9 @@ impl Core {
                 }
                 i.id
             };
+            if !item.borrow().upgrades.is_empty() {
+                player.borrow().refresh_item_upgrades(&item);
+            }
             let mut items = self.actor_items.borrow_mut();
             items.server_of.insert(item_id, id);
             items.item_of.insert(id, item_id);
@@ -740,6 +750,25 @@ fn active_item(stack: &mut Stack) -> Result<i32, String> {
     push(stack, object)
 }
 
+fn active_detector(stack: &mut Stack) -> Result<i32, String> {
+    let (core, this) = (core(stack)?, this(stack)?);
+    let Some(player) = player_of(core, &this)? else {
+        return push(stack, None);
+    };
+    core.sync_actor_inventory();
+    let item = {
+        let p = player.borrow();
+        if p.detector_active {
+            p.inventory
+                .item_from_slot(noolith_data::game::items::DETECTOR_SLOT)
+        } else {
+            None
+        }
+    };
+    let object = core.player_item_object(item);
+    push(stack, object)
+}
+
 fn active_slot(stack: &mut Stack) -> Result<i32, String> {
     let (core, this) = (core(stack)?, this(stack)?);
     let slot = match player_of(core, &this)? {
@@ -911,6 +940,7 @@ pub(crate) fn add_inventory(
         .function("drop_item_and_teleport", f!(drop_item_and_teleport))
         .function("item_in_slot", f!(item_in_slot))
         .function("active_item", f!(active_item))
+        .function("active_detector", f!(active_detector))
         .function("active_slot", f!(active_slot))
         .function("activate_slot", f!(activate_slot))
         .function("make_item_active", f!(make_item_active))
@@ -989,6 +1019,7 @@ fn item_for(object: &ServerObject, kept: Option<ItemRef>, info: &Rc<ItemInfo>, i
     {
         let mut i = item.borrow_mut();
         i.condition = object.condition;
+        i.upgrades = object.upgrades.clone();
         if object.kind.is(Kind::Weapon) {
             i.ammo = i32::from(object.ammo_elapsed);
             i.addons = object.addon_flags;
@@ -1398,6 +1429,257 @@ impl TradePartner for TraderThings {
     }
 }
 
+/// Calls a Lua functor in `core`'s VM with `args` and converts the single return value.
+fn call_upgrade_lua<R>(
+    core: &Core,
+    functor: &str,
+    args: &[Arg<'_>],
+    read: impl FnOnce(*mut lua_State) -> R,
+) -> Option<R> {
+    if functor.is_empty() {
+        return None;
+    }
+    let l = core.state();
+    // SAFETY: `l` is `core`'s live Lua state, balanced via `lua_settop(l, top)`.
+    unsafe {
+        let top = lua_gettop(l);
+        lua_pushcclosure(l, crate::engine::traceback, 0);
+        if !core.function_object(functor, LUA_TFUNCTION) {
+            lua_settop(l, top);
+            return None;
+        }
+        for arg in args {
+            core.push_argument(arg);
+        }
+        if lua_pcall(l, args.len() as i32, 1, top + 1) != 0 {
+            let msg = Stack { l }.string_lenient(-1);
+            lua_settop(l, top);
+            core.log(LogLevel::Error, &format!("upgrade {functor}: {msg}"));
+            return None;
+        }
+        let out = read(l);
+        lua_settop(l, top);
+        Some(out)
+    }
+}
+
+fn lua_top_string(l: *mut lua_State) -> String {
+    // SAFETY: caller holds `l` inside `call_upgrade_lua` with 1 result on top.
+    unsafe {
+        if lua_type(l, -1) != LUA_TSTRING {
+            return String::new();
+        }
+        let mut len = 0usize;
+        let ptr = lua_tolstring(l, -1, &mut len);
+        if ptr.is_null() {
+            String::new()
+        } else {
+            from_game_bytes(std::slice::from_raw_parts(ptr.cast::<u8>(), len))
+        }
+    }
+}
+
+/// Technician partner (`mmUpgrade`) backed by `UpgradeManager` and CoP's
+/// `inventory_upgrades` Lua functors.
+pub(crate) struct MechanicThings {
+    core: CorePtr,
+    owner: u16,
+    mechanic: String,
+    name: String,
+    community: String,
+    icon: String,
+    manager: RefCell<UpgradeManager>,
+}
+
+impl MechanicThings {
+    fn prepare_victim(&self, core: &Core) {
+        let partner = core.find_object(self.owner);
+        let _ = call_upgrade_lua(
+            core,
+            "inventory_upgrades.need_victim",
+            &[Arg::GameObject(partner.as_ref())],
+            |_| (),
+        );
+    }
+}
+
+impl UpgradePartner for MechanicThings {
+    fn name(&self) -> String {
+        self.name.clone()
+    }
+
+    fn community(&self) -> String {
+        self.community.clone()
+    }
+
+    fn icon(&self) -> String {
+        self.icon.clone()
+    }
+
+    fn can_upgrade(&self, item: &ItemRef) -> bool {
+        let Some(core) = self.core.upgrade() else {
+            return false;
+        };
+        let section = item.borrow().section.clone();
+        if self.manager.borrow_mut().scheme(&section).is_empty() {
+            return false;
+        }
+        self.prepare_victim(&core);
+        call_upgrade_lua(
+            &core,
+            "inventory_upgrades.can_upgrade_item",
+            &[Arg::Text(&section), Arg::Text(&self.mechanic)],
+            // SAFETY: `l` has the functor return on top.
+            |l| unsafe { lua_toboolean(l, -1) != 0 },
+        )
+        .unwrap_or(true)
+    }
+
+    fn can_repair(&self, item: &ItemRef) -> (bool, String) {
+        let Some(core) = self.core.upgrade() else {
+            return (false, String::new());
+        };
+        let (section, cond) = {
+            let i = item.borrow();
+            (i.section.clone(), i.condition)
+        };
+        if cond >= 0.99 {
+            return (false, String::new());
+        }
+        self.prepare_victim(&core);
+        let _ = call_upgrade_lua(
+            &core,
+            "inventory_upgrades.can_upgrade_item",
+            &[Arg::Text(&section), Arg::Text(&self.mechanic)],
+            |_| (),
+        );
+        let can = call_upgrade_lua(
+            &core,
+            "inventory_upgrades.can_repair_item",
+            &[
+                Arg::Text(&section),
+                Arg::Number(f64::from(cond)),
+                Arg::Text(&self.mechanic),
+            ],
+            // SAFETY: `l` has the functor return on top.
+            |l| unsafe { lua_toboolean(l, -1) != 0 },
+        )
+        .unwrap_or(false);
+        let question = call_upgrade_lua(
+            &core,
+            "inventory_upgrades.question_repair_item",
+            &[
+                Arg::Text(&section),
+                Arg::Number(f64::from(cond)),
+                Arg::Bool(can),
+                Arg::Text(&self.mechanic),
+            ],
+            lua_top_string,
+        )
+        .unwrap_or_default();
+        (can, question)
+    }
+
+    fn repair(&self, item: &ItemRef) -> bool {
+        let Some(core) = self.core.upgrade() else {
+            return false;
+        };
+        let (can, _) = self.can_repair(item);
+        if !can {
+            return false;
+        }
+        let (section, cond) = {
+            let i = item.borrow();
+            (i.section.clone(), i.condition)
+        };
+        let _ = call_upgrade_lua(
+            &core,
+            "inventory_upgrades.effect_repair_item",
+            &[Arg::Text(&section), Arg::Number(f64::from(cond))],
+            |_| (),
+        );
+        item.borrow_mut().condition = 1.0;
+        core.sync_actor_inventory();
+        true
+    }
+
+    fn scheme_of(&self, item: &ItemRef) -> String {
+        let section = item.borrow().section.clone();
+        self.manager.borrow_mut().scheme(&section)
+    }
+
+    fn upgrades_of(&self, item: &ItemRef) -> Vec<UpgradeSlotView> {
+        if self.core.upgrade().is_none() || !self.can_upgrade(item) {
+            return Vec::new();
+        }
+        let (section, mut installed) = {
+            let i = item.borrow();
+            (i.section.clone(), i.upgrades.clone())
+        };
+        let mut mgr = self.manager.borrow_mut();
+        mgr.init_install(&section, &mut installed);
+        let list: Vec<_> = mgr.upgrades_of(&section).into_iter().cloned().collect();
+        if !mgr.clear_sky_rules {
+            for u in &list {
+                mgr.make_known(&u.id);
+            }
+        }
+        let mut out = Vec::with_capacity(list.len());
+        for u in list {
+            let state = mgr.can_install(&section, &installed, &u.id, false);
+            let prereq = mgr.prerequisites(&u.id);
+            out.push(UpgradeSlotView {
+                id: u.id,
+                name: u.name,
+                description: u.description,
+                icon: u.icon,
+                prereq,
+                scheme_x: u.scheme_x,
+                scheme_y: u.scheme_y,
+                state,
+            });
+        }
+        out
+    }
+
+    fn install_upgrade(&self, item: &ItemRef, upgrade_id: &str) -> bool {
+        let Some(core) = self.core.upgrade() else {
+            return false;
+        };
+        if !self.can_upgrade(item) {
+            return false;
+        }
+        let (section, mut installed) = {
+            let i = item.borrow();
+            (i.section.clone(), i.upgrades.clone())
+        };
+        let ok = {
+            let mut mgr = self.manager.borrow_mut();
+            mgr.init_install(&section, &mut installed);
+            if !mgr.clear_sky_rules {
+                let ids: Vec<String> = mgr
+                    .upgrades_of(&section)
+                    .into_iter()
+                    .map(|u| u.id.clone())
+                    .collect();
+                for id in &ids {
+                    mgr.make_known(id);
+                }
+            }
+            mgr.install(&section, &mut installed, upgrade_id, false)
+        };
+        if !ok {
+            return false;
+        }
+        item.borrow_mut().upgrades = installed;
+        if let Some(player) = core.game_actor() {
+            player.borrow().refresh_item_upgrades(item);
+        }
+        core.sync_actor_inventory();
+        true
+    }
+}
+
 impl Core {
     /// Returns a person's name, community and portrait for a window, translated if
     /// the UI is up.
@@ -1469,6 +1751,7 @@ impl Core {
         }
         self.stop_trade();
         self.stop_search();
+        self.stop_upgrade();
         let (name, community, icon, character) = self.character_of(partner_id);
         // `CInventoryOwner::Load`: the section's `inv_max_weight`, or else the
         // inventory's. A trader's `max_item_mass` counts in tonnes
@@ -1544,6 +1827,155 @@ impl Core {
             .borrow()
             .clone()
             .map(|t| t as Rc<dyn TradePartner>)
+    }
+
+    /// Returns true if `partner_id` has `<mechanic_mode>1</mechanic_mode>` in its
+    /// specific character profile.
+    pub fn is_mechanic(&self, partner_id: u16) -> bool {
+        self.alife()
+            .and_then(|alife| {
+                let character = alife
+                    .object(partner_id)
+                    .filter(|object| object.borrow().kind.is_trader())
+                    .map(|trader| trader.borrow().trader.specific_character.clone())
+                    .filter(|character| !character.is_empty())?;
+                alife
+                    .characters(self)
+                    .find(&character)
+                    .map(|c| c.mechanic_mode)
+            })
+            .unwrap_or(false)
+    }
+
+    /// Starts technician upgrade/repair mode (`CUIGameSP::StartUpgrade`).
+    pub fn start_upgrade(&self, partner_id: u16) -> bool {
+        let Some(alife) = self.alife() else {
+            return false;
+        };
+        let Some(object) = alife.object(partner_id).filter(|_| partner_id != ACTOR) else {
+            return false;
+        };
+        let (person, dead, specific, profile, obj_name) = {
+            let o = object.borrow();
+            (
+                o.kind.is_trader(),
+                o.kind.is(Kind::Creature) && !o.alive(),
+                o.trader.specific_character.clone(),
+                o.trader.character_profile.clone(),
+                o.name_replace.clone(),
+            )
+        };
+        if !person || self.game_actor().is_none() || dead {
+            return false;
+        }
+        self.stop_trade();
+        self.stop_search();
+        self.stop_upgrade();
+        let (name, community, icon, _) = self.character_of(partner_id);
+        let upgr_ini = self.open_config("misc/stalkers_upgrade_info.ltx");
+        let mechanic = [specific.as_str(), profile.as_str(), obj_name.as_str()]
+            .into_iter()
+            .find(|s| !s.is_empty() && upgr_ini.section_exist(s))
+            .unwrap_or(specific.as_str())
+            .to_owned();
+
+        let system = Rc::new(self.system_ini().borrow().clone());
+        let mut manager = UpgradeManager::new(system);
+        let c_pre = CorePtr::new(self);
+        let c_eff = CorePtr::new(self);
+        let c_req = CorePtr::new(self);
+        manager.host = UpgradeHost {
+            precondition: Some(Box::new(move |functor, param, section| {
+                let Some(core) = c_pre.upgrade() else {
+                    return 0;
+                };
+                call_upgrade_lua(
+                    &core,
+                    functor,
+                    &[Arg::Text(param), Arg::Text(section)],
+                    // SAFETY: `l` has the functor return on top.
+                    |l| unsafe { f64_to_i32(lua_tonumber(l, -1)) },
+                )
+                .unwrap_or(0)
+            })),
+            effect: Some(Box::new(move |functor, param, section, loading| {
+                let Some(core) = c_eff.upgrade() else {
+                    return;
+                };
+                let _ = call_upgrade_lua(
+                    &core,
+                    functor,
+                    &[
+                        Arg::Text(param),
+                        Arg::Text(section),
+                        Arg::Number(if loading { 1.0 } else { 0.0 }),
+                    ],
+                    |_| (),
+                );
+            })),
+            prerequisites: Some(Box::new(move |functor, param, section| {
+                let Some(core) = c_req.upgrade() else {
+                    return String::new();
+                };
+                call_upgrade_lua(
+                    &core,
+                    functor,
+                    &[Arg::Text(param), Arg::Text(section)],
+                    lua_top_string,
+                )
+                .unwrap_or_default()
+            })),
+        };
+
+        let partner = Rc::new(MechanicThings {
+            core: CorePtr::new(self),
+            owner: partner_id,
+            mechanic,
+            name,
+            community,
+            icon,
+            manager: RefCell::new(manager),
+        });
+        partner.prepare_victim(self);
+        *self.ui_state.upgrade.borrow_mut() = Some(partner.clone());
+        if self.is_game_ui_active() {
+            let game = self.game_ui();
+            let core = CorePtr::new(self);
+            *game.on_upgrade_closed.borrow_mut() = Some(Rc::new(move || {
+                let Some(core) = core.upgrade() else { return };
+                core.ui_state.upgrade.borrow_mut().take();
+                if core.talk_active() {
+                    core.talk_need_update_questions();
+                }
+            }));
+            game.show_upgrade(Some(partner));
+        }
+        true
+    }
+
+    pub fn stop_upgrade(&self) {
+        if self.ui_state.upgrade.borrow().is_none() {
+            return;
+        }
+        if self.has_game_ui() {
+            let game = self.game_ui();
+            if game.is_upgrade_shown() {
+                game.show_inventory(false);
+            }
+            if let Some(menu) = game.get_actor_menu() {
+                menu.set_upgrade(None);
+            }
+        }
+        self.ui_state.upgrade.borrow_mut().take();
+    }
+
+    /// Returns the active technician upgrade partner, if one is open.
+    pub fn upgrade(&self) -> Option<Rc<dyn UpgradePartner>> {
+        self.ui_state
+            .upgrade
+            .borrow()
+            .clone()
+            .map(|u| u as Rc<dyn UpgradePartner>)
     }
 
     /// Returns what the HUD says under the crosshair for an object

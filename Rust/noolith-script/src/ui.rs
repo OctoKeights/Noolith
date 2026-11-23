@@ -52,9 +52,10 @@ pub struct UiState {
     /// `AddWindow`, ...): their script objects, held as luabind's `adopt` holds
     /// them while the window has a parent.
     pub(crate) adopted: RefCell<Vec<(Weak<dyn noolith_data::ui::window::Window>, c_int)>>,
-    /// The body or box being searched, or the trader traded with.
+    /// The body or box being searched, the trader traded with, or the mechanic upgrading.
     pub(crate) search: RefCell<Option<Rc<crate::inventory::HeldThings>>>,
     pub(crate) trade: RefCell<Option<Rc<crate::inventory::TraderThings>>>,
+    pub(crate) upgrade: RefCell<Option<Rc<crate::inventory::MechanicThings>>>,
 }
 
 /// A weak handle to the engine's `Core`, for UI callbacks and windows that may
