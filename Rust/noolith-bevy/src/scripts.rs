@@ -499,8 +499,20 @@ fn prepare(world: &mut World) -> Option<Scripts> {
         return None;
     }
     load_saved_user_config(&engine, &front);
+    let saved = world.get_resource::<LoadedSave>().cloned();
+    if let Some(saved_state) = &saved {
+        clock.restore_saved_time(saved_state.game_time, saved_state.time_of_day);
+        engine.set_game_difficulty(saved_state.difficulty);
+    }
+    if let Some(game) = world.get_non_send::<Game>() {
+        game.player.actor_for(Some(&engine));
+    }
     engine.set_level_name(&choice.level);
-    let alife = match engine.start_game() {
+    let start_result = match saved.as_ref().filter(|s| !s.engine.is_empty()) {
+        Some(saved_state) => engine.load_saved_game(&saved_state.engine),
+        None => engine.start_game(),
+    };
+    let alife = match start_result {
         Ok(()) => alife_on && engine.alife().is_some(),
         Err(error) => {
             warn!("Noolith: the scripts couldn't start a game: {error}");
@@ -616,11 +628,24 @@ fn bring_actor(world: &mut World) {
                 .clock
                 .restore_saved_time(saved.game_time, saved.time_of_day);
             scripts.engine.set_game_difficulty(saved.difficulty);
+            if let Some(mut environment) = world.get_resource_mut::<LevelEnvironment>() {
+                environment.set_time_of_day(saved.time_of_day);
+                if !saved.weather.is_empty() {
+                    let _ = environment.set_weather(&saved.weather);
+                }
+            }
+            if let Some(game) = world.get_non_send::<Game>() {
+                game.player.actor_for(Some(&scripts.engine));
+            }
+            if !saved.engine.is_empty() {
+                scripts
+                    .engine
+                    .pair_loaded_actor_inventory_from_json(&saved.engine);
+            }
+        } else if let Some(game) = world.get_non_send::<Game>() {
+            game.player.actor_for(Some(&scripts.engine));
         }
         let engine = &scripts.engine;
-        if let Some(game) = world.get_non_send::<Game>() {
-            game.player.actor_for(Some(engine));
-        }
         scripts.actor = engine
             .spawn_object(ObjectSpawn {
                 id: ACTOR,

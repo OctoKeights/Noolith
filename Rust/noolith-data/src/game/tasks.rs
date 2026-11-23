@@ -23,7 +23,9 @@
 //! - The states and types are numbers with names, since the scripts set any
 //!   number as a type.
 
-use crate::text::{atof, strtol};
+use crate::cpp::{f64_to_i32, f64_to_u32};
+use crate::json::{Json, json_escape, parse_json};
+use crate::text::{atof, format_g, strtol};
 use crate::ui::xml::{XmlNode, XmlReader};
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
@@ -306,6 +308,17 @@ impl GameTask {
     /// `add_objective`: a copy of it, as the task's next objective.
     pub fn add_objective(&mut self, objective: &TaskObjective) {
         self.objectives.push(objective.clone());
+    }
+
+    /// Returns the sub-objectives after the root objective, for saving.
+    pub fn objectives_slice(&self) -> &[TaskObjective] {
+        &self.objectives
+    }
+
+    /// Restores the sub-objectives and active objective index from a saved game.
+    pub fn set_objectives_from_save(&mut self, objectives: Vec<TaskObjective>, active: u16) {
+        self.objectives = objectives;
+        self.active_objective = active;
     }
 
     /// `TaskObjective::ChangeStateCallback`: the actor's task callback for the
@@ -948,6 +961,180 @@ impl TaskManager {
     /// Returns true once after anything the PDA shows changed.
     pub fn take_pda_changed(&self) -> bool {
         self.pda_changed.replace(false)
+    }
+
+    pub fn to_json(&self) -> String {
+        let write_strs = |out: &mut String, list: &[String]| {
+            *out += "[";
+            for (i, s) in list.iter().enumerate() {
+                if i != 0 {
+                    *out += ", ";
+                }
+                *out += &format!("\"{}\"", json_escape(s));
+            }
+            *out += "]";
+        };
+        let write_obj = |out: &mut String, obj: &TaskObjective| {
+            *out += &format!(
+                "{{\"idx\": {}, \"state\": {}, \"kind\": {}, \"title\": \"{}\", \"desc\": \"{}\", \"articleId\": \"{}\", \"articleKey\": \"{}\", \"icon\": \"{}\", \"rect\": [{}, {}, {}, {}], \"mapHint\": \"{}\", \"mapLoc\": \"{}\", \"mapObj\": {}, \"defLoc\": {}, \"onMap\": {}, \"recv\": {}, \"fin\": {}, \"ttc\": {}, \"timer\": {}, \"ci\": ",
+                obj.idx,
+                obj.state.0,
+                obj.kind.0,
+                json_escape(&obj.title),
+                json_escape(&obj.description),
+                json_escape(&obj.article_id),
+                json_escape(&obj.article_key),
+                json_escape(&obj.icon_texture),
+                format_g(f64::from(obj.icon_rect[0]), 9),
+                format_g(f64::from(obj.icon_rect[1]), 9),
+                format_g(f64::from(obj.icon_rect[2]), 9),
+                format_g(f64::from(obj.icon_rect[3]), 9),
+                json_escape(&obj.map_hint),
+                json_escape(&obj.map_location),
+                obj.map_object_id,
+                obj.def_location_enabled,
+                obj.on_map,
+                obj.receive_time,
+                obj.finish_time,
+                obj.time_to_complete,
+                obj.timer_finish
+            );
+            write_strs(out, &obj.complete_infos);
+            *out += ", \"fi\": ";
+            write_strs(out, &obj.fail_infos);
+            *out += ", \"ioc\": ";
+            write_strs(out, &obj.infos_on_complete);
+            *out += ", \"iof\": ";
+            write_strs(out, &obj.infos_on_fail);
+            *out += ", \"cf\": ";
+            write_strs(out, &obj.complete_functions);
+            *out += ", \"ff\": ";
+            write_strs(out, &obj.fail_functions);
+            *out += ", \"foc\": ";
+            write_strs(out, &obj.functions_on_complete);
+            *out += ", \"fof\": ";
+            write_strs(out, &obj.functions_on_fail);
+            *out += "}";
+        };
+        let active = self.active_task_id.borrow().clone();
+        let mut o = format!(
+            "{{\"multiple\": {}, \"active\": [\"{}\", \"{}\", \"{}\"], \"tasks\": [",
+            self.multiple_tasks.get(),
+            json_escape(&active[0]),
+            json_escape(&active[1]),
+            json_escape(&active[2]),
+        );
+        for (ti, task) in self.tasks.borrow().iter().enumerate() {
+            if ti != 0 {
+                o += ", ";
+            }
+            let t = task.borrow();
+            o += &format!(
+                "{{\"id\": \"{}\", \"prio\": {}, \"read\": {}, \"activeObj\": {}, \"root\": ",
+                json_escape(&t.id),
+                t.priority,
+                t.read,
+                t.active_objective
+            );
+            write_obj(&mut o, &t.root);
+            o += ", \"objs\": [";
+            for (oi, sub) in t.objectives.iter().enumerate() {
+                if oi != 0 {
+                    o += ", ";
+                }
+                write_obj(&mut o, sub);
+            }
+            o += "]}";
+        }
+        o += "]}";
+        o
+    }
+
+    pub fn from_json(&self, json: &str) -> bool {
+        let Some(root) = parse_json(json).filter(|v| v.is_object()) else {
+            return false;
+        };
+        let read_strs = |node: &crate::json::JsonValue, key: &str| -> Vec<String> {
+            match node.find(key).map(|v| &v.value) {
+                Some(Json::Array(arr)) => arr.iter().map(|v| v.text().to_string()).collect(),
+                _ => Vec::new(),
+            }
+        };
+        let read_obj = |node: &crate::json::JsonValue| -> TaskObjective {
+            let mut rect = [0.0f32; 4];
+            if let Some(Json::Array(vals)) = node.find("rect").map(|v| &v.value) {
+                for (i, val) in vals.iter().take(4).enumerate() {
+                    if let Json::Number(n) = val.value {
+                        rect[i] = n as f32;
+                    }
+                }
+            }
+            TaskObjective {
+                idx: f64_to_i32(node.number_or("idx", 0.0)) as u16,
+                state: TaskState(f64_to_u32(node.number_or("state", 1.0))),
+                kind: TaskType(f64_to_u32(node.number_or("kind", 0.0))),
+                title: node.string_or("title", ""),
+                description: node.string_or("desc", ""),
+                article_id: node.string_or("articleId", ""),
+                article_key: node.string_or("articleKey", ""),
+                icon_texture: node.string_or("icon", ""),
+                icon_rect: rect,
+                map_hint: node.string_or("mapHint", ""),
+                map_location: node.string_or("mapLoc", ""),
+                map_object_id: f64_to_i32(node.number_or("mapObj", f64::from(NO_TASK_OBJECT)))
+                    as u16,
+                def_location_enabled: node.bool_or("defLoc", true),
+                on_map: node.bool_or("onMap", false),
+                receive_time: node.number_or("recv", 0.0) as u64,
+                finish_time: node.number_or("fin", 0.0) as u64,
+                time_to_complete: node.number_or("ttc", 0.0) as u64,
+                timer_finish: node.number_or("timer", 0.0) as u64,
+                complete_infos: read_strs(node, "ci"),
+                fail_infos: read_strs(node, "fi"),
+                infos_on_complete: read_strs(node, "ioc"),
+                infos_on_fail: read_strs(node, "iof"),
+                complete_functions: read_strs(node, "cf"),
+                fail_functions: read_strs(node, "ff"),
+                functions_on_complete: read_strs(node, "foc"),
+                functions_on_fail: read_strs(node, "fof"),
+            }
+        };
+        self.multiple_tasks
+            .set(root.bool_or("multiple", self.multiple_tasks.get()));
+        let mut active = [String::new(), String::new(), String::new()];
+        if let Some(Json::Array(arr)) = root.find("active").map(|v| &v.value) {
+            for (i, item) in arr.iter().take(3).enumerate() {
+                active[i] = item.text().to_string();
+            }
+        }
+        *self.active_task_id.borrow_mut() = active;
+        let mut loaded = Vec::new();
+        if let Some(Json::Array(arr)) = root.find("tasks").map(|v| &v.value) {
+            for item in arr {
+                let root_obj = item
+                    .find("root")
+                    .map_or_else(TaskObjective::default, read_obj);
+                let mut objs = Vec::new();
+                if let Some(Json::Array(sub_arr)) = item.find("objs").map(|v| &v.value) {
+                    for sub in sub_arr {
+                        objs.push(read_obj(sub));
+                    }
+                }
+                loaded.push(Rc::new(RefCell::new(GameTask {
+                    root: root_obj,
+                    id: item.string_or("id", ""),
+                    priority: f64_to_u32(item.number_or("prio", 0.0)),
+                    read: item.bool_or("read", false),
+                    objectives: objs,
+                    active_objective: f64_to_i32(item.number_or("activeObj", 0.0)) as u16,
+                })));
+            }
+        }
+        *self.tasks.borrow_mut() = loaded;
+        self.sort();
+        self.changed.set(false);
+        self.pda_changed.set(true);
+        true
     }
 }
 

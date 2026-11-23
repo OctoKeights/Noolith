@@ -43,6 +43,8 @@ pub struct SavedGame {
     pub actor: String,
     /// The items in the levels (`game::World`'s JSON), as a JSON object.
     pub world: String,
+    /// Full script engine & A-Life state (`SavedGame` v2 JSON object), empty in v1 saves.
+    pub engine: String,
 }
 
 impl Default for SavedGame {
@@ -62,6 +64,7 @@ impl Default for SavedGame {
             real_time: String::new(),
             actor: String::new(),
             world: String::new(),
+            engine: String::new(),
         }
     }
 }
@@ -74,7 +77,12 @@ fn number(value: f64) -> String {
 impl SavedGame {
     pub fn to_json(&self) -> String {
         let mut o = String::from("{\n");
-        o += &format!("  \"noolithSave\": {},\n", self.version);
+        let version = if !self.engine.is_empty() && self.version < 2 {
+            2
+        } else {
+            self.version
+        };
+        o += &format!("  \"noolithSave\": {version},\n");
         o += &format!("  \"game\": \"{}\",\n", json_escape(&self.game));
         o += &format!("  \"level\": \"{}\",\n", json_escape(&self.level));
         o += &format!(
@@ -90,24 +98,32 @@ impl SavedGame {
         o += &format!("  \"weather\": \"{}\",\n", json_escape(&self.weather));
         o += &format!("  \"difficulty\": {},\n", self.difficulty);
         o += &format!("  \"actorHealth\": {},\n", number(self.actor_health));
+        let has_tail = !self.actor.is_empty() || !self.world.is_empty() || !self.engine.is_empty();
         o += &format!(
             "  \"realTime\": \"{}\"{}",
             json_escape(&self.real_time),
-            if self.actor.is_empty() && self.world.is_empty() {
-                "\n"
-            } else {
-                ",\n"
-            }
+            if has_tail { ",\n" } else { "\n" }
         );
         if !self.actor.is_empty() {
             o += &format!(
                 "  \"actor\": {}{}",
                 self.actor,
-                if self.world.is_empty() { "\n" } else { ",\n" }
+                if self.world.is_empty() && self.engine.is_empty() {
+                    "\n"
+                } else {
+                    ",\n"
+                }
             );
         }
         if !self.world.is_empty() {
-            o += &format!("  \"world\": {}\n", self.world);
+            o += &format!(
+                "  \"world\": {}{}",
+                self.world,
+                if self.engine.is_empty() { "\n" } else { ",\n" }
+            );
+        }
+        if !self.engine.is_empty() {
+            o += &format!("  \"engine\": {}\n", self.engine);
         }
         o += "}\n";
         o
@@ -120,7 +136,7 @@ impl SavedGame {
             return false;
         };
         let version = root.number_or("noolithSave", 0.0) as i32;
-        if version != 1 {
+        if !(1..=2).contains(&version) {
             return false;
         }
         self.version = version;
@@ -159,6 +175,7 @@ impl SavedGame {
         };
         self.actor = object_text("actor");
         self.world = object_text("world");
+        self.engine = object_text("engine");
         !self.level.is_empty()
     }
 
@@ -287,9 +304,14 @@ mod tests {
         assert!(
             !read.from_json("{\"other\": 1}")
                 && !read.from_json("[]")
-                && !read.from_json("{\"noolithSave\": 2, \"level\": \"x\"}")
+                && !read.from_json("{\"noolithSave\": 3, \"level\": \"x\"}")
         );
         assert!(!SavedGame::default().from_json("{\"noolithSave\": 1}")); // no level
+        let mut v2 = save.clone();
+        v2.version = 2;
+        v2.engine = "{\"objects\": []}".into();
+        let mut read_v2 = SavedGame::default();
+        assert!(read_v2.from_json(&v2.to_json()) && read_v2 == v2);
 
         // The text is the C++'s, number for number.
         let expected = "{\n  \"noolithSave\": 1,\n  \"game\": \"cop_original\",\n  \"level\": \"jupiter\",\n  \"position\": [1.5, 0, -300.25],\n  \"yaw\": 90,\n  \"pitch\": 0,\n  \"gameTime\": 63478627200123,\n  \"timeOfDay\": 77400,\n  \"weather\": \"default_rain\",\n  \"difficulty\": 1,\n  \"actorHealth\": 1,\n  \"realTime\": \"\",\n  \"actor\": {\"money\": 2500, \"items\": [{\"section\": \"medkit\"}]}\n}\n";

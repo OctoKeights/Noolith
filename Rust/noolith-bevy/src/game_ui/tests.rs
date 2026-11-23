@@ -236,11 +236,21 @@ fn saved_games_round_trip_pose_inventory_world_and_clock() {
             .add_new("medkit", &[5.0, 1.0, 8.0]);
     }
 
-    // Save the game.
+    // Save the game (also exercising autosave-style names with ':' and '...').
+    app.world_mut()
+        .write_message(QueueUiCommand(UiCommand::SaveGame(
+            "player - Zaton: Stingray 2...".to_owned(),
+        )));
     app.world_mut()
         .write_message(QueueUiCommand(UiCommand::SaveGame("zaton_1".to_owned())));
     app.update();
 
+    let autosave_file = root.join("Saves/cop_test/player - Zaton_ Stingray 2.scop");
+    assert!(
+        autosave_file.is_file(),
+        "expected sanitized autosave {} to exist",
+        autosave_file.display()
+    );
     let save_file = root.join("Saves/cop_test/zaton_1.scop");
     assert!(
         save_file.is_file(),

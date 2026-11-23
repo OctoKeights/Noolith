@@ -405,6 +405,13 @@ fn read_ids(p: &mut NetPacket) -> Vec<u16> {
     out
 }
 
+fn write_ids(p: &mut NetPacket, ids: &[u16]) {
+    p.w_u32(ids.len() as u32);
+    for &id in ids {
+        p.w_u16(id);
+    }
+}
+
 /// A server object: the fields of every class. Those a class doesn't have keep
 /// their defaults.
 #[derive(Clone, Debug)]
@@ -1489,11 +1496,48 @@ impl ServerObject {
         }
     }
 
-    /// `STATE_Write`: `CSE_ALifeObject`'s. The classes built on it write no more.
-    pub fn state_write(&self, level: Kind, p: &mut NetPacket) {
-        if !level.is(Kind::ALifeObject) {
-            return;
+    fn write_visual(&self, p: &mut NetPacket) {
+        p.w_string_z(&self.visual_name);
+        p.w_u8(self.visual_flags);
+    }
+
+    fn write_skeleton(&self, p: &mut NetPacket) {
+        p.w_string_z(&self.startup_animation);
+        p.w_u8(self.skeleton_flags & !(1 << 2));
+        p.w_u16(self.skeleton_source_id);
+    }
+
+    fn write_shapes(&self, p: &mut NetPacket) {
+        let count = self.shapes.len().min(255);
+        p.w_u8(count as u8);
+        for s in &self.shapes[..count] {
+            p.w_u8(s.kind);
+            if s.kind == 0 {
+                for &f in &s.sphere {
+                    p.w_float(f);
+                }
+            } else {
+                for &f in &s.obb {
+                    p.w_float(f);
+                }
+            }
         }
+    }
+
+    fn write_trader(&self, p: &mut NetPacket) {
+        p.w_u32(self.trader.money);
+        p.w_string_z(&self.trader.specific_character);
+        p.w_u32(self.trader.trader_flags);
+        p.w_string_z(&self.trader.character_profile);
+        p.w_s32(self.trader.community_index);
+        p.w_s32(self.trader.rank);
+        p.w_s32(self.trader.reputation);
+        p.w_string_z(&self.trader.character_name);
+        p.w_u8(u8::from(self.trader.dead_body_can_take));
+        p.w_u8(u8::from(self.trader.dead_body_closed));
+    }
+
+    fn state_write_alife_object(&self, p: &mut NetPacket) {
         p.w_u16(self.game_vertex_id);
         p.w_float(self.distance);
         p.w_u32(u32::from(self.direct_control));
@@ -1502,6 +1546,234 @@ impl ServerObject {
         p.w_string_z(&self.custom_data);
         p.w_u32(self.story_id);
         p.w_u32(self.spawn_story_id);
+    }
+
+    /// `STATE_Write` as the class `level` writes it (at `SPAWN_VERSION` = 128;
+    /// unspawned `version == 0` objects write `CSE_ALifeObject` only, matching
+    /// C++ `ScriptCore` parity tests).
+    pub fn state_write(&self, level: Kind, p: &mut NetPacket) {
+        if self.version == 0 {
+            if level.is(Kind::ALifeObject) {
+                self.state_write_alife_object(p);
+            }
+            return;
+        }
+        match level {
+            Kind::Abstract => {}
+            Kind::ALifeObject => {
+                self.state_write_alife_object(p);
+            }
+            Kind::DynamicVisual => {
+                self.state_write(Kind::Dynamic, p);
+                self.write_visual(p);
+            }
+            Kind::Creature => {
+                self.state_write(Kind::DynamicVisual, p);
+                p.w_u8(self.team);
+                p.w_u8(self.squad);
+                p.w_u8(self.group);
+                p.w_float(self.health);
+                write_ids(p, &self.dynamic_out_restrictions);
+                write_ids(p, &self.dynamic_in_restrictions);
+                p.w_u16(self.killer_id);
+                p.w_u64(self.game_death_time);
+            }
+            Kind::Monster => {
+                self.state_write(Kind::Creature, p);
+                p.w_string_z(&self.out_space_restrictors);
+                p.w_string_z(&self.in_space_restrictors);
+                p.w_u16(self.smart_terrain_id);
+                p.w_u8(u8::from(self.task_reached));
+            }
+            Kind::Human => {
+                self.write_trader(p);
+                self.state_write(Kind::Monster, p);
+            }
+            Kind::Stalker => {
+                self.state_write(Kind::Human, p);
+                self.write_skeleton(p);
+            }
+            Kind::Trader => {
+                self.state_write(Kind::DynamicVisual, p);
+                self.write_trader(p);
+            }
+            Kind::MonsterBase => {
+                self.state_write(Kind::Monster, p);
+                self.write_skeleton(p);
+                p.w_u16(self.spec_object_id);
+            }
+            Kind::Actor => {
+                self.state_write(Kind::Creature, p);
+                self.write_trader(p);
+                self.write_skeleton(p);
+                p.w_u16(self.holder_id);
+            }
+            Kind::Restrictor => {
+                self.state_write(Kind::Dynamic, p);
+                self.write_shapes(p);
+                p.w_u8(self.restrictor_type);
+            }
+            Kind::LevelChanger => {
+                self.state_write(Kind::Restrictor, p);
+                p.w_u16(self.changer_next_graph_id);
+                p.w_u32(self.changer_next_node_id);
+                p.w_vec3(self.changer_next_position);
+                p.w_vec3(self.changer_next_angles);
+                p.w_string_z(&self.level_to_change);
+                p.w_string_z(&self.level_point_to_change);
+                p.w_u8(u8::from(self.silent_mode));
+            }
+            Kind::CustomZone => {
+                self.state_write(Kind::Restrictor, p);
+                p.w_float(self.max_power);
+                p.w_u32(self.owner_id);
+                p.w_u32(self.enabled_time);
+                p.w_u32(self.disabled_time);
+                p.w_u32(self.start_time_shift);
+            }
+            Kind::AnomalousZone => {
+                self.state_write(Kind::CustomZone, p);
+                p.w_float(self.offline_interactive_radius);
+                p.w_u16(self.artefact_spawn_count);
+                p.w_u32(self.artefact_position_offset);
+            }
+            Kind::ZoneVisual => {
+                self.state_write(Kind::AnomalousZone, p);
+                p.w_string_z(&self.visual_name);
+                p.w_u8(self.visual_flags);
+                p.w_string_z(&self.startup_animation);
+                p.w_string_z(&self.attack_animation);
+            }
+            Kind::TorridZone => {
+                self.state_write(Kind::CustomZone, p);
+                p.w_string_z(&self.motion_name);
+            }
+            Kind::Group => {
+                self.state_write(Kind::Dynamic, p);
+                write_ids(p, &self.members);
+            }
+            Kind::SmartCover => {
+                self.state_write(Kind::Dynamic, p);
+                self.write_shapes(p);
+                p.w_string_z(&self.cover_description);
+                p.w_float(self.hold_position_time);
+                p.w_float(self.enter_min_enemy_distance);
+                p.w_float(self.exit_min_enemy_distance);
+                p.w_u8(u8::from(self.is_combat_cover));
+                p.w_u8(u8::from(self.can_fire));
+            }
+            Kind::Physic => {
+                self.state_write(Kind::DynamicVisual, p);
+                self.write_skeleton(p);
+                p.w_u32(self.physic_type);
+                p.w_float(self.mass);
+                p.w_string_z(&self.fixed_bones);
+            }
+            Kind::Lamp => {
+                self.state_write(Kind::DynamicVisual, p);
+                self.write_skeleton(p);
+                p.w_u32(self.color);
+                p.w_float(self.brightness);
+                p.w_string_z(&self.color_animator);
+                p.w_float(self.range);
+                p.w_u16(self.lamp_flags);
+                p.w_string_z(&self.startup_animation);
+                p.w_string_z(&self.fixed_bones);
+                p.w_float(self.health);
+                p.w_float(0.1);
+                p.w_float(1.0);
+                p.w_float(0.0);
+                p.w_string_z("");
+                p.w_string_z("");
+                p.w_string_z("");
+                p.w_float(1.0);
+                p.w_string_z("");
+                p.w_float(0.5);
+                p.w_string_z("");
+                p.w_float(0.0);
+                p.w_float(0.0);
+                p.w_float(0.0);
+            }
+            Kind::Helicopter => {
+                self.state_write(Kind::DynamicVisual, p);
+                p.w_string_z(&self.motion_name);
+                self.write_skeleton(p);
+                p.w_string_z(&self.startup_animation);
+                p.w_string_z(&self.engine_sound);
+            }
+            Kind::Car => {
+                self.state_write(Kind::DynamicVisual, p);
+                self.write_skeleton(p);
+                p.w_float(self.health);
+            }
+            Kind::InventoryBox => {
+                self.state_write(Kind::DynamicVisual, p);
+                p.w_u8(u8::from(self.can_take));
+                p.w_u8(u8::from(self.closed));
+                p.w_string_z(&self.tip_text);
+            }
+            Kind::Breakable => {
+                self.state_write(Kind::DynamicVisual, p);
+                p.w_float(self.health);
+            }
+            Kind::Climable => {
+                self.state_write(Kind::Dynamic, p);
+                self.write_shapes(p);
+                p.w_string_z(&self.material);
+            }
+            Kind::Item => {
+                self.state_write(Kind::DynamicVisual, p);
+                p.w_float(self.condition);
+                p.w_u32(self.upgrades.len() as u32);
+                for u in &self.upgrades {
+                    p.w_string_z(u);
+                }
+            }
+            Kind::Weapon => {
+                self.state_write(Kind::Item, p);
+                p.w_u16(self.ammo_current);
+                p.w_u16(self.ammo_elapsed);
+                p.w_u8(self.weapon_state);
+                p.w_u8(self.addon_flags);
+                p.w_u8(self.ammo_type);
+                p.w_u8(self.grenades_elapsed);
+            }
+            Kind::Ammo => {
+                self.state_write(Kind::Item, p);
+                p.w_u16(self.ammo_left);
+            }
+            Kind::Pda => {
+                self.state_write(Kind::Item, p);
+                p.w_u16(self.original_owner);
+                p.w_string_z(&self.pda_character);
+                p.w_string_z(&self.info_portion);
+            }
+            Kind::Document => {
+                self.state_write(Kind::Item, p);
+                p.w_string_z(&self.document);
+            }
+            Kind::Torch => {
+                self.state_write(Kind::Item, p);
+            }
+            Kind::Dynamic
+            | Kind::Crow
+            | Kind::SmartZone
+            | Kind::Detector
+            | Kind::Artefact
+            | Kind::Grenade
+            | Kind::Explosive
+            | Kind::Bolt
+            | Kind::Outfit
+            | Kind::Helmet
+            | Kind::Magazined
+            | Kind::MagazinedWGL
+            | Kind::Shotgun
+            | Kind::AutoShotgun => {
+                if let Some(parent) = level.parent() {
+                    self.state_write(parent, p);
+                }
+            }
+        }
     }
 
     /// `UPDATE_Read` as the class `level` has it.
@@ -1534,6 +1806,32 @@ impl ServerObject {
             self.start_dialog = p.r_string_z();
         }
         // The actor's rest, its movement and physics state, is the online actor's own.
+    }
+
+    /// `UPDATE_Write` as the class `level` has it.
+    pub fn update_write(&self, level: Kind, p: &mut NetPacket) {
+        if level.is(Kind::Creature) {
+            p.w_float(self.health);
+            p.w_u32(0);
+            p.w_u8(0);
+            p.w_vec3(self.position);
+            p.w_float(self.torso.x);
+            p.w_float(self.torso.x);
+            p.w_float(self.torso.y);
+            p.w_float(self.torso.z);
+            p.w_u8(self.team);
+            p.w_u8(self.squad);
+            p.w_u8(self.group);
+        }
+        if level.is(Kind::Monster) {
+            p.w_u16(self.next_graph_id);
+            p.w_u16(self.prev_graph_id);
+            p.w_float(self.distance_from_point);
+            p.w_float(self.distance_to_point);
+        }
+        if level.is(Kind::Stalker) {
+            p.w_string_z(&self.start_dialog);
+        }
     }
 }
 
@@ -1592,20 +1890,17 @@ mod tests {
     #[test]
     fn a_state_written_is_read_back() {
         let mut item = object(Kind::Ammo);
+        item.version = 128;
         item.game_vertex_id = 12;
         item.level_vertex_id = 3456;
         item.custom_data = "[spawn]\nx = 1".to_string();
         item.story_id = 77;
+        item.visual_name = "ammo.ogf".to_string();
+        item.condition = 0.5;
+        item.add_upgrade("up_a");
+        item.ammo_left = 30;
         let mut p = NetPacket::default();
         item.state_write(Kind::Ammo, &mut p);
-        // Call of Pripyat's version: the visual, the item's condition and upgrades, and
-        // the box's count follow.
-        p.w_string_z("ammo.ogf");
-        p.w_u8(0);
-        p.w_float(0.5);
-        p.w_u32(1);
-        p.w_string_z("up_a");
-        p.w_u16(30);
         let mut read = object(Kind::Ammo);
         read.version = 128;
         read.state_read(Kind::Ammo, &mut p);
@@ -1628,6 +1923,48 @@ mod tests {
             ("[spawn]\nx = 1", "ammo.ogf", 0.5)
         );
         assert!(read.has_upgrade("up_a") && read.spawn_ini_stale);
+
+        // Round-trip every server class's `state_write`/`state_read` and `update_write`/`update_read` at version 128.
+        for &kind in &KINDS {
+            let mut src = object(kind);
+            src.version = 128;
+            src.game_vertex_id = 42;
+            src.level_vertex_id = 999;
+            src.health = 0.75;
+            src.position = Fvector::new(10.0, 2.5, -30.0);
+            src.torso = Fvector::new(1.25, -0.2, 0.0);
+            src.trader.money = 1234;
+            src.trader.character_name = "Test".to_string();
+            src.members = vec![2, 5];
+            src.shapes.push(Shape {
+                kind: 0,
+                sphere: [1.0, 2.0, 3.0, 4.0],
+                obb: [0.0; 12],
+            });
+            src.start_dialog = "hello_dialog".to_string();
+            let mut sp = NetPacket::default();
+            src.state_write(kind, &mut sp);
+            let mut dst = object(kind);
+            dst.version = 128;
+            dst.state_read(kind, &mut sp);
+            assert!(
+                !sp.failed && sp.r_eof(),
+                "state round-trip failed for {kind:?}"
+            );
+
+            let mut up = NetPacket::default();
+            src.update_write(kind, &mut up);
+            dst.update_read(kind, &mut up);
+            assert!(
+                !up.failed && up.r_eof(),
+                "update round-trip failed for {kind:?}"
+            );
+            if kind.is(Kind::Stalker) {
+                assert_eq!(dst.trader.money, 1234);
+                assert_eq!(dst.start_dialog, "hello_dialog");
+                assert_eq!(dst.torso.x, 1.25);
+            }
+        }
     }
 
     #[test]

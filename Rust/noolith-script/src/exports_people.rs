@@ -1106,6 +1106,20 @@ pub(crate) fn add_people(b: ClassBuilder<'_, ObjectHandle>) -> ClassBuilder<'_, 
         "change_community_goodwill",
         f!(|s| community_goodwill(s, Some(true))),
     )
+    .function(
+        "sympathy",
+        f!(|s| {
+            let v = read(s, |o| o.sympathy)?;
+            number(s, f64::from(v))
+        }),
+    )
+    .function(
+        "set_sympathy",
+        f!(|s| {
+            let v = s.number_lenient(2) as f32;
+            write(s, |o| o.sympathy = v)
+        }),
+    )
     .function("take_items_enabled", flag!(take_items_enabled))
     .function("can_select_weapon", flag!(can_select_weapon))
     .function("team", f!(|s| team_number(s, 0)))

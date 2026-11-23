@@ -98,6 +98,7 @@ pub struct GameObject {
     pub radiation: f32,
     pub bleeding: f32,
     pub morale: f32,
+    pub sympathy: f32,
     /// What a person's scripts ask of its movement, sight, animations and weapon.
     pub person: PersonState,
     // The NPC sound player (`CSoundPlayer`).
@@ -224,6 +225,7 @@ impl GameObject {
             radiation: 0.0,
             bleeding: 0.0,
             morale: 1.0,
+            sympathy: 0.0,
             person: PersonState::default(),
             sound_prefix: String::new(),
             sounds: BTreeMap::new(),
@@ -675,14 +677,10 @@ impl Core {
         self.binder_update(object, delta_ms);
     }
 
-    /// Writes an online object's `object_binder:save` packet onto its server object.
-    /// During full game saves (`for_full_save == true`), saves whenever `id == 0`
-    /// (`actor_binder`) or `net_save_relevant()` returns true. During offline switches
-    /// or level transitions (`for_full_save == false`), non-actor objects keep saved
-    /// client data only when `keep_saved_data_anyway()` returns true (restrictors,
-    /// physics objects, lamps, helicopters), while stalkers and monsters clear stale
-    /// client bytes and rely on `db.offline_objects`.
-    pub fn save_binder_data(&self, object: &ObjectRef, for_full_save: bool) {
+    /// Runs `object_binder:save` on an online object and returns the written
+    /// packet bytes without mutating its server object, or empty when the
+    /// object has no save-relevant binder.
+    pub fn binder_save_bytes(&self, object: &ObjectRef) -> Vec<u8> {
         let (id, has_binder, failed, name) = {
             let o = object.borrow();
             (
@@ -691,6 +689,64 @@ impl Core {
                 o.binder_failed,
                 o.desc.name.clone(),
             )
+        };
+        if !has_binder || failed {
+            return Vec::new();
+        }
+        if id != 0
+            && !matches!(
+                self.call_binder(object, "net_save_relevant", &[], Wanted::Bool),
+                Ok(Given::Bool(true))
+            )
+        {
+            return Vec::new();
+        }
+        // CoP's `bind_stalker.script:443` compares `reader:r_u8() == true` when
+        // loading `disable_input_time`, so temporarily stash & clear it while
+        // `actor_binder:save` runs to keep `set_save_marker` byte-exact.
+        if id == 0 {
+            let _ = self.run_string(
+                "if db and db.storage and db.storage[0] then \
+                    __noolith_saved_dit = db.storage[0].disable_input_time \
+                    db.storage[0].disable_input_time = nil \
+                end",
+            );
+        }
+        let packet = crate::net_packet::ScriptPacket(Rc::new(RefCell::new(
+            crate::net_packet::NetPacket::default(),
+        )));
+        let result = self.call_binder(object, "save", &[Arg::Packet(&packet)], Wanted::Nothing);
+        if id == 0 {
+            let _ = self.run_string(
+                "if db and db.storage and db.storage[0] and __noolith_saved_dit ~= nil then \
+                    db.storage[0].disable_input_time = __noolith_saved_dit \
+                    __noolith_saved_dit = nil \
+                end",
+            );
+        }
+        match result {
+            Ok(_) => packet.0.borrow().data.clone(),
+            Err(error) => {
+                self.log(
+                    LogLevel::Error,
+                    &format!("Saving the script of {name}: {error}"),
+                );
+                Vec::new()
+            }
+        }
+    }
+
+    /// Writes an online object's `object_binder:save` packet onto its server object.
+    /// During full game saves (`for_full_save == true`), saves whenever `id == 0`
+    /// (`actor_binder`) or `net_save_relevant()` returns true. During offline switches
+    /// or level transitions (`for_full_save == false`), non-actor objects keep saved
+    /// client data only when `keep_saved_data_anyway()` returns true (restrictors,
+    /// physics objects, lamps, helicopters), while stalkers and monsters clear stale
+    /// client bytes and rely on `db.offline_objects`.
+    pub fn save_binder_data(&self, object: &ObjectRef, for_full_save: bool) {
+        let (id, has_binder, failed) = {
+            let o = object.borrow();
+            (o.desc.id, o.has_binder(), o.binder_failed)
         };
         let Some(server) = self.alife().and_then(|alife| alife.object(id)) else {
             return;
@@ -716,20 +772,7 @@ impl Core {
             }
             return;
         }
-        let packet = crate::net_packet::ScriptPacket(Rc::new(RefCell::new(
-            crate::net_packet::NetPacket::default(),
-        )));
-        match self.call_binder(object, "save", &[Arg::Packet(&packet)], Wanted::Nothing) {
-            Ok(_) => {
-                server.borrow_mut().script_data = packet.0.borrow().data.clone();
-            }
-            Err(error) => {
-                self.log(
-                    LogLevel::Error,
-                    &format!("Saving the script of {name}: {error}"),
-                );
-            }
-        }
+        server.borrow_mut().script_data = self.binder_save_bytes(object);
     }
 
     /// The object goes: its binder's `net_destroy` (where the scripts forget it),

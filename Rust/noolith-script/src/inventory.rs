@@ -130,6 +130,83 @@ impl Core {
         self.carried_object(object)
     }
 
+    /// Server object IDs paired with `game_actor.inventory.all()` in exact order,
+    /// saved in `SavedGame` v2 so loaded items re-pair 1-to-1 without duplicating.
+    pub fn actor_item_server_ids(&self) -> Vec<u16> {
+        self.sync_actor_inventory();
+        let Some(player) = self.game_actor() else {
+            return Vec::new();
+        };
+        let map = self.actor_items.borrow();
+        player
+            .borrow()
+            .inventory
+            .all()
+            .into_iter()
+            .map(|item| {
+                map.server_of
+                    .get(&item.borrow().id)
+                    .copied()
+                    .unwrap_or(NO_OWNER)
+            })
+            .collect()
+    }
+
+    /// Pairs a loaded `Actor`'s inventory items with `se_actor`'s already-loaded
+    /// child `ServerObject`s before `sync_actor_inventory` runs.
+    pub fn pair_loaded_actor_inventory(&self, saved_ids: &[u16]) {
+        let (Some(simulator), Some(player)) = (self.alife(), self.game_actor()) else {
+            return;
+        };
+        let Some(actor) = simulator.object(ACTOR) else {
+            return;
+        };
+        let all = player.borrow().inventory.all();
+        let children: Vec<u16> = actor
+            .borrow()
+            .children
+            .iter()
+            .copied()
+            .filter(|id| {
+                simulator
+                    .object(*id)
+                    .is_some_and(|obj| obj.borrow().kind.is(Kind::Item))
+            })
+            .collect();
+        let mut items = self.actor_items.borrow_mut();
+        items.server_of.clear();
+        items.item_of.clear();
+        items.unknown.clear();
+        let mut used = BTreeSet::new();
+        for (idx, item) in all.iter().enumerate() {
+            let (item_id, section) = {
+                let i = item.borrow();
+                (i.id, i.section.clone())
+            };
+            let exact = saved_ids.get(idx).copied().filter(|&sid| {
+                sid != NO_OWNER
+                    && !used.contains(&sid)
+                    && simulator.object(sid).is_some_and(|obj| {
+                        let o = obj.borrow();
+                        o.parent_id == ACTOR && o.section_name == section
+                    })
+            });
+            let chosen = exact.or_else(|| {
+                children.iter().copied().find(|&cid| {
+                    !used.contains(&cid)
+                        && simulator
+                            .object(cid)
+                            .is_some_and(|obj| obj.borrow().section_name == section)
+                })
+            });
+            if let Some(sid) = chosen {
+                used.insert(sid);
+                items.server_of.insert(item_id, sid);
+                items.item_of.insert(sid, item_id);
+            }
+        }
+    }
+
     /// Makes the player's inventory and the actor's item objects agree. What the
     /// player has that the simulation doesn't know becomes an object, what either
     /// lost the other loses, and what the scripts gave the actor the player gets.

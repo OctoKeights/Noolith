@@ -1667,8 +1667,13 @@ impl Actor {
         let mut first = true;
         for i in self.inventory.all() {
             let i = i.borrow();
+            let addons_part = if i.addons != 0 {
+                format!(", \"addons\": {}", i.addons)
+            } else {
+                String::new()
+            };
             o += &format!(
-                "{}{{\"section\": \"{}\", \"condition\": {}, \"ammo\": {}, \"ammoType\": {}, \"portions\": {}, \"place\": \"{}\", \"slot\": {}}}",
+                "{}{{\"section\": \"{}\", \"condition\": {}, \"ammo\": {}, \"ammoType\": {}, \"portions\": {}, \"place\": \"{}\", \"slot\": {}{}}}",
                 if first { "\n      " } else { ",\n      " },
                 json_escape(&i.section),
                 g9(i.condition),
@@ -1680,7 +1685,8 @@ impl Actor {
                     Place::Belt => "belt",
                     Place::Ruck => "ruck",
                 },
-                i.slot
+                i.slot,
+                addons_part
             );
             first = false;
         }
@@ -1756,6 +1762,7 @@ impl Actor {
                     i.ammo = f64_to_i32(v.number_or("ammo", f64::from(i.ammo)));
                     i.ammo_type = f64_to_i32(v.number_or("ammoType", 0.0));
                     i.portions = f64_to_i32(v.number_or("portions", f64::from(i.portions)));
+                    i.addons = f64_to_i32(v.number_or("addons", f64::from(i.addons))) as u8;
                 }
                 let place = v.string_or("place", "ruck");
                 if place == "slot" {

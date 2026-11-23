@@ -4,6 +4,10 @@
 //! the scripts' `give_game_news` shows on the HUD's message list, and the PDA's
 //! log keeps.
 
+use crate::cpp::f64_to_i32;
+use crate::json::{Json, json_escape, parse_json};
+use crate::text::format_g;
+
 /// The ms on the HUD.
 pub const DEFAULT_NEWS_SHOW_TIME: i32 = 5000;
 
@@ -92,6 +96,13 @@ impl NewsLog {
         &self.all
     }
 
+    /// Restores the received news history from a saved game without re-popping on the HUD.
+    pub fn restore_saved(&mut self, entries: Vec<GameNews>) {
+        self.all = entries;
+        self.deferred.clear();
+        self.unseen = 0;
+    }
+
     pub fn deferred_count(&self) -> usize {
         self.deferred.len()
     }
@@ -102,6 +113,65 @@ impl NewsLog {
         let fresh = self.all[self.all.len() - self.unseen..].to_vec();
         self.unseen = 0;
         fresh
+    }
+
+    pub fn to_json(&self) -> String {
+        let mut o = String::from("{\"items\": [");
+        for (idx, item) in self.all.iter().enumerate() {
+            if idx != 0 {
+                o += ", ";
+            }
+            o += &format!(
+                "{{\"kind\": {}, \"caption\": \"{}\", \"text\": \"{}\", \"texture\": \"{}\", \"rect\": [{}, {}, {}, {}], \"showTime\": {}, \"receiveTime\": {}}}",
+                item.kind as i32,
+                json_escape(&item.caption),
+                json_escape(&item.text),
+                json_escape(&item.texture),
+                format_g(f64::from(item.texture_rect[0]), 9),
+                format_g(f64::from(item.texture_rect[1]), 9),
+                format_g(f64::from(item.texture_rect[2]), 9),
+                format_g(f64::from(item.texture_rect[3]), 9),
+                item.show_time,
+                item.receive_time
+            );
+        }
+        o += "]}";
+        o
+    }
+
+    pub fn from_json(&mut self, json: &str) -> bool {
+        let Some(root) = parse_json(json).filter(|v| v.is_object()) else {
+            return false;
+        };
+        self.clear();
+        if let Some(Json::Array(items)) = root.find("items").map(|v| &v.value) {
+            for entry in items {
+                let mut rect = [0.0f32; 4];
+                if let Some(Json::Array(vals)) = entry.find("rect").map(|v| &v.value) {
+                    for (i, val) in vals.iter().take(4).enumerate() {
+                        if let Json::Number(n) = val.value {
+                            rect[i] = n as f32;
+                        }
+                    }
+                }
+                self.all.push(GameNews {
+                    kind: if f64_to_i32(entry.number_or("kind", 0.0)) == 1 {
+                        GameNewsType::Talk
+                    } else {
+                        GameNewsType::News
+                    },
+                    caption: entry.string_or("caption", ""),
+                    text: entry.string_or("text", ""),
+                    texture: entry.string_or("texture", ""),
+                    texture_rect: rect,
+                    show_time: f64_to_i32(
+                        entry.number_or("showTime", f64::from(DEFAULT_NEWS_SHOW_TIME)),
+                    ),
+                    receive_time: entry.number_or("receiveTime", 0.0) as u64,
+                });
+            }
+        }
+        true
     }
 }
 

@@ -519,6 +519,29 @@ pub struct ALife {
     personal_limits: Cell<[i32; 2]>,
     community_limits: Cell<[i32; 2]>,
     random_state: Cell<u32>,
+    script_version: Cell<u16>,
+}
+
+/// Serialized server entity record inside a `SavedGame` v2 snapshot.
+#[derive(Clone, Debug)]
+pub struct SavedServerObject {
+    pub id: u16,
+    pub parent_id: u16,
+    pub phantom_id: u16,
+    pub script_version: u16,
+    pub spawn_id: u16,
+    pub respawn_time: u16,
+    pub spawn_flags: u16,
+    pub rp: u8,
+    pub position: Fvector,
+    pub angle: Fvector,
+    pub torso: Fvector,
+    pub section_name: String,
+    pub name_replace: String,
+    pub client_data: Vec<u8>,
+    pub state: Vec<u8>,
+    pub update: Vec<u8>,
+    pub script_data: Vec<u8>,
 }
 
 impl ALife {
@@ -560,6 +583,7 @@ impl ALife {
             personal_limits: Cell::new([-3000, 1000]),
             community_limits: Cell::new([-3000, 1000]),
             random_state: Cell::new(0x1234567),
+            script_version: Cell::new(12),
         }
     }
 
@@ -815,6 +839,7 @@ impl ALife {
             o.id = id;
             o.name_replace = name_replace.to_string();
             o.version = SPAWN_VERSION;
+            o.script_version = self.script_version.get();
         }
         self.adopt(core, script, &object);
         Some(object)
@@ -995,6 +1020,9 @@ impl ALife {
             })
             .collect();
         core.server_config.borrow_mut().patrols = Some(Rc::new(patrols));
+        if let Some(first) = spawn_ids.first().and_then(|&id| spawn.find(id)) {
+            self.script_version.set(first.entity.script_version);
+        }
 
         self.can_register.set(false);
         let (mut made, mut failed) = (0, 0);
@@ -1305,6 +1333,7 @@ impl ALife {
             o.phantom_id = 0xFFFF;
             o.position = position;
             o.version = SPAWN_VERSION;
+            o.script_version = self.script_version.get();
             o.name_replace = name_with_id(section, o.id);
             // Weapons come with a full magazine.
             if o.kind.is(Kind::Weapon) {
@@ -2554,6 +2583,235 @@ impl ALife {
             + self.community_goodwill(from_community, to)
             + self.with_communities(core, |table| table.relation(from_community, to_community))
     }
+
+    pub fn script_version(&self) -> u16 {
+        self.script_version.get()
+    }
+
+    pub fn set_script_version(&self, version: u16) {
+        self.script_version.set(version);
+    }
+
+    pub fn random_state(&self) -> u32 {
+        self.random_state.get()
+    }
+
+    pub fn set_random_state(&self, state: u32) {
+        self.random_state.set(state);
+    }
+
+    /// Captures all saveable server entities with their `STATE_Write`,
+    /// `UPDATE_Write`, and client `object_binder:save` packets.
+    pub fn capture_objects(&self, core: &Core) -> Vec<SavedServerObject> {
+        let level_name = core.level_name();
+        for (&id, gobj) in core.objects.borrow().iter() {
+            let Some(sobj) = self.object(id) else {
+                continue;
+            };
+            let pos = gobj.borrow().desc.position;
+            sobj.borrow_mut().position = Fvector::new(pos[0], pos[1], pos[2]);
+            if id == 0 && !level_name.is_empty() {
+                let mut graphs = core.graphs().borrow_mut();
+                let (lvid, gvid) = match graphs.level_and_cross(&level_name) {
+                    (Some(graph), cross) => {
+                        let lv = graph.vertex_near(&pos);
+                        let gv = cross
+                            .filter(|_| graph.valid_vertex_id(lv))
+                            .map(|c| c.vertex(lv).game_vertex)
+                            .filter(|&gv| gv != INVALID_GAME_VERTEX);
+                        (graph.valid_vertex_id(lv).then_some(lv), gv)
+                    }
+                    _ => (None, None),
+                };
+                let mut o = sobj.borrow_mut();
+                if let Some(lv) = lvid {
+                    o.level_vertex_id = lv;
+                }
+                if let Some(gv) = gvid {
+                    o.game_vertex_id = gv;
+                }
+            }
+        }
+
+        let mut out = Vec::new();
+        for id in self.ids() {
+            let Some(object) = self.object(id) else {
+                continue;
+            };
+            let (can_save, kind) = {
+                let o = object.borrow();
+                (o.can_save(o.kind), o.kind)
+            };
+            if !can_save {
+                continue;
+            }
+            object.borrow_mut().version = SPAWN_VERSION;
+            let state_pkt = ScriptPacket(Rc::new(RefCell::new(NetPacket::default())));
+            if let Err(error) =
+                core.virtual_nothing(&object, "STATE_Write", &[Arg::Packet(&state_pkt)])
+            {
+                core.log(
+                    LogLevel::Error,
+                    &format!(
+                        "alife save STATE_Write {}: {error}",
+                        object.borrow().name_replace
+                    ),
+                );
+            }
+            let mut update_pkt = NetPacket::default();
+            object.borrow().update_write(kind, &mut update_pkt);
+            let script_data = match core.find_object(id) {
+                Some(gobj) => core.binder_save_bytes(&gobj),
+                None => object.borrow().script_data.clone(),
+            };
+            let o = object.borrow();
+            out.push(SavedServerObject {
+                id: o.id,
+                parent_id: o.parent_id,
+                phantom_id: o.phantom_id,
+                script_version: o.script_version,
+                spawn_id: o.spawn_id,
+                respawn_time: o.respawn_time,
+                spawn_flags: o.spawn_flags,
+                rp: o.rp,
+                position: o.position,
+                angle: o.angle,
+                torso: o.torso,
+                section_name: o.section_name.clone(),
+                name_replace: o.name_replace.clone(),
+                client_data: o.client_data.clone(),
+                state: state_pkt.0.borrow().data.clone(),
+                update: update_pkt.data,
+                script_data,
+            });
+        }
+        out
+    }
+
+    /// Reconstructs all saved server entities into this simulator without
+    /// spawning new-game supplies or triggering `fill_start_position`.
+    pub fn load_objects(&self, core: &Core, saved: &[SavedServerObject]) -> Result<(), String> {
+        self.used_ids.borrow_mut()[0] = true;
+        self.can_register.set(false);
+
+        let mut created: Vec<(&SavedServerObject, ServerRef)> = Vec::with_capacity(saved.len());
+        for entry in saved {
+            let Some((script, object)) = self.create_entity(core, &entry.section_name) else {
+                continue;
+            };
+            {
+                let mut o = object.borrow_mut();
+                o.id = entry.id;
+                o.section_name = entry.section_name.clone();
+                o.name_replace = entry.name_replace.clone();
+                o.rp = entry.rp;
+                o.position = entry.position;
+                o.angle = entry.angle;
+                o.torso = entry.torso;
+                o.respawn_time = entry.respawn_time;
+                o.parent_id = entry.parent_id;
+                o.phantom_id = entry.phantom_id;
+                o.spawn_flags = entry.spawn_flags;
+                o.version = SPAWN_VERSION;
+                o.script_version = entry.script_version;
+                o.client_data = entry.client_data.clone();
+                o.spawn_id = entry.spawn_id;
+                o.script_data = entry.script_data.clone();
+            }
+            self.adopt(core, script, &object);
+            created.push((entry, object));
+        }
+
+        let phase_of = |kind: Kind| -> u8 {
+            if kind.is(Kind::SmartCover) {
+                0
+            } else if kind.is(Kind::SmartZone) {
+                1
+            } else if !kind.is(Kind::Group) {
+                2
+            } else {
+                3
+            }
+        };
+
+        for phase in 0..=3u8 {
+            for (entry, object) in &created {
+                let kind = object.borrow().kind;
+                if phase_of(kind) != phase {
+                    continue;
+                }
+                let state =
+                    ScriptPacket(Rc::new(RefCell::new(NetPacket::new(entry.state.clone()))));
+                let mut read = core.virtual_nothing(
+                    object,
+                    "STATE_Read",
+                    &[
+                        Arg::Packet(&state),
+                        Arg::Number(f64::from((entry.state.len() + 2) as u16)),
+                    ],
+                );
+                if read.is_ok() && !entry.update.is_empty() {
+                    let mut update = NetPacket::new(entry.update.clone());
+                    match object.try_borrow_mut() {
+                        Ok(mut o) => {
+                            let k = o.kind;
+                            o.update_read(k, &mut update);
+                        }
+                        Err(_) => read = Err("the object is in use".to_string()),
+                    }
+                }
+                {
+                    let mut o = object.borrow_mut();
+                    o.id = entry.id;
+                    if !o.kind.is(Kind::Creature) {
+                        o.torso = entry.torso;
+                    }
+                }
+                if let Err(error) = read {
+                    core.log(
+                        LogLevel::Error,
+                        &format!(
+                            "alife load {} ({}): {error}",
+                            entry.name_replace, entry.section_name
+                        ),
+                    );
+                    continue;
+                }
+                if let Err(error) = self.register_object(core, object) {
+                    core.log(
+                        LogLevel::Error,
+                        &format!("alife load registering {}: {error}", entry.name_replace),
+                    );
+                }
+                let spawn_story = object.borrow().spawn_story_id;
+                if spawn_story != 0xFFFF_FFFF && entry.spawn_id != 0xFFFF {
+                    self.spawn_stories
+                        .borrow_mut()
+                        .insert(spawn_story, entry.spawn_id);
+                }
+            }
+        }
+
+        self.can_register.set(true);
+        for phase in 0..=3u8 {
+            for (_, object) in &created {
+                if phase_of(object.borrow().kind) != phase {
+                    continue;
+                }
+                if let Err(error) = core.virtual_nothing(object, "on_register", &[]) {
+                    core.log(
+                        LogLevel::Error,
+                        &format!(
+                            "The server object {}: {error}",
+                            object.borrow().name_replace
+                        ),
+                    );
+                }
+            }
+        }
+        self.spawned.set(!created.is_empty());
+        Ok(())
+    }
 }
 
 /// `std::clamp`. The low limit wins when the limits cross, as it does there.
@@ -2565,6 +2823,37 @@ fn clamp(value: i32, low: i32, high: i32) -> i32 {
     } else {
         value
     }
+}
+
+fn bytes_to_hex(bytes: &[u8]) -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for &b in bytes {
+        out.push(HEX[(b >> 4) as usize] as char);
+        out.push(HEX[(b & 0x0F) as usize] as char);
+    }
+    out
+}
+
+fn hex_to_bytes(hex: &str) -> Vec<u8> {
+    let nibble = |b: u8| -> Option<u8> {
+        match b {
+            b'0'..=b'9' => Some(b - b'0'),
+            b'a'..=b'f' => Some(b - b'a' + 10),
+            b'A'..=b'F' => Some(b - b'A' + 10),
+            _ => None,
+        }
+    };
+    let raw = hex.as_bytes();
+    let mut out = Vec::with_capacity(raw.len() / 2);
+    let mut i = 0;
+    while i + 1 < raw.len() {
+        if let (Some(hi), Some(lo)) = (nibble(raw[i]), nibble(raw[i + 1])) {
+            out.push((hi << 4) | lo);
+        }
+        i += 2;
+    }
+    out
 }
 
 /// `object[name]` for a protected call.
@@ -2665,6 +2954,406 @@ impl Core {
         self.alife_switches.borrow_mut().clear();
         self.pending_level_objects.borrow_mut().clear();
         called
+    }
+
+    /// Serializes the complete script engine and A-Life state for `SavedGame` v2.
+    pub fn save_engine_json(&self) -> String {
+        use noolith_data::json::json_escape;
+        use noolith_data::text::format_g;
+
+        let Some(alife) = self.alife() else {
+            return String::new();
+        };
+        let actor_servers = self.actor_item_server_ids();
+        let objects = alife.capture_objects(self);
+
+        let mut o = String::from("{\n");
+        o += &format!("    \"scriptVersion\": {},\n", alife.script_version());
+        o += &format!(
+            "    \"switchDistance\": {},\n",
+            format_g(f64::from(alife.switch_distance()), 9)
+        );
+        o += &format!("    \"randomState\": {},\n", alife.random_state());
+        o += &format!("    \"torchOn\": {},\n", self.host().torch_enabled());
+        o += &format!(
+            "    \"nightVision\": {},\n",
+            self.post_effectors
+                .try_borrow()
+                .is_ok_and(|post| post.night_vision)
+        );
+        o += &format!(
+            "    \"soundVolume\": {},\n",
+            format_g(f64::from(self.host().sound_volume()), 9)
+        );
+        o += &format!(
+            "    \"timeFactor\": {},\n",
+            format_g(f64::from(self.host().time_factor()), 9)
+        );
+
+        o += "    \"actorItemServers\": [";
+        for (i, id) in actor_servers.iter().enumerate() {
+            if i != 0 {
+                o += ", ";
+            }
+            o += &id.to_string();
+        }
+        o += "],\n";
+
+        o += "    \"infos\": [";
+        for (i, (holder, list)) in alife.infos.borrow().iter().enumerate() {
+            if i != 0 {
+                o += ", ";
+            }
+            o += &format!("{{\"id\": {holder}, \"items\": [");
+            for (j, info) in list.iter().enumerate() {
+                if j != 0 {
+                    o += ", ";
+                }
+                o += &format!("\"{}\"", json_escape(info));
+            }
+            o += "]}";
+        }
+        o += "],\n";
+
+        o += "    \"personalGoodwill\": [";
+        for (i, ((from, to), val)) in alife.personal_goodwill.borrow().iter().enumerate() {
+            if i != 0 {
+                o += ", ";
+            }
+            o += &format!("[{from}, {to}, {val}]");
+        }
+        o += "],\n";
+
+        o += "    \"communityGoodwill\": [";
+        for (i, ((comm, to), val)) in alife.community_goodwill.borrow().iter().enumerate() {
+            if i != 0 {
+                o += ", ";
+            }
+            o += &format!("[{comm}, {to}, {val}]");
+        }
+        o += "],\n";
+
+        o += &format!("    \"tasks\": {},\n", self.tasks().to_json());
+        o += &format!("    \"news\": {},\n", self.news().borrow().to_json());
+
+        o += "    \"mapSpots\": [";
+        let mut first_spot = true;
+        for (id, kinds) in self.map_spots.borrow().iter() {
+            for (kind, spot) in kinds {
+                if !spot.serializable || spot.count == 0 {
+                    continue;
+                }
+                if !first_spot {
+                    o += ", ";
+                }
+                first_spot = false;
+                o += &format!(
+                    "{{\"id\": {id}, \"kind\": \"{}\", \"hint\": \"{}\", \"count\": {}}}",
+                    json_escape(kind),
+                    json_escape(&spot.hint),
+                    spot.count
+                );
+            }
+        }
+        o += "],\n";
+
+        o += "    \"statistics\": [";
+        for (i, (sec, details)) in self.actor_statistics.borrow().iter().enumerate() {
+            if i != 0 {
+                o += ", ";
+            }
+            o += &format!("{{\"section\": \"{}\", \"details\": [", json_escape(sec));
+            for (j, (det, (cnt, pts))) in details.iter().enumerate() {
+                if j != 0 {
+                    o += ", ";
+                }
+                o += &format!(
+                    "{{\"key\": \"{}\", \"count\": {cnt}, \"points\": {pts}}}",
+                    json_escape(det)
+                );
+            }
+            o += "]}";
+        }
+        o += "],\n";
+
+        o += "    \"ranking\": [";
+        for (i, id) in self.ranking.borrow().iter().enumerate() {
+            if i != 0 {
+                o += ", ";
+            }
+            o += &id.to_string();
+        }
+        o += "],\n";
+
+        o += "    \"objects\": [\n";
+        for (i, obj) in objects.iter().enumerate() {
+            let comma = if i + 1 < objects.len() { "," } else { "" };
+            o += &format!(
+                "      {{\"id\": {}, \"parent\": {}, \"phantom\": {}, \"sv\": {}, \"spawnId\": {}, \"respawn\": {}, \"sflags\": {}, \"rp\": {}, \"pos\": [{}, {}, {}], \"ang\": [{}, {}, {}], \"torso\": [{}, {}, {}], \"sec\": \"{}\", \"name\": \"{}\", \"client\": \"{}\", \"state\": \"{}\", \"update\": \"{}\", \"script\": \"{}\"}}{}\n",
+                obj.id,
+                obj.parent_id,
+                obj.phantom_id,
+                obj.script_version,
+                obj.spawn_id,
+                obj.respawn_time,
+                obj.spawn_flags,
+                obj.rp,
+                format_g(f64::from(obj.position.x), 9),
+                format_g(f64::from(obj.position.y), 9),
+                format_g(f64::from(obj.position.z), 9),
+                format_g(f64::from(obj.angle.x), 9),
+                format_g(f64::from(obj.angle.y), 9),
+                format_g(f64::from(obj.angle.z), 9),
+                format_g(f64::from(obj.torso.x), 9),
+                format_g(f64::from(obj.torso.y), 9),
+                format_g(f64::from(obj.torso.z), 9),
+                json_escape(&obj.section_name),
+                json_escape(&obj.name_replace),
+                bytes_to_hex(&obj.client_data),
+                bytes_to_hex(&obj.state),
+                bytes_to_hex(&obj.update),
+                bytes_to_hex(&obj.script_data),
+                comma
+            );
+        }
+        o += "    ]\n  }";
+        o
+    }
+
+    /// Starts the simulator and restores all saved server objects, tasks, news,
+    /// info portions, goodwill, map spots, and binder packets from `SavedGame` v2.
+    pub fn load_saved_game(&self, engine_json: &str) -> Result<(), String> {
+        use noolith_data::cpp::{f64_to_i32, f64_to_u32};
+        use noolith_data::json::{Json, parse_json};
+
+        let root = parse_json(engine_json)
+            .filter(|v| v.is_object())
+            .ok_or_else(|| "invalid engine save JSON".to_string())?;
+
+        self.destroy_all_objects();
+        if let Some(old) = self.alife.borrow_mut().take() {
+            old.forget(self);
+        }
+        *self.all_spawn.borrow_mut() = None;
+        self.map_spots.borrow_mut().clear();
+        self.actor_statistics.borrow_mut().clear();
+        self.ranking.borrow_mut().clear();
+        *self.actor_items.borrow_mut() = Default::default();
+
+        let simulator = Rc::new(ALife::new(self));
+        simulator.set_script_version(f64_to_i32(root.number_or("scriptVersion", 12.0)) as u16);
+        simulator.set_switch_distance(
+            root.number_or("switchDistance", f64::from(simulator.switch_distance())) as f32,
+        );
+        simulator.set_random_state(f64_to_u32(
+            root.number_or("randomState", f64::from(simulator.random_state())),
+        ));
+        *self.alife.borrow_mut() = Some(simulator.clone());
+
+        if let Some(bytes) = self
+            .host()
+            .read_file(&format!("{}/spawns/all.spawn", self.data_dir()))
+        {
+            let mut spawn = AllSpawn::default();
+            if spawn.read(&bytes) {
+                let patrols: PatrolPoints = spawn
+                    .patrols()
+                    .iter()
+                    .map(|(name, path)| {
+                        (
+                            name.clone(),
+                            path.points
+                                .iter()
+                                .map(|p| (p.game_vertex, p.level_vertex, p.position))
+                                .collect(),
+                        )
+                    })
+                    .collect();
+                self.server_config.borrow_mut().patrols = Some(Rc::new(patrols));
+                *self.all_spawn.borrow_mut() = Some(Rc::new(spawn));
+            }
+        }
+
+        if let Some(Json::Array(infos)) = root.find("infos").map(|v| &v.value) {
+            let mut map = simulator.infos.borrow_mut();
+            for entry in infos {
+                let holder = f64_to_i32(entry.number_or("id", 0.0)) as u16;
+                if let Some(Json::Array(items)) = entry.find("items").map(|v| &v.value) {
+                    map.insert(holder, items.iter().map(|v| v.text().to_string()).collect());
+                }
+            }
+        }
+        if let Some(Json::Array(pgw)) = root.find("personalGoodwill").map(|v| &v.value) {
+            let mut map = simulator.personal_goodwill.borrow_mut();
+            for pair in pgw {
+                let vals = pair.array();
+                if vals.len() == 3
+                    && let (Json::Number(a), Json::Number(b), Json::Number(v)) =
+                        (&vals[0].value, &vals[1].value, &vals[2].value)
+                {
+                    map.insert(
+                        (f64_to_i32(*a) as u16, f64_to_i32(*b) as u16),
+                        f64_to_i32(*v),
+                    );
+                }
+            }
+        }
+        if let Some(Json::Array(cgw)) = root.find("communityGoodwill").map(|v| &v.value) {
+            let mut map = simulator.community_goodwill.borrow_mut();
+            for pair in cgw {
+                let vals = pair.array();
+                if vals.len() == 3
+                    && let (Json::Number(a), Json::Number(b), Json::Number(v)) =
+                        (&vals[0].value, &vals[1].value, &vals[2].value)
+                {
+                    map.insert((f64_to_i32(*a), f64_to_i32(*b) as u16), f64_to_i32(*v));
+                }
+            }
+        }
+
+        if let Some(tasks_val) = root.find("tasks").filter(|v| v.is_object())
+            && let Some(sub) = engine_json.get(tasks_val.span.clone())
+        {
+            let _ = self.tasks().from_json(sub);
+        }
+        if let Some(news_val) = root.find("news").filter(|v| v.is_object())
+            && let Some(sub) = engine_json.get(news_val.span.clone())
+        {
+            let _ = self.news().borrow_mut().from_json(sub);
+        }
+        if let Some(Json::Array(spots)) = root.find("mapSpots").map(|v| &v.value) {
+            let mut map = self.map_spots.borrow_mut();
+            for item in spots {
+                let id = f64_to_i32(item.number_or("id", 0.0)) as u16;
+                let kind = item.string_or("kind", "");
+                let count = f64_to_i32(item.number_or("count", 1.0)) as u16;
+                if !kind.is_empty() && count > 0 {
+                    map.entry(id).or_default().insert(
+                        kind,
+                        crate::exports_level::MapSpot {
+                            hint: item.string_or("hint", ""),
+                            count,
+                            serializable: true,
+                        },
+                    );
+                }
+            }
+        }
+        if let Some(Json::Array(stats)) = root.find("statistics").map(|v| &v.value) {
+            let mut map = self.actor_statistics.borrow_mut();
+            for sec_item in stats {
+                let sec = sec_item.string_or("section", "");
+                let mut inner = BTreeMap::new();
+                if let Some(Json::Array(details)) = sec_item.find("details").map(|v| &v.value) {
+                    for det in details {
+                        inner.insert(
+                            det.string_or("key", ""),
+                            (
+                                f64_to_i32(det.number_or("count", 0.0)),
+                                f64_to_i32(det.number_or("points", 0.0)),
+                            ),
+                        );
+                    }
+                }
+                if !sec.is_empty() {
+                    map.insert(sec, inner);
+                }
+            }
+        }
+        if let Some(Json::Array(ranks)) = root.find("ranking").map(|v| &v.value) {
+            let mut set = self.ranking.borrow_mut();
+            for item in ranks {
+                if let Json::Number(n) = item.value {
+                    set.insert(f64_to_i32(n) as u16);
+                }
+            }
+        }
+        self.host()
+            .set_torch_enabled(root.bool_or("torchOn", false));
+        if let Ok(mut post) = self.post_effectors.try_borrow_mut() {
+            post.night_vision = root.bool_or("nightVision", false);
+        }
+        self.host()
+            .set_sound_volume(root.number_or("soundVolume", 1.0) as f32);
+        self.host()
+            .set_time_factor(root.number_or("timeFactor", 10.0) as f32);
+
+        let callback = self
+            .open_config("alife.ltx")
+            .read_string("alife", "start_game_callback")
+            .map_or_else(|| "_G.start_game_callback".to_string(), str::to_string);
+        let called = self.call_function(&callback);
+
+        let read_vec3 = |node: &noolith_data::json::JsonValue, key: &str| -> Fvector {
+            if let Some(Json::Array(vals)) = node.find(key).map(|v| &v.value)
+                && vals.len() == 3
+                && let (Json::Number(x), Json::Number(y), Json::Number(z)) =
+                    (&vals[0].value, &vals[1].value, &vals[2].value)
+            {
+                return Fvector::new(*x as f32, *y as f32, *z as f32);
+            }
+            Fvector::default()
+        };
+
+        let mut saved_objects = Vec::new();
+        if let Some(Json::Array(arr)) = root.find("objects").map(|v| &v.value) {
+            saved_objects.reserve(arr.len());
+            for item in arr {
+                saved_objects.push(SavedServerObject {
+                    id: f64_to_i32(item.number_or("id", 65535.0)) as u16,
+                    parent_id: f64_to_i32(item.number_or("parent", 65535.0)) as u16,
+                    phantom_id: f64_to_i32(item.number_or("phantom", 65535.0)) as u16,
+                    script_version: f64_to_i32(item.number_or("sv", 12.0)) as u16,
+                    spawn_id: f64_to_i32(item.number_or("spawnId", 65535.0)) as u16,
+                    respawn_time: f64_to_i32(item.number_or("respawn", 0.0)) as u16,
+                    spawn_flags: f64_to_i32(item.number_or("sflags", 0.0)) as u16,
+                    rp: f64_to_i32(item.number_or("rp", 254.0)) as u8,
+                    position: read_vec3(item, "pos"),
+                    angle: read_vec3(item, "ang"),
+                    torso: read_vec3(item, "torso"),
+                    section_name: item.string_or("sec", ""),
+                    name_replace: item.string_or("name", ""),
+                    client_data: hex_to_bytes(&item.string_or("client", "")),
+                    state: hex_to_bytes(&item.string_or("state", "")),
+                    update: hex_to_bytes(&item.string_or("update", "")),
+                    script_data: hex_to_bytes(&item.string_or("script", "")),
+                });
+            }
+        }
+        simulator.load_objects(self, &saved_objects)?;
+
+        let mut actor_servers = Vec::new();
+        if let Some(Json::Array(arr)) = root.find("actorItemServers").map(|v| &v.value) {
+            for item in arr {
+                if let Json::Number(n) = item.value {
+                    actor_servers.push(f64_to_i32(n) as u16);
+                }
+            }
+        }
+        self.pair_loaded_actor_inventory(&actor_servers);
+
+        self.alife_switches.borrow_mut().clear();
+        self.pending_level_objects.borrow_mut().clear();
+        called
+    }
+
+    /// Re-pairs loaded `Actor` inventory items using the `actorItemServers`
+    /// array inside `engine_json`.
+    pub fn pair_loaded_actor_inventory_from_json(&self, engine_json: &str) {
+        use noolith_data::cpp::f64_to_i32;
+        use noolith_data::json::{Json, parse_json};
+
+        let mut actor_servers = Vec::new();
+        if let Some(root) = parse_json(engine_json).filter(|v| v.is_object())
+            && let Some(Json::Array(arr)) = root.find("actorItemServers").map(|v| &v.value)
+        {
+            for item in arr {
+                if let Json::Number(n) = item.value {
+                    actor_servers.push(f64_to_i32(n) as u16);
+                }
+            }
+        }
+        self.pair_loaded_actor_inventory(&actor_servers);
     }
 
     /// Runs a frame of the simulator.

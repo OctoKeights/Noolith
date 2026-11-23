@@ -367,6 +367,11 @@ impl Communities {
     pub fn set_relation(&mut self, from: i32, to: i32, goodwill: i32) {
         self.relations.insert((from, to), goodwill);
     }
+
+    /// Returns all community-to-community relation entries, for saving.
+    pub fn relations_entries(&self) -> Vec<((i32, i32), i32)> {
+        self.relations.iter().map(|(k, v)| (*k, *v)).collect()
+    }
 }
 
 #[cfg(test)]

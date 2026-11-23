@@ -309,9 +309,39 @@ fn state_read<const K: u16>(s: &mut Stack) -> Result<i32, String> {
     quietly((|| {
         let o = object(s, 1)?;
         let p = packet(s, 2)?;
-        let mut o = o.try_borrow_mut().map_err(|_| QUIET.to_string())?;
-        let mut p = p.0.try_borrow_mut().map_err(|_| QUIET.to_string())?;
-        o.state_read(Kind::from_number(K), &mut p);
+        let kind = Kind::from_number(K);
+        let (group_id, members) = {
+            let mut o = o.try_borrow_mut().map_err(|_| QUIET.to_string())?;
+            let mut p = p.0.try_borrow_mut().map_err(|_| QUIET.to_string())?;
+            o.state_read(kind, &mut p);
+            if kind == Kind::Group && o.id != 0xFFFF {
+                (o.id, o.members.clone())
+            } else {
+                (0xFFFF, Vec::new())
+            }
+        };
+        if group_id != 0xFFFF
+            && let Some(alife) = s.core().and_then(Core::alife)
+        {
+            let pace = members
+                .first()
+                .and_then(|&first| alife.object(first))
+                .and_then(|first| {
+                    let f = first.borrow();
+                    f.kind
+                        .is(Kind::Monster)
+                        .then_some((f.travel_speed, f.level_travel_speed))
+                });
+            if let Some((going, level_going)) = pace
+                && let Ok(mut g) = o.try_borrow_mut()
+            {
+                g.going_speed = going;
+                g.level_going_speed = level_going;
+            }
+            for member in members {
+                alife.on_group_member(group_id, member, true);
+            }
+        }
         Ok(0)
     })())
 }
@@ -716,7 +746,17 @@ fn own_members<const K: u16>(mut b: ClassBuilder<'_, Cse<K>>) -> ClassBuilder<'_
                         Ok(0)
                     }),
                 )
-                .function("UPDATE_Write", nothing);
+                .function(
+                    "UPDATE_Write",
+                    f!(|s| {
+                        let o = object(s, 1)?;
+                        let p = packet(s, 2)?;
+                        let o = o.try_borrow().map_err(|_| QUIET.to_string())?;
+                        let mut p = p.0.try_borrow_mut().map_err(|_| QUIET.to_string())?;
+                        o.update_write(o.kind, &mut p);
+                        Ok(0)
+                    }),
+                );
         }
         Kind::ALifeObject => {
             b = b

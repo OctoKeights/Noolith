@@ -56,6 +56,7 @@ mod harness {
         disk: DiskHost,
         quiet: bool,
         counts: Rc<Counts>,
+        console_saves: Rc<RefCell<Vec<String>>>,
     }
 
     /// Returns the first 160 bytes of a text, cut at a character.
@@ -147,6 +148,15 @@ mod harness {
         fn set_actor_direction(&self, heading: f32) {
             self.disk.set_actor_direction(heading);
         }
+        fn execute_console(&self, command: &str) -> bool {
+            if let Some(rest) = command.trim().strip_prefix("save ") {
+                self.console_saves
+                    .borrow_mut()
+                    .push(rest.trim().to_string());
+                return true;
+            }
+            false
+        }
         fn frame(&self) -> FrameInfo {
             FrameInfo {
                 delta_seconds: 0.033,
@@ -224,6 +234,7 @@ mod harness {
             (false, false, false, false, false, false);
         let (mut sequences, mut upgrade_items, mut at_object) =
             (Vec::new(), Vec::new(), String::new());
+        let (mut save_to, mut load_from) = (String::new(), String::new());
         let mut i = 3;
         while i < args.len() {
             let a = args[i].as_str();
@@ -238,6 +249,14 @@ mod harness {
                 "--at" if i + 1 < args.len() => {
                     i += 1;
                     at_object = args[i].clone();
+                }
+                "--save-to" if i + 1 < args.len() => {
+                    i += 1;
+                    save_to = args[i].clone();
+                }
+                "--load-from" if i + 1 < args.len() => {
+                    i += 1;
+                    load_from = args[i].clone();
                 }
                 "--upgrades" if i + 1 < args.len() => {
                     i += 1;
@@ -281,10 +300,25 @@ mod harness {
         );
         let assume_sounds = disk.assume_sounds.get();
         let counts = Rc::new(Counts::default());
+        let console_saves = Rc::new(RefCell::new(Vec::new()));
+        let mut loaded_save = noolith_data::saved_game::SavedGame::default();
+        if !load_from.is_empty() {
+            if !loaded_save.read(std::path::Path::new(&load_from)) {
+                eprintln!("can't read saved game {load_from}");
+                return 2;
+            }
+            disk.time_of_day.set(loaded_save.time_of_day as f32);
+            let start_ms = noolith_script::game_time::generate_time(2012, 6, 1, 0, 0, 0, 0);
+            if loaded_save.game_time > start_ms {
+                disk.days
+                    .set(((loaded_save.game_time - start_ms) / 86_400_000) as u32);
+            }
+        }
         let host = HarnessHost {
             disk,
             quiet,
             counts: counts.clone(),
+            console_saves: console_saves.clone(),
         };
         let mut engine = Engine::new(Box::new(host), &data_dir);
         // The player as the persistent game makes them (`MakeNewActor`).
@@ -304,6 +338,9 @@ mod harness {
                     .map(|bytes| noolith_data::text::from_game_bytes(&bytes))
             };
             actor.borrow_mut().new_game(&catalogue, Some(&read));
+            if !load_from.is_empty() && !loaded_save.actor.is_empty() {
+                actor.borrow_mut().from_json(&loaded_save.actor, &catalogue);
+            }
         }
         if stub_marshal {
             // Anomaly's engine has marshal built in. For checking the rest, this is a
@@ -317,7 +354,15 @@ mod harness {
             elapsed()
         );
         engine.set_game_actor(Some(actor.clone()));
-        engine.set_level_name(&level);
+        let active_level = if !load_from.is_empty() && !loaded_save.level.is_empty() {
+            loaded_save.level.clone()
+        } else {
+            level.clone()
+        };
+        engine.set_level_name(&active_level);
+        if !load_from.is_empty() {
+            engine.set_game_difficulty(loaded_save.difficulty);
+        }
         if let Some(seed) = &seed
             && let Err(error) = engine.run_string(&format!(
                 "math.randomseed({})",
@@ -326,9 +371,18 @@ mod harness {
         {
             println!("--seed: {error}");
         }
-        let game = engine.start_game();
+        let game = if !load_from.is_empty() && !loaded_save.engine.is_empty() {
+            engine.load_saved_game(&loaded_save.engine)
+        } else {
+            engine.start_game()
+        };
         println!(
-            "== new game: {} ({} s)",
+            "== {}: {} ({} s)",
+            if load_from.is_empty() {
+                "new game"
+            } else {
+                "load game"
+            },
             game.as_ref()
                 .map_or_else(|error| format!("failed: {error}"), |()| "ok".to_string()),
             elapsed()
@@ -818,6 +872,30 @@ mod harness {
         }
         for code in &lua {
             run_lua(&engine, code);
+        }
+
+        if !console_saves.borrow().is_empty() {
+            println!("== console saves: {}", console_saves.borrow().join(" | "));
+        }
+        if !save_to.is_empty() {
+            let saved = noolith_data::saved_game::SavedGame {
+                version: 2,
+                game: "harness".to_string(),
+                level: engine.level_name(),
+                game_time: engine.host().game_time(),
+                time_of_day: f64::from(time_of_day.get()),
+                difficulty: engine.game_difficulty(),
+                actor_health: f64::from(actor.borrow().condition.health),
+                actor: actor.borrow().to_json(),
+                engine: engine.save_engine_json(),
+                ..noolith_data::saved_game::SavedGame::default()
+            };
+            let ok = saved.write(std::path::Path::new(&save_to));
+            println!(
+                "== saved game: {} -> {}",
+                save_to,
+                if ok { "ok" } else { "failed" }
+            );
         }
 
         {

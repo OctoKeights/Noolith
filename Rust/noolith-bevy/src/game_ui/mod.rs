@@ -79,6 +79,8 @@ pub struct LoadedSave {
     pub time_of_day: f32,
     pub weather: String,
     pub difficulty: i32,
+    /// `SavedGame` v2 script engine and A-Life snapshot JSON (empty for v1 saves).
+    pub engine: String,
 }
 
 /// Opens a converted game's own scripted `MAIN_MNU` from Noolith's Play page.
@@ -163,13 +165,29 @@ fn sanitize_save_name(raw: &str, ext: &str) -> Option<String> {
         trimmed
     };
     if stripped.is_empty()
+        || stripped == "."
+        || stripped == ".."
         || stripped.contains('/')
         || stripped.contains('\\')
-        || stripped.contains("..")
     {
         return None;
     }
-    Some(stripped.to_owned())
+    let cleaned: String = stripped
+        .chars()
+        .map(|c| {
+            if matches!(c, '<' | '>' | ':' | '"' | '|' | '?' | '*') || c.is_control() {
+                '_'
+            } else {
+                c
+            }
+        })
+        .collect();
+    let cleaned = cleaned.trim_end_matches(['.', ' ']).trim();
+    if cleaned.is_empty() || cleaned == "." || cleaned == ".." {
+        None
+    } else {
+        Some(cleaned.to_owned())
+    }
 }
 
 fn despawn_music_owner(world: &mut World) {
@@ -289,15 +307,17 @@ fn save_current_game(world: &mut World, game: &str, saves_dir: &Path, raw_name: 
         Some(env) => (f64::from(env.time()), env.weather_name().to_owned()),
         None => (9.0 * 3600.0, String::new()),
     };
-    let (game_time, difficulty) = match world.get_non_send::<Scripts>() {
+    let (game_time, difficulty, engine_json) = match world.get_non_send::<Scripts>() {
         Some(scripts) => (
             scripts.engine.host().game_time(),
             scripts.engine.game_difficulty(),
+            scripts.engine.save_engine_json(),
         ),
         None => (
             noolith_script::game_time::generate_time(2012, 6, 1, 0, 0, 0, 0)
                 + (time_of_day * 1000.0) as u64,
             1,
+            String::new(),
         ),
     };
     let (actor, actor_health, world_items) = match world.get_non_send::<Game>() {
@@ -310,7 +330,7 @@ fn save_current_game(world: &mut World, game: &str, saves_dir: &Path, raw_name: 
     };
 
     let saved = SavedGame {
-        version: 1,
+        version: if engine_json.is_empty() { 1 } else { 2 },
         game: choice.game.clone(),
         level: choice.level.clone(),
         position: [
@@ -328,6 +348,7 @@ fn save_current_game(world: &mut World, game: &str, saves_dir: &Path, raw_name: 
         real_time: now_timestamp(),
         actor,
         world: world_items,
+        engine: engine_json,
     };
 
     if let Err(error) = std::fs::create_dir_all(saves_dir) {
@@ -406,6 +427,7 @@ fn load_saved_game(
         time_of_day: saved.time_of_day as f32,
         weather: saved.weather,
         difficulty: saved.difficulty,
+        engine: saved.engine,
     });
     world.insert_resource(LevelChoice {
         game: target_game,
