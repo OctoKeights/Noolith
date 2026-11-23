@@ -177,6 +177,7 @@ fn frame(stack: &Stack) -> crate::engine::FrameInfo {
 /// sources).
 pub fn register_objects(lua: &mut Lua) -> Result<(), String> {
     crate::exports_people::register_people(lua)?;
+    crate::exports_world::register_world(lua)?;
     let game_object = lua
         .class::<ObjectHandle>("game_object")
         .function(
@@ -337,6 +338,8 @@ pub fn register_objects(lua: &mut Lua) -> Result<(), String> {
     let game_object = crate::dialogs::add_dialogs(game_object);
     // The tasks and the news (ScriptTasks.cpp, ScriptNews.cpp).
     let game_object = crate::tasks::add_tasks(game_object);
+    // World entities, physics, lamps, helicopters, hits & monster actions.
+    let game_object = crate::exports_world::add_world(game_object);
     // A trader's terms and stock (ScriptTrade.cpp).
     crate::trade::add_trade(game_object).register()?;
 
@@ -371,6 +374,8 @@ pub fn register_objects(lua: &mut Lua) -> Result<(), String> {
         .virtual_function("net_destroy", nothing)
         .virtual_function("update", nothing)
         .virtual_function("net_save_relevant", |s| boolean(s, false))
+        .virtual_function("save", nothing)
+        .virtual_function("load", nothing)
         .virtual_function("net_Relcase", nothing)
         .register()?;
 
@@ -558,9 +563,10 @@ pub fn register_objects(lua: &mut Lua) -> Result<(), String> {
             .map_or_else(String::new, |core| core.host().weather_name());
         text(s, &name)
     });
-    // Weather effects (`level.start_weather_fx`, the blowout's sky) aren't ported,
-    // so none plays.
-    namespace_function(lua, "level", "is_wfx_playing", |s| boolean(s, false));
+    namespace_function(lua, "level", "is_wfx_playing", |s| {
+        let playing = s.core().is_some_and(|core| core.host().is_wfx_playing());
+        boolean(s, playing)
+    });
     namespace_function(lua, "level", "add_pp_effector", |s| {
         if let (Some(core), Value::Str(file)) = (s.core(), s.value(1)) {
             let (id, cyclic) = (int(s, 2), s.boolean(3));

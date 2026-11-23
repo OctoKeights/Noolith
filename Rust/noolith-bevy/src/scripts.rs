@@ -43,6 +43,7 @@ use crate::player::{Player, PlayerMoves};
 use crate::script_effects::{ParticleBoard, SoundBoard};
 use crate::shell::Shell;
 use crate::sound::SoundFiles;
+use crate::torch::PlayerTorch;
 use crate::{AppState, space};
 
 /// The actor's object id, as X-Ray's actor always has.
@@ -62,6 +63,16 @@ pub struct Front {
     asked_weather: RefCell<Vec<(String, bool)>>,
     /// `level.disable_input()` and `enable_input()`.
     input_enabled: Cell<Option<bool>>,
+    /// `db.actor:set_actor_position` / `set_actor_direction` requests since last frame.
+    actor_teleport: Cell<Option<[f32; 3]>>,
+    actor_heading: Cell<Option<f32>>,
+    /// `level.change_game_time` seconds added since last frame.
+    added_time_seconds: Cell<f32>,
+    time_factor: Cell<f32>,
+    sound_volume: Cell<f32>,
+    torch_on: Cell<bool>,
+    asked_torch: Cell<Option<bool>>,
+    wfx_playing: Cell<bool>,
     /// The scripts' sounds and particles.
     sounds: SoundBoard,
     particles: ParticleBoard,
@@ -199,6 +210,55 @@ impl Host for BevyFront {
     fn saves_dir(&self) -> String {
         self.0.saves_dir.to_string_lossy().replace('\\', "/")
     }
+    fn set_actor_position(&self, position: [f32; 3]) {
+        self.0.actor_teleport.set(Some(position));
+    }
+    fn set_actor_direction(&self, heading: f32) {
+        self.0.actor_heading.set(Some(heading));
+    }
+    fn change_game_time(&self, days: u32, hours: u32, minutes: u32) {
+        let added = days as f32 * 86_400.0 + hours as f32 * 3600.0 + minutes as f32 * 60.0;
+        self.0
+            .added_time_seconds
+            .set(self.0.added_time_seconds.get() + added);
+    }
+    fn time_factor(&self) -> f32 {
+        let f = self.0.time_factor.get();
+        if f > 0.0 { f } else { 10.0 }
+    }
+    fn set_time_factor(&self, factor: f32) {
+        self.0.time_factor.set(factor.max(0.0));
+    }
+    fn sound_volume(&self) -> f32 {
+        self.0.sound_volume.get()
+    }
+    fn set_sound_volume(&self, volume: f32) {
+        self.0.sound_volume.set(volume.clamp(0.0, 1.0));
+    }
+    fn torch_enabled(&self) -> bool {
+        self.0.torch_on.get()
+    }
+    fn set_torch_enabled(&self, enabled: bool) {
+        self.0.torch_on.set(enabled);
+        self.0.asked_torch.set(Some(enabled));
+    }
+    fn set_weather_fx(&self, name: &str, _from_time: f32) -> bool {
+        let ok = !name.is_empty();
+        self.0.wfx_playing.set(ok);
+        if ok {
+            self.0
+                .asked_weather
+                .borrow_mut()
+                .push((name.to_owned(), false));
+        }
+        ok
+    }
+    fn stop_weather_fx(&self) {
+        self.0.wfx_playing.set(false);
+    }
+    fn is_wfx_playing(&self) -> bool {
+        self.0.wfx_playing.get()
+    }
 }
 
 /// The game's scripts running in the level being played or on its main menu.
@@ -333,6 +393,8 @@ fn make_front(world: &mut World, game: &str, game_dir: &Path, clock: Rc<GameCloc
         camera: RefCell::new(frame),
         sounds: SoundBoard::new(clock),
         script_log: Cell::new(script_log),
+        time_factor: Cell::new(10.0),
+        sound_volume: Cell::new(1.0),
         saves_dir: saves_dir_for(settings_path.as_deref(), game_dir, game),
         user_config: user_config_path(settings_path.as_deref(), game_dir, game),
         ..Front::default()
@@ -588,9 +650,10 @@ fn run_scripts(
     shell: Res<Shell>,
     paused: Option<Res<GamePaused>>,
     scripts: Option<NonSendMut<Scripts>>,
-    players: Query<(&Player, &Transform)>,
+    mut players: Query<(&mut Player, &mut Transform), Without<Camera3d>>,
     cameras: ViewQuery,
     mut environment: Option<ResMut<LevelEnvironment>>,
+    mut torch: Option<ResMut<PlayerTorch>>,
     mut input: ResMut<PlayerInput>,
 ) {
     let Some(mut scripts) = scripts else { return };
@@ -621,6 +684,13 @@ fn run_scripts(
         scripts.clock.advance(time.delta_secs());
         if let Some(environment) = environment.as_deref() {
             scripts.clock.set_time_of_day(environment.time());
+            scripts
+                .front
+                .time_factor
+                .set(environment.time_factor(&shell));
+        }
+        if let Some(torch) = torch.as_deref() {
+            scripts.front.torch_on.set(torch.is_on());
         }
         if scripts.actor
             && let Ok((player, place)) = players.single()
@@ -652,9 +722,36 @@ fn run_scripts(
         }
     }
 
+    if let Some(pos) = scripts.front.actor_teleport.take()
+        && let Ok((mut player, mut place)) = players.single_mut()
+    {
+        player.teleport(&mut place, pos);
+    }
+    if let Some(heading) = scripts.front.actor_heading.take()
+        && let Ok((mut player, _)) = players.single_mut()
+    {
+        player.set_heading(heading);
+    }
+    if let Some(torch_want) = scripts.front.asked_torch.take()
+        && let (Some(torch), Ok((player, _))) = (torch.as_deref_mut(), players.single())
+    {
+        torch.set_on(
+            &scripts.game_dir,
+            torch_want,
+            player.rules.yaw,
+            player.rules.pitch,
+        );
+        scripts.front.torch_on.set(torch.is_on());
+    }
+    let added_seconds = scripts.front.added_time_seconds.replace(0.0);
     // The scripts' weather manager drives the weather from here on.
     let asked: Vec<(String, bool)> = scripts.front.asked_weather.borrow_mut().drain(..).collect();
     if let Some(environment) = environment.as_deref_mut() {
+        if added_seconds > 0.0 {
+            let next_tod = (environment.time() + added_seconds).rem_euclid(86_400.0);
+            environment.set_time_of_day(next_tod);
+            scripts.clock.set_time_of_day(next_tod);
+        }
         for (weather, now) in asked {
             environment.set_script_weather(&weather, now);
         }

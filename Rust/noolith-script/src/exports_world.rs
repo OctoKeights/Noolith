@@ -1,0 +1,2432 @@
+//! World entities, physics, lamps, campfires, artefacts, helicopters, camera
+//! effectors, hits, and scripted monster actions exposed on `game_object` and
+//! `level`.
+
+use crate::alife::Arg;
+use crate::engine::{Core, LogLevel, SoundPlay};
+use crate::engine_class::{ClassBuilder, ScriptClass};
+use crate::exports::{QUIET, quiet};
+use crate::exports_objects::{ObjectHandle, this, this_core};
+use crate::ffi::*;
+use crate::game_object::{GameObject, ObjectRef};
+use crate::math::Fvector;
+use crate::server_objects::Kind;
+use crate::state::{Lua, Stack, Value};
+use noolith_data::cpp::{f64_to_i32, f64_to_u32};
+use noolith_data::ini::Ini;
+use std::collections::BTreeMap;
+use std::f32::consts::FRAC_PI_2;
+use std::ffi::c_int;
+
+/// Per-object runtime state for world props, zones, doors, helicopters, and
+/// scripted monster control.
+#[derive(Clone, Debug)]
+pub struct WorldObjectState {
+    /// Registry references `(function, object)` for `set_fastcall`.
+    pub fastcall: Option<(c_int, c_int)>,
+    pub anomaly_enabled: bool,
+    pub anomaly_power: f32,
+    pub level_changer_enabled: bool,
+    pub level_changer_invitation: String,
+    pub nonscript_usable: bool,
+    pub lamp_on: bool,
+    pub campfire_on: bool,
+    pub artefact_visible: bool,
+    pub artefact_path: Option<(String, u32, Fvector)>,
+    pub const_force: Option<(Fvector, f32, i32)>,
+    /// Active particle handles keyed by bone/slot name (`start_particles`).
+    pub particles: BTreeMap<String, u32>,
+    /// Hinged or sliding door angle (`0.0` closed .. `joint_limits.1` open).
+    pub door_angle: f32,
+    pub joint_limits: (f32, f32),
+    pub joint_max_force: f32,
+    pub joint_velocity: f32,
+    pub physics_fixed: bool,
+    pub physics_frozen: bool,
+    pub break_blocked: bool,
+    pub door_ignore_dynamics: bool,
+    pub door_open: bool,
+    pub door_locked_for_npc: bool,
+    pub door_registered_for_npc: bool,
+    /// Animated physics object playback (`bind_door_labx8`, `CPhysicObject`).
+    pub anim_speed: f32,
+    pub anim_time: f32,
+    pub cycle_anim: String,
+    pub bones_sound_playing: bool,
+    pub heli: Box<HelicopterState>,
+    // Monster & stalker script-control state.
+    pub script_controlled: bool,
+    pub script_name: String,
+    pub monster_actions: Vec<EntityAction>,
+    pub home: Option<MonsterHome>,
+    pub manual_invisibility: bool,
+    pub invisible: bool,
+    pub visibility_state: i32,
+    pub stand_sleep: bool,
+    pub override_animation: String,
+    pub alien_control: bool,
+    pub panic_threshold: f32,
+    pub actor_ignore: bool,
+    pub force_gravi_attack: bool,
+    pub force_anti_aim: bool,
+    pub sniper_fire_mode: bool,
+    pub visual_memory_enabled: bool,
+    pub hit_marks_disabled: bool,
+    pub death_time_ms: u32,
+    pub last_hit_who: u16,
+    pub last_hit_time: u32,
+    pub last_hit_dir: Fvector,
+}
+
+impl Default for WorldObjectState {
+    fn default() -> Self {
+        Self {
+            fastcall: None,
+            anomaly_enabled: true,
+            anomaly_power: 1.0,
+            level_changer_enabled: true,
+            level_changer_invitation: String::new(),
+            nonscript_usable: true,
+            lamp_on: true,
+            campfire_on: true,
+            artefact_visible: true,
+            artefact_path: None,
+            const_force: None,
+            particles: BTreeMap::new(),
+            door_angle: 0.0,
+            joint_limits: (0.0, FRAC_PI_2),
+            joint_max_force: 0.0,
+            joint_velocity: 0.0,
+            physics_fixed: true,
+            physics_frozen: false,
+            break_blocked: false,
+            door_ignore_dynamics: false,
+            door_open: false,
+            door_locked_for_npc: false,
+            door_registered_for_npc: false,
+            anim_speed: 0.0,
+            anim_time: 0.0,
+            cycle_anim: String::new(),
+            bones_sound_playing: false,
+            heli: Box::default(),
+            script_controlled: false,
+            script_name: String::new(),
+            monster_actions: Vec::new(),
+            home: None,
+            manual_invisibility: false,
+            invisible: false,
+            visibility_state: 2,
+            stand_sleep: false,
+            override_animation: String::new(),
+            alien_control: false,
+            panic_threshold: 0.0,
+            actor_ignore: false,
+            force_gravi_attack: false,
+            force_anti_aim: false,
+            sniper_fire_mode: false,
+            visual_memory_enabled: true,
+            hit_marks_disabled: false,
+            death_time_ms: 0,
+            last_hit_who: 0xFFFF,
+            last_hit_time: 0,
+            last_hit_dir: Fvector::default(),
+        }
+    }
+}
+
+/// `CHelicopter` flight, patrol, and combat state.
+#[derive(Clone, Debug)]
+pub struct HelicopterState {
+    pub health: f32,
+    pub state: i32,
+    pub velocity: Fvector,
+    pub max_velocity: f32,
+    pub speed_in_dest_point: f32,
+    pub linear_acc_fw: f32,
+    pub linear_acc_bw: f32,
+    pub dest_position: Option<Fvector>,
+    pub look_point: Option<Fvector>,
+    pub patrol_path: String,
+    pub round_center: Option<(Fvector, f32, bool)>,
+    pub enemy_id: u16,
+    pub enemy_pos: Option<Fvector>,
+    pub lighting: bool,
+    pub engine_sound: bool,
+    pub flame: bool,
+    pub exploded: bool,
+    pub immortal: bool,
+    pub use_fire_trail: bool,
+    pub fire_trail_length: f32,
+    pub use_rocket_on_attack: bool,
+    pub use_mgun_on_attack: bool,
+    pub min_mgun_dist: f32,
+    pub max_mgun_dist: f32,
+    pub min_rocket_dist: f32,
+    pub max_rocket_dist: f32,
+    pub time_between_rocket_attack: f32,
+    pub syncronize_rocket: bool,
+    pub barrel_dir_tolerance: f32,
+}
+
+impl Default for HelicopterState {
+    fn default() -> Self {
+        Self {
+            health: 1.0,
+            state: 0,
+            velocity: Fvector::default(),
+            max_velocity: 30.0,
+            speed_in_dest_point: 0.0,
+            linear_acc_fw: 6.0,
+            linear_acc_bw: 4.0,
+            dest_position: None,
+            look_point: None,
+            patrol_path: String::new(),
+            round_center: None,
+            enemy_id: 0xFFFF,
+            enemy_pos: None,
+            lighting: false,
+            engine_sound: true,
+            flame: false,
+            exploded: false,
+            immortal: false,
+            use_fire_trail: false,
+            fire_trail_length: 0.0,
+            use_rocket_on_attack: true,
+            use_mgun_on_attack: true,
+            min_mgun_dist: 15.0,
+            max_mgun_dist: 150.0,
+            min_rocket_dist: 30.0,
+            max_rocket_dist: 200.0,
+            time_between_rocket_attack: 2500.0,
+            syncronize_rocket: false,
+            barrel_dir_tolerance: 2.0,
+        }
+    }
+}
+
+/// `CMonsterHome` parameters (`set_home`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct MonsterHome {
+    pub path: String,
+    pub min_radius: f32,
+    pub max_radius: f32,
+    pub aggressive: bool,
+    pub middle_radius: f32,
+}
+
+/// Active camera (`.anm`) and complex (`postprocess.ltx`) effectors.
+#[derive(Default)]
+pub struct EffectorStore {
+    pub cam: BTreeMap<i32, CamEffector>,
+    pub complex: BTreeMap<i32, ComplexEffector>,
+}
+
+#[derive(Clone, Debug)]
+pub struct CamEffector {
+    pub file: String,
+    pub looped: bool,
+    pub remaining_s: f32,
+    pub callback: String,
+    pub global_cam: bool,
+    pub fov: f32,
+}
+
+#[derive(Clone, Debug)]
+pub struct ComplexEffector {
+    pub pp_id: Option<i32>,
+    pub cam_id: Option<i32>,
+    pub sound_handle: u32,
+}
+
+// ---- Wrapper handle classes ----
+
+#[derive(Clone)]
+pub struct CampfireHandle(pub ObjectRef);
+impl ScriptClass for CampfireHandle {}
+
+#[derive(Clone)]
+pub struct ArtefactHandle(pub ObjectRef);
+impl ScriptClass for ArtefactHandle {}
+
+#[derive(Clone)]
+pub struct HangingLampHandle(pub ObjectRef);
+impl ScriptClass for HangingLampHandle {}
+
+#[derive(Clone)]
+pub struct PhysicsShellHandle(pub ObjectRef);
+impl ScriptClass for PhysicsShellHandle {}
+
+#[derive(Clone)]
+pub struct PhysicsElementHandle(pub ObjectRef);
+impl ScriptClass for PhysicsElementHandle {}
+
+#[derive(Clone)]
+pub struct PhysicsJointHandle(pub ObjectRef);
+impl ScriptClass for PhysicsJointHandle {}
+
+#[derive(Clone)]
+pub struct PhysicObjectHandle(pub ObjectRef);
+impl ScriptClass for PhysicObjectHandle {}
+
+#[derive(Clone)]
+pub struct HelicopterHandle(pub ObjectRef);
+impl ScriptClass for HelicopterHandle {}
+
+/// `cover_point` (`CCoverPoint`).
+#[derive(Clone, Debug, Default)]
+pub struct CoverPoint {
+    pub position: Fvector,
+    pub level_vertex_id: u32,
+    pub smart_cover: bool,
+}
+impl ScriptClass for CoverPoint {}
+
+/// `hit` (`SHit` / `CScriptHit`).
+#[derive(Clone, Default)]
+pub struct ScriptHit {
+    pub power: f32,
+    pub direction: Fvector,
+    pub draftsman: Option<ObjectRef>,
+    pub bone_name: String,
+    pub impulse: f32,
+    pub hit_type: i32,
+}
+impl ScriptClass for ScriptHit {}
+
+/// `move` (`CScriptMovementAction`).
+#[derive(Clone, Debug, Default)]
+pub struct MoveAction {
+    pub move_type: i32,
+    pub patrol_path: String,
+    pub dest_position: Option<Fvector>,
+    pub speed: f32,
+}
+impl ScriptClass for MoveAction {}
+
+/// `anim` (`CScriptAnimationAction`).
+#[derive(Clone, Debug, Default)]
+pub struct AnimAction {
+    pub anim_name: String,
+    pub anim_type: i32,
+}
+impl ScriptClass for AnimAction {}
+
+/// `look` (`CScriptWatchAction`).
+#[derive(Clone, Debug, Default)]
+pub struct LookAction {
+    pub sight_type: i32,
+    pub direction: Fvector,
+    pub target_id: u16,
+}
+impl ScriptClass for LookAction {}
+
+/// `object` (`CScriptObjectAction`).
+#[derive(Clone, Debug, Default)]
+pub struct ObjectItemAction {
+    pub action_type: i32,
+    pub item_name: String,
+}
+impl ScriptClass for ObjectItemAction {}
+
+/// `cond` (`CScriptActionCondition`).
+#[derive(Clone, Debug, Default)]
+pub struct ActionCond {
+    pub flags: i32,
+    pub duration_ms: f64,
+}
+impl ScriptClass for ActionCond {}
+
+/// `act` (`CScriptMonsterAction`).
+#[derive(Clone, Debug, Default)]
+pub struct MonsterAct {
+    pub act_type: i32,
+    pub target_id: u16,
+}
+impl ScriptClass for MonsterAct {}
+
+/// `particle` (`CScriptParticleAction`).
+#[derive(Clone, Debug, Default)]
+pub struct ParticleAction {
+    pub name: String,
+    pub bone: String,
+    pub looped: bool,
+}
+impl ScriptClass for ParticleAction {}
+
+/// `sound` (`CScriptSoundAction`).
+#[derive(Clone, Debug, Default)]
+pub struct SoundAction {
+    pub name: String,
+    pub bone: String,
+}
+impl ScriptClass for SoundAction {}
+
+/// `entity_action` (`CScriptEntityAction`).
+#[derive(Clone, Debug, Default)]
+pub struct EntityAction {
+    pub movement: Option<MoveAction>,
+    pub animation: Option<AnimAction>,
+    pub watch: Option<LookAction>,
+    pub object_action: Option<ObjectItemAction>,
+    pub monster_act: Option<MonsterAct>,
+    pub particle: Option<ParticleAction>,
+    pub sound: Option<SoundAction>,
+    pub condition: Option<ActionCond>,
+    pub started_ms: u32,
+    pub completed: bool,
+}
+impl ScriptClass for EntityAction {}
+
+fn q<T>(_: T) -> String {
+    QUIET.to_string()
+}
+
+fn int(stack: &Stack, index: i32) -> i32 {
+    f64_to_i32(stack.number_lenient(index))
+}
+
+fn number(stack: &mut Stack, value: f64) -> Result<i32, String> {
+    stack.push_number(value);
+    Ok(1)
+}
+
+fn boolean(stack: &mut Stack, value: bool) -> Result<i32, String> {
+    stack.push_bool(value);
+    Ok(1)
+}
+
+fn text(stack: &mut Stack, value: &str) -> Result<i32, String> {
+    stack.push(&Value::Str(value.to_string()));
+    Ok(1)
+}
+
+fn nil(stack: &mut Stack) -> Result<i32, String> {
+    stack.push(&Value::Nil);
+    Ok(1)
+}
+
+fn nothing(_: &mut Stack) -> Result<i32, String> {
+    Ok(0)
+}
+
+macro_rules! f {
+    ($body:expr_2021) => {
+        (|s: &mut Stack| -> Result<i32, String> {
+            let body: fn(&mut Stack) -> Result<i32, String> = $body;
+            quiet(body(s))
+        }) as crate::state::RustFunction
+    };
+}
+
+fn read<R>(stack: &Stack, f: impl FnOnce(&GameObject) -> R) -> Result<R, String> {
+    let object = this(stack)?;
+    let object = object.try_borrow().map_err(q)?;
+    Ok(f(&object))
+}
+
+fn write(stack: &Stack, f: impl FnOnce(&mut GameObject)) -> Result<i32, String> {
+    let object = this(stack)?;
+    let mut object = object.try_borrow_mut().map_err(q)?;
+    f(&mut object);
+    Ok(0)
+}
+
+fn object_arg(stack: &Stack, index: i32) -> Option<ObjectRef> {
+    stack.with(index, |h: &ObjectHandle| h.0.clone()).ok()
+}
+
+// ---- Lifecycle & per-frame simulation hooks ----
+
+impl Core {
+    /// Drops any fastcall and world particles held on `object`.
+    pub(crate) fn clear_world_state(&self, object: &ObjectRef) {
+        let (fastcall, particles) = {
+            let mut o = object.borrow_mut();
+            (
+                o.world.fastcall.take(),
+                std::mem::take(&mut o.world.particles),
+            )
+        };
+        if let Some((fn_ref, obj_ref)) = fastcall {
+            let l = self.state();
+            // SAFETY: references created in this engine's Lua registry.
+            unsafe {
+                luaL_unref(l, LUA_REGISTRYINDEX, fn_ref);
+                if obj_ref != LUA_NOREF {
+                    luaL_unref(l, LUA_REGISTRYINDEX, obj_ref);
+                }
+            }
+        }
+        for (_, handle) in particles {
+            if handle != 0 {
+                self.host().stop_particles(handle, false);
+                self.host().remove_particles(handle);
+            }
+        }
+    }
+
+    /// Steps door joints, Lab X8 door animations, fastcalls, and camera
+    /// effectors for `delta_ms`.
+    pub(crate) fn update_world_objects(&self, delta_ms: u32) {
+        let dt = (delta_ms as f32 / 1000.0).clamp(0.0, 0.25);
+        let objects: Vec<ObjectRef> = self.objects.borrow().values().cloned().collect();
+        for object in &objects {
+            if dt > 0.0
+                && let Ok(mut o) = object.try_borrow_mut()
+            {
+                if !o.world.physics_frozen && o.world.joint_max_force > 0.0 {
+                    let (lo, hi) = o.world.joint_limits;
+                    // In X-Ray ODE (`ph_door.script`), negative velocity opens toward `hi_limits`
+                    // and positive velocity closes toward `low_limits`.
+                    let delta = -o.world.joint_velocity * dt;
+                    if delta != 0.0 {
+                        o.world.door_angle = (o.world.door_angle + delta).clamp(lo, hi);
+                    }
+                }
+                if o.world.anim_speed != 0.0 {
+                    o.world.anim_time =
+                        (o.world.anim_time + o.world.anim_speed * dt).clamp(0.0, 5.0);
+                }
+                // Keep moving particles attached to the object's position.
+                let pos = o.desc.position;
+                for &handle in o.world.particles.values() {
+                    if handle != 0 {
+                        self.host().move_particles(handle, pos);
+                    }
+                }
+            }
+            let fastcall = object.try_borrow().ok().and_then(|o| o.world.fastcall);
+            if let Some((fn_ref, obj_ref)) = fastcall {
+                let l = self.state();
+                // SAFETY: `l` is the engine's state; `fn_ref` and `obj_ref` are live registry refs.
+                let finished = unsafe {
+                    let top = lua_gettop(l);
+                    lua_pushcclosure(l, crate::engine::traceback, 0);
+                    lua_rawgeti(l, LUA_REGISTRYINDEX, fn_ref);
+                    let argc = if obj_ref != LUA_NOREF {
+                        lua_rawgeti(l, LUA_REGISTRYINDEX, obj_ref);
+                        1
+                    } else {
+                        self.push_game_object(object);
+                        1
+                    };
+                    let done = if lua_pcall(l, argc, 1, top + 1) != 0 {
+                        let error = Stack { l }.string_lenient(-1);
+                        self.log(
+                            LogLevel::Error,
+                            &format!("The fastcall of {}: {error}", object.borrow().desc.name),
+                        );
+                        true
+                    } else {
+                        lua_toboolean(l, -1) != 0
+                    };
+                    lua_settop(l, top);
+                    done
+                };
+                if finished
+                    && let Ok(mut o) = object.try_borrow_mut()
+                    && o.world.fastcall == Some((fn_ref, obj_ref))
+                {
+                    o.world.fastcall = None;
+                    let l = self.state();
+                    // SAFETY: releasing the registry references removed above.
+                    unsafe {
+                        luaL_unref(l, LUA_REGISTRYINDEX, fn_ref);
+                        if obj_ref != LUA_NOREF {
+                            luaL_unref(l, LUA_REGISTRYINDEX, obj_ref);
+                        }
+                    }
+                }
+            }
+        }
+        self.update_cam_effectors(dt);
+    }
+
+    pub fn add_cam_effector(
+        &self,
+        id: i32,
+        file: &str,
+        looped: bool,
+        callback: &str,
+        global_cam: bool,
+        fov: f32,
+    ) {
+        let duration = 1.5;
+        self.cam_effectors.borrow_mut().cam.insert(
+            id,
+            CamEffector {
+                file: file.to_string(),
+                looped,
+                remaining_s: duration,
+                callback: callback.to_string(),
+                global_cam,
+                fov,
+            },
+        );
+    }
+
+    pub fn remove_cam_effector(&self, id: i32) {
+        self.cam_effectors.borrow_mut().cam.remove(&id);
+    }
+
+    pub fn add_complex_effector(&self, section: &str, id: i32, factor: f32) {
+        self.remove_complex_effector(id);
+        let (pp_file, pp_cyclic, cam_file, cam_cyclic, snd_names) = {
+            let sys = self.system_ini();
+            let sys = sys.borrow();
+            if !sys.section_exist(section) {
+                return;
+            }
+            let pp_file = sys.read_string(section, "pp_eff_name").map(str::to_string);
+            let pp_cyclic = sys
+                .read_string(section, "pp_eff_cyclic")
+                .is_some_and(Ini::is_bool);
+            let cam_file = sys.read_string(section, "cam_eff_name").map(str::to_string);
+            let cam_cyclic = sys
+                .read_string(section, "cam_eff_cyclic")
+                .is_some_and(Ini::is_bool);
+            let snd = sys.read_string(section, "snd").map(str::to_string);
+            (pp_file, pp_cyclic, cam_file, cam_cyclic, snd)
+        };
+        let mut entry = ComplexEffector {
+            pp_id: None,
+            cam_id: None,
+            sound_handle: 0,
+        };
+        if let Some(file) = pp_file.filter(|f| !f.is_empty()) {
+            self.add_post_effector(id, &file, pp_cyclic);
+            self.host().post_process_effector(id, &file, pp_cyclic);
+            if let Ok(mut effectors) = self.post_effectors.try_borrow_mut() {
+                effectors
+                    .playing
+                    .set_current_factor(id, factor.clamp(0.0, 1.0));
+            }
+            entry.pp_id = Some(id);
+        }
+        if let Some(file) = cam_file.filter(|f| !f.is_empty()) {
+            self.add_cam_effector(id, &file, cam_cyclic, "", false, 0.0);
+            entry.cam_id = Some(id);
+        }
+        if let Some(snd) = snd_names.filter(|s| !s.is_empty()) {
+            let first = snd.split(',').next().unwrap_or("").trim();
+            if !first.is_empty() {
+                entry.sound_handle = self.host().start_sound(&SoundPlay {
+                    name: first.to_string(),
+                    volume: factor.clamp(0.0, 1.0),
+                    ..SoundPlay::default()
+                });
+            }
+        }
+        self.cam_effectors.borrow_mut().complex.insert(id, entry);
+    }
+
+    pub fn remove_complex_effector(&self, id: i32) {
+        let removed = self.cam_effectors.borrow_mut().complex.remove(&id);
+        if let Some(entry) = removed {
+            if let Some(pp_id) = entry.pp_id {
+                let stopped = self
+                    .post_effectors
+                    .try_borrow_mut()
+                    .is_ok_and(|mut e| e.playing.stop(pp_id, 1.0));
+                if stopped {
+                    self.host().post_process_effector(pp_id, "", false);
+                }
+            }
+            if let Some(cam_id) = entry.cam_id {
+                self.remove_cam_effector(cam_id);
+            }
+            if entry.sound_handle != 0 {
+                self.host().stop_sound(entry.sound_handle, true);
+            }
+        }
+    }
+
+    fn update_cam_effectors(&self, dt: f32) {
+        if dt <= 0.0 {
+            return;
+        }
+        let mut callbacks = Vec::new();
+        {
+            let Ok(mut store) = self.cam_effectors.try_borrow_mut() else {
+                return;
+            };
+            let mut finished = Vec::new();
+            for (&id, eff) in &mut store.cam {
+                if !eff.looped {
+                    eff.remaining_s -= dt;
+                    if eff.remaining_s <= 0.0 {
+                        finished.push(id);
+                        if !eff.callback.is_empty() {
+                            callbacks.push(eff.callback.clone());
+                        }
+                    }
+                }
+            }
+            for id in finished {
+                store.cam.remove(&id);
+            }
+        }
+        for cb in callbacks {
+            if let Err(error) = self.call_function(&cb) {
+                self.log(
+                    LogLevel::Error,
+                    &format!("cam_effector callback {cb}: {error}"),
+                );
+            }
+        }
+    }
+}
+
+// ---- `game_object` methods ----
+
+fn set_fastcall(stack: &mut Stack) -> Result<i32, String> {
+    let (core, object) = this_core(stack)?;
+    let l = stack.l;
+    // SAFETY: `l` is the live Lua state of this call.
+    let next = unsafe {
+        if !lua_isfunction(l, 2) {
+            None
+        } else {
+            lua_pushvalue(l, 2);
+            let fn_ref = luaL_ref(l, LUA_REGISTRYINDEX);
+            let obj_ref = if stack.top() >= 3 && !lua_isnil(l, 3) {
+                lua_pushvalue(l, 3);
+                luaL_ref(l, LUA_REGISTRYINDEX)
+            } else {
+                LUA_NOREF
+            };
+            Some((fn_ref, obj_ref))
+        }
+    };
+    let prev = object
+        .try_borrow_mut()
+        .map_err(q)?
+        .world
+        .fastcall
+        .replace_or(next);
+    if let Some((fn_ref, obj_ref)) = prev {
+        let l = core.state();
+        // SAFETY: releasing previous registry references owned by `object`.
+        unsafe {
+            luaL_unref(l, LUA_REGISTRYINDEX, fn_ref);
+            if obj_ref != LUA_NOREF {
+                luaL_unref(l, LUA_REGISTRYINDEX, obj_ref);
+            }
+        }
+    }
+    Ok(0)
+}
+
+trait OptionReplaceExt<T> {
+    fn replace_or(&mut self, next: Option<T>) -> Option<T>;
+}
+
+impl<T> OptionReplaceExt<T> for Option<T> {
+    fn replace_or(&mut self, next: Option<T>) -> Option<T> {
+        std::mem::replace(self, next)
+    }
+}
+
+fn apply_hit(stack: &mut Stack) -> Result<i32, String> {
+    let (core, victim) = this_core(stack)?;
+    let h = stack.get::<ScriptHit>(2).map_err(q)?;
+    let (victim_id, invulnerable) = {
+        let mut v = victim.try_borrow_mut().map_err(q)?;
+        let who_id = h
+            .draftsman
+            .as_ref()
+            .and_then(|d| d.try_borrow().ok().map(|o| o.desc.id))
+            .unwrap_or(0xFFFF);
+        v.world.last_hit_who = who_id;
+        v.world.last_hit_time = core.host().time_global();
+        v.world.last_hit_dir = h.direction;
+        (v.desc.id, v.invulnerable)
+    };
+    let who_obj = h.draftsman.clone();
+    let hit_dir = h.direction;
+    let push_dir = || {
+        let _ = Stack { l: core.state() }.push_object(hit_dir);
+    };
+    let hit_cb = core.script_callback_id("hit");
+    if hit_cb >= 0 && victim.try_borrow().is_ok_and(|o| o.has_callback(hit_cb)) {
+        core.object_callback(
+            &victim,
+            hit_cb,
+            &[
+                Arg::GameObject(Some(&victim)),
+                Arg::Number(f64::from(h.power)),
+                Arg::Push(&push_dir),
+                Arg::GameObject(who_obj.as_ref()),
+                Arg::Number(0.0),
+            ],
+        );
+    }
+    if invulnerable || h.power <= 0.0 {
+        return Ok(0);
+    }
+    if victim_id == 0 {
+        if let Some(player) = core.game_actor() {
+            let mut p = player.borrow_mut();
+            p.condition.health = (p.condition.health - h.power).clamp(0.0, 1.0);
+        }
+        return Ok(0);
+    }
+    if let Some(alife) = core.alife()
+        && let Some(server) = alife.object(victim_id)
+    {
+        let (is_creature, next_health) = {
+            let s = server.borrow();
+            (s.kind.is(Kind::Creature), s.health - h.power)
+        };
+        if is_creature {
+            if next_health <= 0.0 {
+                let killer_id = who_obj
+                    .as_ref()
+                    .and_then(|d| d.try_borrow().ok().map(|o| o.desc.id))
+                    .unwrap_or(0xFFFF);
+                if let Ok(mut v) = victim.try_borrow_mut() {
+                    v.world.death_time_ms = core.host().time_global();
+                }
+                core.alife_died(victim_id, killer_id);
+            } else {
+                alife.set_health(victim_id, next_health);
+            }
+        }
+    }
+    Ok(0)
+}
+
+fn kill_object(stack: &mut Stack) -> Result<i32, String> {
+    let (core, victim) = this_core(stack)?;
+    let victim_id = victim.try_borrow().map_err(q)?.desc.id;
+    let killer_id = object_arg(stack, 2)
+        .and_then(|d| d.try_borrow().ok().map(|o| o.desc.id))
+        .unwrap_or(victim_id);
+    if let Ok(mut v) = victim.try_borrow_mut() {
+        v.world.death_time_ms = core.host().time_global();
+    }
+    if victim_id == 0
+        && let Some(player) = core.game_actor()
+    {
+        player.borrow_mut().condition.health = 0.0;
+    }
+    core.alife_died(victim_id, killer_id);
+    Ok(0)
+}
+
+fn bone_position(stack: &mut Stack) -> Result<i32, String> {
+    let object = this(stack)?;
+    let bone = stack.string_lenient(2);
+    let mut pos = object.try_borrow().map_err(q)?.position();
+    let lower = bone.to_ascii_lowercase();
+    if lower.contains("head") || lower.contains("eye") {
+        pos.y += 1.6;
+    } else if lower.contains("spine") || lower.contains("pelvis") || lower.contains("torso") {
+        pos.y += 1.0;
+    }
+    stack.push_object(pos)?;
+    Ok(1)
+}
+
+fn best_cover(stack: &mut Stack) -> Result<i32, String> {
+    let (core, _) = this_core(stack)?;
+    let self_pos = stack.get::<Fvector>(2).map_err(q)?;
+    let enemy_pos = stack.get::<Fvector>(3).unwrap_or(self_pos);
+    let radius = stack.number_lenient(4).max(1.0) as f32;
+    let min_dist = stack.number_lenient(5).max(0.0) as f32;
+    let level_name = core.level_name();
+    if level_name.is_empty() {
+        return nil(stack);
+    }
+    let found = core
+        .graphs()
+        .borrow_mut()
+        .level(&level_name)
+        .and_then(|graph| {
+            let mut dir = self_pos - enemy_pos;
+            if dir.square_magnitude() < 1e-4 {
+                dir = Fvector::new(0.0, 0.0, 1.0);
+            } else {
+                dir = dir.normalize();
+            }
+            let dist = radius.min(min_dist.max(4.0));
+            let target = self_pos.mad(dir, dist * 0.5);
+            let vid = graph.vertex_near(&[target.x, target.y, target.z]);
+            graph.valid_vertex_id(vid).then(|| {
+                let p = graph.position(vid);
+                CoverPoint {
+                    position: Fvector::new(p[0], p[1], p[2]),
+                    level_vertex_id: vid,
+                    smart_cover: false,
+                }
+            })
+        });
+    match found {
+        Some(cover) => {
+            stack.push_object(cover)?;
+            Ok(1)
+        }
+        None => nil(stack),
+    }
+}
+
+pub(crate) fn add_world(class: ClassBuilder<'_, ObjectHandle>) -> ClassBuilder<'_, ObjectHandle> {
+    class
+        .function(
+            "fov",
+            f!(|s| {
+                let (core, _) = this_core(s)?;
+                number(s, f64::from(core.host().frame().fov))
+            }),
+        )
+        .function(
+            "set_actor_position",
+            f!(|s| {
+                let (core, object) = this_core(s)?;
+                let pos = s.get::<Fvector>(2).map_err(q)?;
+                let p = [pos.x, pos.y, pos.z];
+                object.try_borrow_mut().map_err(q)?.desc.position = p;
+                if let Some(actor) = core.alife().and_then(|alife| alife.actor()) {
+                    actor.borrow_mut().position = pos;
+                }
+                if let Some(player) = core.game_actor() {
+                    player.borrow_mut().position = p;
+                }
+                core.host().set_actor_position(p);
+                Ok(0)
+            }),
+        )
+        .function(
+            "set_actor_direction",
+            f!(|s| {
+                let (core, object) = this_core(s)?;
+                // CoP passes `-patrol(way):point(0):sub(actor_pos):getH()` (heading in radians).
+                let dir_arg = s.number_lenient(2) as f32;
+                let heading = -dir_arg;
+                let dir = [-heading.sin(), 0.0, heading.cos()];
+                object.try_borrow_mut().map_err(q)?.desc.direction = dir;
+                if let Some(actor) = core.alife().and_then(|alife| alife.actor()) {
+                    let mut a = actor.borrow_mut();
+                    a.torso.x = heading;
+                    a.angle.y = heading;
+                }
+                if let Some(player) = core.game_actor() {
+                    player.borrow_mut().heading = heading;
+                }
+                core.host().set_actor_direction(heading);
+                Ok(0)
+            }),
+        )
+        .function(
+            "night_vision_enabled",
+            f!(|s| {
+                let (core, _) = this_core(s)?;
+                let on = core.post_effectors.borrow().night_vision;
+                boolean(s, on)
+            }),
+        )
+        .function(
+            "enable_night_vision",
+            f!(|s| {
+                let (core, _) = this_core(s)?;
+                let want = s.boolean(2);
+                if core.post_effectors.borrow().night_vision != want {
+                    core.switch_night_vision();
+                }
+                Ok(0)
+            }),
+        )
+        .function(
+            "torch_enabled",
+            f!(|s| {
+                let (core, _) = this_core(s)?;
+                boolean(s, core.host().torch_enabled())
+            }),
+        )
+        .function(
+            "enable_torch",
+            f!(|s| {
+                let (core, _) = this_core(s)?;
+                core.host().set_torch_enabled(s.boolean(2));
+                Ok(0)
+            }),
+        )
+        .function(
+            "disable_hit_marks",
+            f!(|s| {
+                if s.top() >= 2 {
+                    let v = s.boolean(2);
+                    write(s, |o| o.world.hit_marks_disabled = v)
+                } else {
+                    boolean(s, read(s, |o| o.world.hit_marks_disabled)?)
+                }
+            }),
+        )
+        .function(
+            "enable_anomaly",
+            f!(|s| write(s, |o| o.world.anomaly_enabled = true)),
+        )
+        .function(
+            "disable_anomaly",
+            f!(|s| write(s, |o| o.world.anomaly_enabled = false)),
+        )
+        .function(
+            "get_anomaly_power",
+            f!(|s| number(s, f64::from(read(s, |o| o.world.anomaly_power)?))),
+        )
+        .function(
+            "set_anomaly_power",
+            f!(|s| {
+                let p = s.number_lenient(2) as f32;
+                write(s, |o| o.world.anomaly_power = p)
+            }),
+        )
+        .function(
+            "enable_level_changer",
+            f!(|s| {
+                let v = s.boolean(2);
+                write(s, |o| o.world.level_changer_enabled = v)
+            }),
+        )
+        .function(
+            "is_level_changer_enabled",
+            f!(|s| boolean(s, read(s, |o| o.world.level_changer_enabled)?)),
+        )
+        .function(
+            "set_level_changer_invitation",
+            f!(|s| {
+                let inv = s.string_lenient(2);
+                write(s, |o| o.world.level_changer_invitation = inv)
+            }),
+        )
+        .function(
+            "set_nonscript_usable",
+            f!(|s| {
+                let v = s.boolean(2);
+                write(s, |o| o.world.nonscript_usable = v)
+            }),
+        )
+        .function(
+            "play_cycle",
+            f!(|s| {
+                let anim = s.string_lenient(2);
+                write(s, |o| o.world.cycle_anim = anim)
+            }),
+        )
+        .function("set_fastcall", f!(set_fastcall))
+        .function(
+            "set_const_force",
+            f!(|s| {
+                let dir = s.get::<Fvector>(2).unwrap_or_default();
+                let force = s.number_lenient(3) as f32;
+                let time_ms = int(s, 4);
+                write(s, |o| o.world.const_force = Some((dir, force, time_ms)))
+            }),
+        )
+        .function(
+            "start_particles",
+            f!(|s| {
+                let (core, object) = this_core(s)?;
+                let name = s.string_lenient(2);
+                let bone = s.string_lenient(3);
+                let (pos, prev) = {
+                    let mut o = object.try_borrow_mut().map_err(q)?;
+                    let pos = o.desc.position;
+                    let handle = core.host().start_particles(&name, pos);
+                    let prev = o.world.particles.insert(bone, handle);
+                    (pos, prev)
+                };
+                let _ = pos;
+                if let Some(old) = prev.filter(|&h| h != 0) {
+                    core.host().stop_particles(old, true);
+                    core.host().remove_particles(old);
+                }
+                Ok(0)
+            }),
+        )
+        .function(
+            "stop_particles",
+            f!(|s| {
+                let (core, object) = this_core(s)?;
+                let bone = s.string_lenient(3);
+                let old = object
+                    .try_borrow_mut()
+                    .map_err(q)?
+                    .world
+                    .particles
+                    .remove(&bone);
+                if let Some(handle) = old.filter(|&h| h != 0) {
+                    core.host().stop_particles(handle, true);
+                    core.host().remove_particles(handle);
+                }
+                Ok(0)
+            }),
+        )
+        .function(
+            "get_campfire",
+            f!(|s| {
+                let object = this(s)?;
+                s.push_object(CampfireHandle(object))?;
+                Ok(1)
+            }),
+        )
+        .function(
+            "get_artefact",
+            f!(|s| {
+                let object = this(s)?;
+                s.push_object(ArtefactHandle(object))?;
+                Ok(1)
+            }),
+        )
+        .function(
+            "get_hanging_lamp",
+            f!(|s| {
+                let object = this(s)?;
+                s.push_object(HangingLampHandle(object))?;
+                Ok(1)
+            }),
+        )
+        .function(
+            "get_physics_shell",
+            f!(|s| {
+                let object = this(s)?;
+                s.push_object(PhysicsShellHandle(object))?;
+                Ok(1)
+            }),
+        )
+        .function(
+            "get_physics_object",
+            f!(|s| {
+                let object = this(s)?;
+                s.push_object(PhysicObjectHandle(object))?;
+                Ok(1)
+            }),
+        )
+        .function(
+            "get_helicopter",
+            f!(|s| {
+                let object = this(s)?;
+                s.push_object(HelicopterHandle(object))?;
+                Ok(1)
+            }),
+        )
+        // Doors (`ph_door`, `bind_door_labx8`).
+        .function(
+            "on_door_is_closed",
+            f!(|s| write(s, |o| o.world.door_open = false)),
+        )
+        .function(
+            "on_door_is_open",
+            f!(|s| write(s, |o| o.world.door_open = true)),
+        )
+        .function(
+            "register_door_for_npc",
+            f!(|s| write(s, |o| o.world.door_registered_for_npc = true)),
+        )
+        .function(
+            "unregister_door_for_npc",
+            f!(|s| write(s, |o| o.world.door_registered_for_npc = false)),
+        )
+        .function(
+            "lock_door_for_npc",
+            f!(|s| write(s, |o| o.world.door_locked_for_npc = true)),
+        )
+        .function(
+            "unlock_door_for_npc",
+            f!(|s| write(s, |o| o.world.door_locked_for_npc = false)),
+        )
+        .function(
+            "is_door_locked_for_npc",
+            f!(|s| boolean(s, read(s, |o| o.world.door_locked_for_npc)?)),
+        )
+        .function("is_door_blocked_by_npc", |s| boolean(s, false))
+        // Combat, damage, death & bones.
+        .function("hit", f!(apply_hit))
+        .function("kill", f!(kill_object))
+        .function(
+            "explode",
+            f!(|s| {
+                let (core, object) = this_core(s)?;
+                let id = object.try_borrow().map_err(q)?.desc.id;
+                object.try_borrow_mut().map_err(q)?.dead = true;
+                if let Some(alife) = core.alife()
+                    && let Some(server) = alife.object(id)
+                {
+                    alife.release(core, &server);
+                }
+                Ok(0)
+            }),
+        )
+        .function(
+            "death_time",
+            f!(|s| number(s, f64::from(read(s, |o| o.world.death_time_ms)?))),
+        )
+        .function("bone_position", f!(bone_position))
+        .function("get_bone_id", |s| number(s, 0.0))
+        .function("best_cover", f!(best_cover))
+        .function("find_best_cover", f!(best_cover))
+        .function(
+            "set_visual_name",
+            f!(|s| {
+                let (core, object) = this_core(s)?;
+                let name = s.string_lenient(2);
+                let id = object.try_borrow().map_err(q)?.desc.id;
+                if let Some(server) = core.alife().and_then(|alife| alife.object(id)) {
+                    server.borrow_mut().visual_name = name;
+                }
+                Ok(0)
+            }),
+        )
+        .function(
+            "profile_name",
+            f!(|s| {
+                let (core, object) = this_core(s)?;
+                let id = object.try_borrow().map_err(q)?.desc.id;
+                let profile = core
+                    .alife()
+                    .and_then(|alife| alife.object(id))
+                    .map_or_else(String::new, |srv| {
+                        srv.borrow().trader.character_profile.clone()
+                    });
+                text(s, &profile)
+            }),
+        )
+        .function(
+            "force_set_goodwill",
+            f!(|s| {
+                let (core, object) = this_core(s)?;
+                let goodwill = int(s, 2);
+                let to = match object_arg(s, 3) {
+                    Some(who) => who.try_borrow().map_err(q)?.desc.id,
+                    None => int(s, 3) as u16,
+                };
+                if let Some(alife) = core.alife() {
+                    let id = object.try_borrow().map_err(q)?.desc.id;
+                    let community = alife.community_of(id);
+                    let relation = alife.with_communities(core, |table| {
+                        table.relation(community, alife.community_of(to))
+                    });
+                    alife.set_goodwill(
+                        core,
+                        id,
+                        to,
+                        goodwill
+                            .wrapping_sub(alife.community_goodwill(community, to))
+                            .wrapping_sub(relation),
+                    );
+                }
+                Ok(0)
+            }),
+        )
+        .function("set_trader_global_anim", nothing)
+        .function("set_trader_head_anim", nothing)
+        .function("set_trader_sound", nothing)
+        // Scripted monster / entity control (`mob_walker`, `mob_home`, `mob_jump`, etc.).
+        .function(
+            "script",
+            f!(|s| {
+                let on = s.boolean(2);
+                let name = if on {
+                    s.string_lenient(3)
+                } else {
+                    String::new()
+                };
+                write(s, |o| {
+                    o.world.script_controlled = on;
+                    o.world.script_name = name;
+                    if !on {
+                        o.world.monster_actions.clear();
+                    }
+                })
+            }),
+        )
+        .function(
+            "get_script",
+            f!(|s| boolean(s, read(s, |o| o.world.script_controlled)?)),
+        )
+        .function(
+            "get_script_name",
+            f!(|s| text(s, &read(s, |o| o.world.script_name.clone())?)),
+        )
+        .function(
+            "command",
+            f!(|s| {
+                let (core, object) = this_core(s)?;
+                let mut act = s.get::<EntityAction>(2).unwrap_or_default();
+                act.started_ms = core.host().time_global();
+                let reset = s.boolean(3);
+                let mut o = object.try_borrow_mut().map_err(q)?;
+                if reset {
+                    o.world.monster_actions.clear();
+                }
+                o.world.monster_actions.push(act);
+                Ok(0)
+            }),
+        )
+        .function(
+            "action",
+            f!(|s| {
+                let act = read(s, |o| o.world.monster_actions.first().cloned())?;
+                match act {
+                    Some(act) => {
+                        s.push_object(act)?;
+                        Ok(1)
+                    }
+                    None => nil(s),
+                }
+            }),
+        )
+        .function(
+            "get_current_action",
+            f!(|s| {
+                let act = read(s, |o| o.world.monster_actions.first().cloned())?;
+                match act {
+                    Some(act) => {
+                        s.push_object(act)?;
+                        Ok(1)
+                    }
+                    None => nil(s),
+                }
+            }),
+        )
+        .function(
+            "reset_action",
+            f!(|s| write(s, |o| o.world.monster_actions.clear())),
+        )
+        .function(
+            "set_home",
+            f!(|s| {
+                let path = match s.value(2) {
+                    Value::Str(p) => p,
+                    Value::Number(v) => format!("vertex_{}", v as u32),
+                    _ => String::new(),
+                };
+                let min_r = s.number_lenient(3) as f32;
+                let max_r = s.number_lenient(4) as f32;
+                let aggressive = s.boolean(5);
+                let mid_r = if s.top() >= 6 {
+                    s.number_lenient(6) as f32
+                } else {
+                    (min_r + max_r) * 0.5
+                };
+                write(s, |o| {
+                    o.world.home = Some(MonsterHome {
+                        path,
+                        min_radius: min_r,
+                        max_radius: max_r,
+                        aggressive,
+                        middle_radius: mid_r,
+                    });
+                })
+            }),
+        )
+        .function("remove_home", f!(|s| write(s, |o| o.world.home = None)))
+        .function(
+            "at_home",
+            f!(|s| {
+                this(s)?;
+                boolean(s, true)
+            }),
+        )
+        .function(
+            "get_enemy",
+            f!(|s| {
+                this(s)?;
+                nil(s)
+            }),
+        )
+        .function(
+            "get_corpse",
+            f!(|s| {
+                this(s)?;
+                nil(s)
+            }),
+        )
+        .function(
+            "set_manual_invisibility",
+            f!(|s| {
+                let v = s.boolean(2);
+                write(s, |o| o.world.manual_invisibility = v)
+            }),
+        )
+        .function(
+            "set_invisible",
+            f!(|s| {
+                let v = s.boolean(2);
+                write(s, |o| o.world.invisible = v)
+            }),
+        )
+        .function(
+            "force_visibility_state",
+            f!(|s| {
+                let v = int(s, 2);
+                write(s, |o| {
+                    o.world.visibility_state = v;
+                    o.world.invisible = v == 0;
+                })
+            }),
+        )
+        .function(
+            "force_stand_sleep_animation",
+            f!(|s| write(s, |o| o.world.stand_sleep = true)),
+        )
+        .function(
+            "release_stand_sleep_animation",
+            f!(|s| write(s, |o| o.world.stand_sleep = false)),
+        )
+        .function(
+            "set_override_animation",
+            f!(|s| {
+                let anim = s.string_lenient(2);
+                write(s, |o| o.world.override_animation = anim)
+            }),
+        )
+        .function(
+            "clear_override_animation",
+            f!(|s| write(s, |o| o.world.override_animation.clear())),
+        )
+        .function(
+            "set_alien_control",
+            f!(|s| {
+                let v = s.boolean(2);
+                write(s, |o| o.world.alien_control = v)
+            }),
+        )
+        .function(
+            "set_custom_panic_threshold",
+            f!(|s| {
+                let v = s.number_lenient(2) as f32;
+                write(s, |o| o.world.panic_threshold = v)
+            }),
+        )
+        .function(
+            "set_default_panic_threshold",
+            f!(|s| write(s, |o| o.world.panic_threshold = 0.0)),
+        )
+        .function(
+            "poltergeist_set_actor_ignore",
+            f!(|s| {
+                let v = s.boolean(2);
+                write(s, |o| o.world.actor_ignore = v)
+            }),
+        )
+        .function(
+            "burer_set_force_gravi_attack",
+            f!(|s| {
+                let v = s.boolean(2);
+                write(s, |o| o.world.force_gravi_attack = v)
+            }),
+        )
+        .function(
+            "set_force_anti_aim",
+            f!(|s| {
+                let v = s.boolean(2);
+                write(s, |o| o.world.force_anti_aim = v)
+            }),
+        )
+        .function(
+            "sniper_fire_mode",
+            f!(|s| {
+                if s.top() >= 2 {
+                    let v = s.boolean(2);
+                    write(s, |o| o.world.sniper_fire_mode = v)
+                } else {
+                    boolean(s, read(s, |o| o.world.sniper_fire_mode)?)
+                }
+            }),
+        )
+        .function(
+            "set_visual_memory_enabled",
+            f!(|s| {
+                let v = s.boolean(2);
+                write(s, |o| o.world.visual_memory_enabled = v)
+            }),
+        )
+        .function("enable_memory_object", nothing)
+        .function("make_object_visible_somewhen", nothing)
+}
+
+// ---- Class registrations ----
+
+fn heli_of(stack: &Stack) -> Result<ObjectRef, String> {
+    stack.with(1, |h: &HelicopterHandle| h.0.clone()).map_err(q)
+}
+
+macro_rules! heli_float_prop {
+    ($field:ident) => {
+        (
+            f!(|s| {
+                let o = heli_of(s)?;
+                let v = o.try_borrow().map_err(q)?.world.heli.$field;
+                number(s, f64::from(v))
+            }),
+            Some(f!(|s| {
+                let o = heli_of(s)?;
+                let v = s.number_lenient(2) as f32;
+                o.try_borrow_mut().map_err(q)?.world.heli.$field = v;
+                Ok(0)
+            })),
+        )
+    };
+}
+
+macro_rules! heli_bool_prop {
+    ($field:ident) => {
+        (
+            f!(|s| {
+                let o = heli_of(s)?;
+                let v = o.try_borrow().map_err(q)?.world.heli.$field;
+                boolean(s, v)
+            }),
+            Some(f!(|s| {
+                let o = heli_of(s)?;
+                let v = s.boolean(2);
+                o.try_borrow_mut().map_err(q)?.world.heli.$field = v;
+                Ok(0)
+            })),
+        )
+    };
+}
+
+pub fn register_world(lua: &mut Lua) -> Result<(), String> {
+    lua.class::<CoverPoint>("cover_point")
+        .function(
+            "position",
+            f!(|s| {
+                let p = s.get::<CoverPoint>(1).map_err(q)?.position;
+                s.push_object(p)?;
+                Ok(1)
+            }),
+        )
+        .function(
+            "level_vertex_id",
+            f!(|s| {
+                let v = s.get::<CoverPoint>(1).map_err(q)?.level_vertex_id;
+                number(s, f64::from(v))
+            }),
+        )
+        .function(
+            "is_smart_cover",
+            f!(|s| {
+                let v = s.get::<CoverPoint>(1).map_err(q)?.smart_cover;
+                boolean(s, v)
+            }),
+        )
+        .register()?;
+
+    lua.class::<CampfireHandle>("CZoneCampfire")
+        .function(
+            "is_on",
+            f!(|s| {
+                let o = s.with(1, |h: &CampfireHandle| h.0.clone()).map_err(q)?;
+                let v = o.try_borrow().map_err(q)?.world.campfire_on;
+                boolean(s, v)
+            }),
+        )
+        .function(
+            "turn_on",
+            f!(|s| {
+                let o = s.with(1, |h: &CampfireHandle| h.0.clone()).map_err(q)?;
+                o.try_borrow_mut().map_err(q)?.world.campfire_on = true;
+                Ok(0)
+            }),
+        )
+        .function(
+            "turn_off",
+            f!(|s| {
+                let o = s.with(1, |h: &CampfireHandle| h.0.clone()).map_err(q)?;
+                o.try_borrow_mut().map_err(q)?.world.campfire_on = false;
+                Ok(0)
+            }),
+        )
+        .register()?;
+
+    lua.class::<ArtefactHandle>("CArtefact")
+        .function(
+            "FollowByPath",
+            f!(|s| {
+                let o = s.with(1, |h: &ArtefactHandle| h.0.clone()).map_err(q)?;
+                let path = s.string_lenient(2);
+                let idx = f64_to_u32(s.number_lenient(3));
+                let force = s.get::<Fvector>(4).unwrap_or_default();
+                o.try_borrow_mut().map_err(q)?.world.artefact_path = Some((path, idx, force));
+                Ok(0)
+            }),
+        )
+        .function(
+            "SwitchVisibility",
+            f!(|s| {
+                let o = s.with(1, |h: &ArtefactHandle| h.0.clone()).map_err(q)?;
+                o.try_borrow_mut().map_err(q)?.world.artefact_visible = s.boolean(2);
+                Ok(0)
+            }),
+        )
+        .function(
+            "GetAfRank",
+            f!(|s| {
+                let o = s.with(1, |h: &ArtefactHandle| h.0.clone()).map_err(q)?;
+                let section = o.try_borrow().map_err(q)?.desc.section.clone();
+                let rank = s
+                    .core()
+                    .and_then(|core| {
+                        core.system_ini()
+                            .borrow()
+                            .read_string(&section, "af_rank")
+                            .map(crate::server_objects::atoi)
+                    })
+                    .unwrap_or(0);
+                number(s, f64::from(rank))
+            }),
+        )
+        .register()?;
+
+    lua.class::<HangingLampHandle>("hanging_lamp")
+        .function(
+            "turn_on",
+            f!(|s| {
+                let o = s.with(1, |h: &HangingLampHandle| h.0.clone()).map_err(q)?;
+                o.try_borrow_mut().map_err(q)?.world.lamp_on = true;
+                Ok(0)
+            }),
+        )
+        .function(
+            "turn_off",
+            f!(|s| {
+                let o = s.with(1, |h: &HangingLampHandle| h.0.clone()).map_err(q)?;
+                o.try_borrow_mut().map_err(q)?.world.lamp_on = false;
+                Ok(0)
+            }),
+        )
+        .register()?;
+
+    lua.class::<PhysicsElementHandle>("physics_element")
+        .function("apply_force", nothing)
+        .function(
+            "is_fixed",
+            f!(|s| {
+                let o = s
+                    .with(1, |h: &PhysicsElementHandle| h.0.clone())
+                    .map_err(q)?;
+                let v = o.try_borrow().map_err(q)?.world.physics_fixed;
+                boolean(s, v)
+            }),
+        )
+        .function(
+            "fix",
+            f!(|s| {
+                let o = s
+                    .with(1, |h: &PhysicsElementHandle| h.0.clone())
+                    .map_err(q)?;
+                o.try_borrow_mut().map_err(q)?.world.physics_fixed = true;
+                Ok(0)
+            }),
+        )
+        .function(
+            "release_fixed",
+            f!(|s| {
+                let o = s
+                    .with(1, |h: &PhysicsElementHandle| h.0.clone())
+                    .map_err(q)?;
+                o.try_borrow_mut().map_err(q)?.world.physics_fixed = false;
+                Ok(0)
+            }),
+        )
+        .function("is_breakable", |s| boolean(s, false))
+        .function("get_linear_vel", nothing)
+        .function("get_angular_vel", nothing)
+        .function("get_mass", |s| number(s, 10.0))
+        .function("get_density", |s| number(s, 1000.0))
+        .function("get_volume", |s| number(s, 0.01))
+        .register()?;
+
+    lua.class::<PhysicsJointHandle>("physics_joint")
+        .function(
+            "get_limits",
+            f!(|s| {
+                let o = s.with(1, |h: &PhysicsJointHandle| h.0.clone()).map_err(q)?;
+                let (lo, hi) = o.try_borrow().map_err(q)?.world.joint_limits;
+                s.push_number(f64::from(lo));
+                s.push_number(f64::from(hi));
+                Ok(2)
+            }),
+        )
+        .function(
+            "set_limits",
+            f!(|s| {
+                let o = s.with(1, |h: &PhysicsJointHandle| h.0.clone()).map_err(q)?;
+                let (lo, hi) = (s.number_lenient(2) as f32, s.number_lenient(3) as f32);
+                o.try_borrow_mut().map_err(q)?.world.joint_limits = (lo, hi);
+                Ok(0)
+            }),
+        )
+        .function(
+            "set_max_force_and_velocity",
+            f!(|s| {
+                let o = s.with(1, |h: &PhysicsJointHandle| h.0.clone()).map_err(q)?;
+                let (force, vel) = (s.number_lenient(2) as f32, s.number_lenient(3) as f32);
+                let mut o = o.try_borrow_mut().map_err(q)?;
+                o.world.joint_max_force = force;
+                o.world.joint_velocity = vel;
+                Ok(0)
+            }),
+        )
+        .function(
+            "get_max_force_and_velocity",
+            f!(|s| {
+                let o = s.with(1, |h: &PhysicsJointHandle| h.0.clone()).map_err(q)?;
+                let (force, vel) = {
+                    let o = o.try_borrow().map_err(q)?;
+                    (o.world.joint_max_force, o.world.joint_velocity)
+                };
+                s.push_number(f64::from(force));
+                s.push_number(f64::from(vel));
+                Ok(2)
+            }),
+        )
+        .function(
+            "get_axis_angle",
+            f!(|s| {
+                let o = s.with(1, |h: &PhysicsJointHandle| h.0.clone()).map_err(q)?;
+                let axis = int(s, 2);
+                let angle = o.try_borrow().map_err(q)?.world.door_angle;
+                // `ph_door.script` negates `get_axis_angle(0)` for sliders and reads
+                // `get_axis_angle(90)` directly for hinged doors.
+                number(s, f64::from(if axis == 0 { -angle } else { angle }))
+            }),
+        )
+        .function("get_axes_number", |s| number(s, 1.0))
+        .function("get_bone_id", |s| number(s, 0.0))
+        .register()?;
+
+    let elem = f!(|s| {
+        let o = s.with(1, |h: &PhysicsShellHandle| h.0.clone()).map_err(q)?;
+        s.push_object(PhysicsElementHandle(o))?;
+        Ok(1)
+    });
+    let joint = f!(|s| {
+        let o = s.with(1, |h: &PhysicsShellHandle| h.0.clone()).map_err(q)?;
+        s.push_object(PhysicsJointHandle(o))?;
+        Ok(1)
+    });
+    lua.class::<PhysicsShellHandle>("physics_shell")
+        .function("get_element_by_bone_name", elem)
+        .function("get_element_by_bone_id", elem)
+        .function("get_element_by_order", elem)
+        .function("get_elements_number", |s| number(s, 1.0))
+        .function("get_joint_by_bone_name", joint)
+        .function("get_joint_by_bone_id", joint)
+        .function("get_joint_by_order", joint)
+        .function("get_joints_number", |s| number(s, 1.0))
+        .function("apply_force", nothing)
+        .function(
+            "freeze",
+            f!(|s| {
+                let o = s.with(1, |h: &PhysicsShellHandle| h.0.clone()).map_err(q)?;
+                o.try_borrow_mut().map_err(q)?.world.physics_frozen = true;
+                Ok(0)
+            }),
+        )
+        .function(
+            "unfreeze",
+            f!(|s| {
+                let o = s.with(1, |h: &PhysicsShellHandle| h.0.clone()).map_err(q)?;
+                o.try_borrow_mut().map_err(q)?.world.physics_frozen = false;
+                Ok(0)
+            }),
+        )
+        .function("is_breakable", |s| boolean(s, false))
+        .function("is_breaking", |s| boolean(s, false))
+        .function(
+            "block_breaking",
+            f!(|s| {
+                let o = s.with(1, |h: &PhysicsShellHandle| h.0.clone()).map_err(q)?;
+                o.try_borrow_mut().map_err(q)?.world.break_blocked = true;
+                Ok(0)
+            }),
+        )
+        .function(
+            "unblock_breaking",
+            f!(|s| {
+                let o = s.with(1, |h: &PhysicsShellHandle| h.0.clone()).map_err(q)?;
+                o.try_borrow_mut().map_err(q)?.world.break_blocked = false;
+                Ok(0)
+            }),
+        )
+        .register()?;
+
+    lua.class::<PhysicObjectHandle>("CPhysicObject")
+        .function(
+            "run_anim_forward",
+            f!(|s| {
+                let o = s.with(1, |h: &PhysicObjectHandle| h.0.clone()).map_err(q)?;
+                o.try_borrow_mut().map_err(q)?.world.anim_speed = 1.0;
+                Ok(0)
+            }),
+        )
+        .function(
+            "run_anim_back",
+            f!(|s| {
+                let o = s.with(1, |h: &PhysicObjectHandle| h.0.clone()).map_err(q)?;
+                o.try_borrow_mut().map_err(q)?.world.anim_speed = -1.0;
+                Ok(0)
+            }),
+        )
+        .function(
+            "stop_anim",
+            f!(|s| {
+                let o = s.with(1, |h: &PhysicObjectHandle| h.0.clone()).map_err(q)?;
+                o.try_borrow_mut().map_err(q)?.world.anim_speed = 0.0;
+                Ok(0)
+            }),
+        )
+        .function(
+            "anim_time_get",
+            f!(|s| {
+                let o = s.with(1, |h: &PhysicObjectHandle| h.0.clone()).map_err(q)?;
+                let t = o.try_borrow().map_err(q)?.world.anim_time;
+                number(s, f64::from(t))
+            }),
+        )
+        .function(
+            "anim_time_set",
+            f!(|s| {
+                let o = s.with(1, |h: &PhysicObjectHandle| h.0.clone()).map_err(q)?;
+                o.try_borrow_mut().map_err(q)?.world.anim_time = s.number_lenient(2) as f32;
+                Ok(0)
+            }),
+        )
+        .function(
+            "play_bones_sound",
+            f!(|s| {
+                let o = s.with(1, |h: &PhysicObjectHandle| h.0.clone()).map_err(q)?;
+                o.try_borrow_mut().map_err(q)?.world.bones_sound_playing = true;
+                Ok(0)
+            }),
+        )
+        .function(
+            "stop_bones_sound",
+            f!(|s| {
+                let o = s.with(1, |h: &PhysicObjectHandle| h.0.clone()).map_err(q)?;
+                o.try_borrow_mut().map_err(q)?.world.bones_sound_playing = false;
+                Ok(0)
+            }),
+        )
+        .function(
+            "set_door_ignore_dynamics",
+            f!(|s| {
+                let o = s.with(1, |h: &PhysicObjectHandle| h.0.clone()).map_err(q)?;
+                o.try_borrow_mut().map_err(q)?.world.door_ignore_dynamics = true;
+                Ok(0)
+            }),
+        )
+        .function(
+            "unset_door_ignore_dynamics",
+            f!(|s| {
+                let o = s.with(1, |h: &PhysicObjectHandle| h.0.clone()).map_err(q)?;
+                o.try_borrow_mut().map_err(q)?.world.door_ignore_dynamics = false;
+                Ok(0)
+            }),
+        )
+        .register()?;
+
+    let (r_rocket, w_rocket) = heli_bool_prop!(use_rocket_on_attack);
+    let (r_mgun, w_mgun) = heli_bool_prop!(use_mgun_on_attack);
+    let (r_sync, w_sync) = heli_bool_prop!(syncronize_rocket);
+    let (r_min_m, w_min_m) = heli_float_prop!(min_mgun_dist);
+    let (r_max_m, w_max_m) = heli_float_prop!(max_mgun_dist);
+    let (r_min_r, w_min_r) = heli_float_prop!(min_rocket_dist);
+    let (r_max_r, w_max_r) = heli_float_prop!(max_rocket_dist);
+    let (r_t_r, w_t_r) = heli_float_prop!(time_between_rocket_attack);
+    let (r_tol, w_tol) = heli_float_prop!(barrel_dir_tolerance);
+
+    lua.class::<HelicopterHandle>("CHelicopter")
+        .property("m_use_rocket_on_attack", r_rocket, w_rocket)
+        .property("m_use_mgun_on_attack", r_mgun, w_mgun)
+        .property("m_syncronize_rocket", r_sync, w_sync)
+        .property("m_min_mgun_dist", r_min_m, w_min_m)
+        .property("m_max_mgun_dist", r_max_m, w_max_m)
+        .property("m_min_rocket_dist", r_min_r, w_min_r)
+        .property("m_max_rocket_dist", r_max_r, w_max_r)
+        .property("m_time_between_rocket_attack", r_t_r, w_t_r)
+        .property("m_barrel_dir_tolerance", r_tol, w_tol)
+        .function(
+            "GetfHealth",
+            f!(|s| {
+                let o = heli_of(s)?;
+                let v = o.try_borrow().map_err(q)?.world.heli.health;
+                number(s, f64::from(v))
+            }),
+        )
+        .function(
+            "SetfHealth",
+            f!(|s| {
+                let o = heli_of(s)?;
+                let v = (s.number_lenient(2) as f32).clamp(0.0, 1.0);
+                o.try_borrow_mut().map_err(q)?.world.heli.health = v;
+                Ok(0)
+            }),
+        )
+        .function(
+            "GetState",
+            f!(|s| {
+                let o = heli_of(s)?;
+                let v = o.try_borrow().map_err(q)?.world.heli.state;
+                number(s, f64::from(v))
+            }),
+        )
+        .function(
+            "GetCurrVelocity",
+            f!(|s| {
+                let o = heli_of(s)?;
+                let v = o.try_borrow().map_err(q)?.world.heli.velocity.magnitude();
+                number(s, f64::from(v))
+            }),
+        )
+        .function(
+            "GetCurrVelocityVec",
+            f!(|s| {
+                let o = heli_of(s)?;
+                let v = o.try_borrow().map_err(q)?.world.heli.velocity;
+                s.push_object(v)?;
+                Ok(1)
+            }),
+        )
+        .function(
+            "GetMaxVelocity",
+            f!(|s| {
+                let o = heli_of(s)?;
+                let v = o.try_borrow().map_err(q)?.world.heli.max_velocity;
+                number(s, f64::from(v))
+            }),
+        )
+        .function(
+            "SetMaxVelocity",
+            f!(|s| {
+                let o = heli_of(s)?;
+                o.try_borrow_mut().map_err(q)?.world.heli.max_velocity = s.number_lenient(2) as f32;
+                Ok(0)
+            }),
+        )
+        .function(
+            "GetSpeedInDestPoint",
+            f!(|s| {
+                let o = heli_of(s)?;
+                let v = o.try_borrow().map_err(q)?.world.heli.speed_in_dest_point;
+                number(s, f64::from(v))
+            }),
+        )
+        .function(
+            "SetSpeedInDestPoint",
+            f!(|s| {
+                let o = heli_of(s)?;
+                o.try_borrow_mut()
+                    .map_err(q)?
+                    .world
+                    .heli
+                    .speed_in_dest_point = s.number_lenient(2) as f32;
+                Ok(0)
+            }),
+        )
+        .function(
+            "SetLinearAcc",
+            f!(|s| {
+                let o = heli_of(s)?;
+                let (fw, bw) = (s.number_lenient(2) as f32, s.number_lenient(3) as f32);
+                let mut o = o.try_borrow_mut().map_err(q)?;
+                o.world.heli.linear_acc_fw = fw;
+                o.world.heli.linear_acc_bw = bw;
+                Ok(0)
+            }),
+        )
+        .function(
+            "SetDestPosition",
+            f!(|s| {
+                let o = heli_of(s)?;
+                let p = s.get::<Fvector>(2).map_err(q)?;
+                let mut o = o.try_borrow_mut().map_err(q)?;
+                o.world.heli.dest_position = Some(p);
+                o.world.heli.patrol_path.clear();
+                o.world.heli.round_center = None;
+                Ok(0)
+            }),
+        )
+        .function(
+            "GetDistanceToDestPosition",
+            f!(|s| {
+                let o = heli_of(s)?;
+                let o = o.try_borrow().map_err(q)?;
+                let pos = o.position();
+                let d = o
+                    .world
+                    .heli
+                    .dest_position
+                    .map_or(0.0, |dest| pos.distance_to(dest));
+                number(s, f64::from(d))
+            }),
+        )
+        .function(
+            "SetEnemy",
+            f!(|s| {
+                let o = heli_of(s)?;
+                let mut o = o.try_borrow_mut().map_err(q)?;
+                if let Some(target) = object_arg(s, 2) {
+                    o.world.heli.enemy_id = target.try_borrow().map_err(q)?.desc.id;
+                    o.world.heli.enemy_pos = None;
+                } else if let Ok(p) = s.get::<Fvector>(2) {
+                    o.world.heli.enemy_id = 0xFFFF;
+                    o.world.heli.enemy_pos = Some(p);
+                } else {
+                    o.world.heli.enemy_id = 0xFFFF;
+                    o.world.heli.enemy_pos = None;
+                }
+                Ok(0)
+            }),
+        )
+        .function(
+            "ClearEnemy",
+            f!(|s| {
+                let o = heli_of(s)?;
+                let mut o = o.try_borrow_mut().map_err(q)?;
+                o.world.heli.enemy_id = 0xFFFF;
+                o.world.heli.enemy_pos = None;
+                Ok(0)
+            }),
+        )
+        .function(
+            "LookAtPoint",
+            f!(|s| {
+                let o = heli_of(s)?;
+                let look = if s.boolean(3) {
+                    s.get::<Fvector>(2).ok()
+                } else {
+                    None
+                };
+                o.try_borrow_mut().map_err(q)?.world.heli.look_point = look;
+                Ok(0)
+            }),
+        )
+        .function(
+            "GotoPatrolByPatrolPath",
+            f!(|s| {
+                let o = heli_of(s)?;
+                let path = s.string_lenient(2);
+                let mut o = o.try_borrow_mut().map_err(q)?;
+                o.world.heli.patrol_path = path;
+                o.world.heli.round_center = None;
+                Ok(0)
+            }),
+        )
+        .function(
+            "GoPatrolByPatrolPath",
+            f!(|s| {
+                let o = heli_of(s)?;
+                let path = s.string_lenient(2);
+                let mut o = o.try_borrow_mut().map_err(q)?;
+                o.world.heli.patrol_path = path;
+                o.world.heli.round_center = None;
+                Ok(0)
+            }),
+        )
+        .function(
+            "GoPatrolByRoundPath",
+            f!(|s| {
+                let o = heli_of(s)?;
+                let center = s.get::<Fvector>(2).unwrap_or_default();
+                let radius = s.number_lenient(3) as f32;
+                let dir = s.boolean(4);
+                let mut o = o.try_borrow_mut().map_err(q)?;
+                o.world.heli.round_center = Some((center, radius, dir));
+                o.world.heli.patrol_path.clear();
+                Ok(0)
+            }),
+        )
+        .function("isVisible", |s| boolean(s, true))
+        .function(
+            "GetRealAltitude",
+            f!(|s| {
+                let o = heli_of(s)?;
+                let y = o.try_borrow().map_err(q)?.desc.position[1];
+                number(s, f64::from(y.max(0.0)))
+            }),
+        )
+        .function(
+            "TurnLighting",
+            f!(|s| {
+                let o = heli_of(s)?;
+                o.try_borrow_mut().map_err(q)?.world.heli.lighting = s.boolean(2);
+                Ok(0)
+            }),
+        )
+        .function(
+            "TurnEngineSound",
+            f!(|s| {
+                let o = heli_of(s)?;
+                o.try_borrow_mut().map_err(q)?.world.heli.engine_sound = s.boolean(2);
+                Ok(0)
+            }),
+        )
+        .function(
+            "StartFlame",
+            f!(|s| {
+                let o = heli_of(s)?;
+                o.try_borrow_mut().map_err(q)?.world.heli.flame = true;
+                Ok(0)
+            }),
+        )
+        .function(
+            "Die",
+            f!(|s| {
+                let o = heli_of(s)?;
+                let mut o = o.try_borrow_mut().map_err(q)?;
+                o.world.heli.health = 0.0;
+                o.world.heli.state = 1;
+                Ok(0)
+            }),
+        )
+        .function(
+            "Explode",
+            f!(|s| {
+                let o = heli_of(s)?;
+                let mut o = o.try_borrow_mut().map_err(q)?;
+                o.world.heli.health = 0.0;
+                o.world.heli.state = 1;
+                o.world.heli.exploded = true;
+                Ok(0)
+            }),
+        )
+        .function(
+            "UseFireTrail",
+            f!(|s| {
+                let o = heli_of(s)?;
+                if s.top() >= 2 {
+                    o.try_borrow_mut().map_err(q)?.world.heli.use_fire_trail = s.boolean(2);
+                    Ok(0)
+                } else {
+                    let v = o.try_borrow().map_err(q)?.world.heli.use_fire_trail;
+                    boolean(s, v)
+                }
+            }),
+        )
+        .function(
+            "SetFireTrailLength",
+            f!(|s| {
+                let o = heli_of(s)?;
+                o.try_borrow_mut().map_err(q)?.world.heli.fire_trail_length =
+                    s.number_lenient(2) as f32;
+                Ok(0)
+            }),
+        )
+        .register()?;
+
+    lua.class::<ScriptHit>("hit")
+        .constructor(|s| Ok(s.get::<ScriptHit>(2).unwrap_or_default()))
+        .property(
+            "power",
+            f!(|s| number(s, f64::from(s.get::<ScriptHit>(1).map_err(q)?.power))),
+            Some(f!(|s| {
+                let v = s.number_lenient(2) as f32;
+                s.with_mut(1, |h: &mut ScriptHit| h.power = v).map_err(q)?;
+                Ok(0)
+            })),
+        )
+        .property(
+            "impulse",
+            f!(|s| number(s, f64::from(s.get::<ScriptHit>(1).map_err(q)?.impulse))),
+            Some(f!(|s| {
+                let v = s.number_lenient(2) as f32;
+                s.with_mut(1, |h: &mut ScriptHit| h.impulse = v)
+                    .map_err(q)?;
+                Ok(0)
+            })),
+        )
+        .property(
+            "type",
+            f!(|s| number(s, f64::from(s.get::<ScriptHit>(1).map_err(q)?.hit_type))),
+            Some(f!(|s| {
+                let v = int(s, 2);
+                s.with_mut(1, |h: &mut ScriptHit| h.hit_type = v)
+                    .map_err(q)?;
+                Ok(0)
+            })),
+        )
+        .property(
+            "direction",
+            f!(|s| {
+                let v = s.get::<ScriptHit>(1).map_err(q)?.direction;
+                s.push_object(v)?;
+                Ok(1)
+            }),
+            Some(f!(|s| {
+                let v = s.get::<Fvector>(2).unwrap_or_default();
+                s.with_mut(1, |h: &mut ScriptHit| h.direction = v)
+                    .map_err(q)?;
+                Ok(0)
+            })),
+        )
+        .property(
+            "draftsman",
+            f!(|s| {
+                let who = s.get::<ScriptHit>(1).map_err(q)?.draftsman;
+                match who {
+                    Some(who) => {
+                        s.push_object(ObjectHandle(who))?;
+                        Ok(1)
+                    }
+                    None => nil(s),
+                }
+            }),
+            Some(f!(|s| {
+                let who = object_arg(s, 2);
+                s.with_mut(1, |h: &mut ScriptHit| h.draftsman = who)
+                    .map_err(q)?;
+                Ok(0)
+            })),
+        )
+        .function(
+            "bone",
+            f!(|s| {
+                let name = s.string_lenient(2);
+                s.with_mut(1, |h: &mut ScriptHit| h.bone_name = name)
+                    .map_err(q)?;
+                Ok(0)
+            }),
+        )
+        .register()?;
+
+    register_entity_actions(lua)
+}
+
+fn register_entity_actions(lua: &mut Lua) -> Result<(), String> {
+    lua.class::<MoveAction>("move")
+        .constructor(|s| {
+            let mut m = MoveAction::default();
+            if s.top() >= 2 {
+                m.move_type = int(s, 2);
+            }
+            if let Ok(p) = s.get::<Fvector>(3) {
+                m.dest_position = Some(p);
+            } else if let Ok(name) = s.with(3, |p: &crate::exports_patrol::ScriptPatrol| {
+                p.name().to_owned()
+            }) {
+                m.patrol_path = name;
+            }
+            Ok(m)
+        })
+        .function("completed", |s| boolean(s, true))
+        .register()?;
+
+    lua.class::<AnimAction>("anim")
+        .constructor(|s| {
+            let mut a = AnimAction::default();
+            match s.value(2) {
+                Value::Str(name) => a.anim_name = name,
+                Value::Number(t) => a.anim_type = f64_to_i32(t),
+                _ => {}
+            }
+            Ok(a)
+        })
+        .function("completed", |s| boolean(s, true))
+        .register()?;
+
+    lua.class::<LookAction>("look")
+        .constructor(|s| {
+            let mut l = LookAction::default();
+            if s.top() >= 2 {
+                l.sight_type = int(s, 2);
+            }
+            if let Ok(v) = s.get::<Fvector>(3) {
+                l.direction = v;
+            } else if let Some(obj) = object_arg(s, 3)
+                && let Ok(o) = obj.try_borrow()
+            {
+                l.target_id = o.desc.id;
+            }
+            Ok(l)
+        })
+        .function("completed", |s| boolean(s, true))
+        .register()?;
+
+    lua.class::<ObjectItemAction>("object")
+        .constructor(|s| {
+            let mut o = ObjectItemAction::default();
+            if let Value::Str(item) = s.value(2) {
+                o.item_name = item;
+                o.action_type = int(s, 3);
+            } else if let Some(obj) = object_arg(s, 2) {
+                if let Ok(obj) = obj.try_borrow() {
+                    o.item_name = obj.desc.section.clone();
+                }
+                o.action_type = int(s, 3);
+            }
+            Ok(o)
+        })
+        .function("completed", |s| boolean(s, true))
+        .register()?;
+
+    lua.class::<ActionCond>("cond")
+        .constructor(|s| {
+            Ok(ActionCond {
+                flags: if s.top() >= 2 { int(s, 2) } else { 0 },
+                duration_ms: if s.top() >= 3 {
+                    s.number_lenient(3)
+                } else {
+                    0.0
+                },
+            })
+        })
+        .register()?;
+
+    lua.class::<MonsterAct>("act")
+        .constructor(|s| {
+            let mut a = MonsterAct {
+                act_type: if s.top() >= 2 { int(s, 2) } else { 0 },
+                target_id: 0xFFFF,
+            };
+            if let Some(obj) = object_arg(s, 3)
+                && let Ok(o) = obj.try_borrow()
+            {
+                a.target_id = o.desc.id;
+            }
+            Ok(a)
+        })
+        .register()?;
+
+    lua.class::<ParticleAction>("particle")
+        .constructor(|s| {
+            Ok(ParticleAction {
+                name: s.string_lenient(2),
+                bone: s.string_lenient(3),
+                looped: s.boolean(5),
+            })
+        })
+        .function("completed", |s| boolean(s, true))
+        .register()?;
+
+    lua.class::<SoundAction>("sound")
+        .constructor(|s| {
+            Ok(SoundAction {
+                name: s.string_lenient(2),
+                bone: s.string_lenient(3),
+            })
+        })
+        .function("completed", |s| boolean(s, true))
+        .register()?;
+
+    lua.class::<EntityAction>("entity_action")
+        .constructor(|s| {
+            let mut act = s.get::<EntityAction>(2).unwrap_or_default();
+            for idx in 2..=s.top() {
+                apply_sub_action(&mut act, s, idx);
+            }
+            Ok(act)
+        })
+        .function(
+            "set_action",
+            f!(|s| {
+                let mut current = s.get::<EntityAction>(1).map_err(q)?;
+                for idx in 2..=s.top() {
+                    apply_sub_action(&mut current, s, idx);
+                }
+                s.put(1, current).map_err(q)?;
+                Ok(0)
+            }),
+        )
+        .function("all", |s| boolean(s, true))
+        .function("completed", |s| boolean(s, true))
+        .function("move", |s| boolean(s, true))
+        .function("watch", |s| boolean(s, true))
+        .function("anim", |s| boolean(s, true))
+        .function("sound", |s| boolean(s, true))
+        .function("particle", |s| boolean(s, true))
+        .function("object", |s| boolean(s, true))
+        .function("time", |s| boolean(s, true))
+        .register()
+}
+
+fn apply_sub_action(out: &mut EntityAction, s: &Stack, idx: i32) {
+    if let Ok(m) = s.get::<MoveAction>(idx) {
+        out.movement = Some(m);
+    } else if let Ok(a) = s.get::<AnimAction>(idx) {
+        out.animation = Some(a);
+    } else if let Ok(l) = s.get::<LookAction>(idx) {
+        out.watch = Some(l);
+    } else if let Ok(o) = s.get::<ObjectItemAction>(idx) {
+        out.object_action = Some(o);
+    } else if let Ok(a) = s.get::<MonsterAct>(idx) {
+        out.monster_act = Some(a);
+    } else if let Ok(p) = s.get::<ParticleAction>(idx) {
+        out.particle = Some(p);
+    } else if let Ok(snd) = s.get::<SoundAction>(idx) {
+        out.sound = Some(snd);
+    } else if let Ok(c) = s.get::<ActionCond>(idx) {
+        out.condition = Some(c);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::engine::tests::engine;
+    use crate::game_object::ObjectSpawn;
+    use crate::state::Value;
+
+    #[test]
+    fn doors_lamps_helicopters_hits_and_time_exports_work() {
+        let (mut eng, log) = engine(&[
+            (
+                "configs/system.ltx",
+                "[actor]\nclass = O_ACTOR\n[door]\nclass = O_PHYS_S\n[heli]\nclass = C_HLCP_S\n",
+            ),
+            ("configs/alife.ltx", "[alife]\n"),
+            (
+                "scripts/_g.script",
+                "callback = { hit = 4, death = 8 } function start_game_callback() end",
+            ),
+        ]);
+        eng.start();
+        assert_eq!(eng.start_game(), Ok(()), "{:?}", log.borrow());
+        for (id, name, section) in [
+            (0, "actor", "actor"),
+            (1, "door", "door"),
+            (2, "heli", "heli"),
+        ] {
+            eng.spawn_object(ObjectSpawn {
+                id,
+                name: name.into(),
+                section: section.into(),
+                ..ObjectSpawn::default()
+            })
+            .unwrap();
+        }
+        let res = eng
+            .lua()
+            .run_str(
+                "local actor = level.object_by_id(0)
+                 local door = level.object_by_id(1)
+                 local heli = level.object_by_id(2):get_helicopter()
+                 local sh = door:get_physics_shell()
+                 local j = sh:get_joint_by_bone_name('door')
+                 local lo, hi = j:get_limits(0, 0, 0)
+                 j:set_max_force_and_velocity(2100, -3, 0)
+                 door:get_hanging_lamp():turn_off()
+                 heli:SetDestPosition(vector():set(10, 30, 40))
+                 level.change_game_time(0, 4, 30)
+                 local h = hit()
+                 h.power = 0.25
+                 h.draftsman = actor
+                 door:hit(h)
+                 return lo, hi > 1.5, door:id(), heli:GetDistanceToDestPosition() > 40, level.get_time_hours(), actor:fov() > 50",
+            )
+            .unwrap();
+        assert_eq!(
+            res,
+            vec![
+                Value::Number(0.0),
+                Value::Bool(true),
+                Value::Number(1.0),
+                Value::Bool(true),
+                Value::Number(4.0),
+                Value::Bool(true),
+            ]
+        );
+    }
+}

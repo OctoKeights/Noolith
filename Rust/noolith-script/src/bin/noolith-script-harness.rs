@@ -111,6 +111,36 @@ mod harness {
         fn game_time(&self) -> u64 {
             self.disk.game_time()
         }
+        fn change_game_time(&self, days: u32, hours: u32, minutes: u32) {
+            self.disk.change_game_time(days, hours, minutes);
+        }
+        fn time_factor(&self) -> f32 {
+            self.disk.time_factor()
+        }
+        fn set_time_factor(&self, factor: f32) {
+            self.disk.set_time_factor(factor);
+        }
+        fn sound_volume(&self) -> f32 {
+            self.disk.sound_volume()
+        }
+        fn set_sound_volume(&self, volume: f32) {
+            self.disk.set_sound_volume(volume);
+        }
+        fn torch_enabled(&self) -> bool {
+            self.disk.torch_enabled()
+        }
+        fn set_torch_enabled(&self, enabled: bool) {
+            self.disk.set_torch_enabled(enabled);
+        }
+        fn set_weather_fx(&self, name: &str, from_time: f32) -> bool {
+            self.disk.set_weather_fx(name, from_time)
+        }
+        fn stop_weather_fx(&self) {
+            self.disk.stop_weather_fx();
+        }
+        fn is_wfx_playing(&self) -> bool {
+            self.disk.is_wfx_playing()
+        }
         fn frame(&self) -> FrameInfo {
             FrameInfo::default()
         }

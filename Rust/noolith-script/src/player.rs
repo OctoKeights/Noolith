@@ -742,6 +742,9 @@ impl PlayerGame {
         if self.pickup_candidate.get() == id {
             self.pickup_candidate.set(0);
         }
+        if let Some(core) = core {
+            core.sync_actor_inventory();
+        }
         true
     }
 

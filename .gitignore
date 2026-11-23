@@ -47,3 +47,7 @@ Rust/target/
 Rust/noolith-bevy/target/
 Rust/noolith-bevy/patched/*/target/
 Rust/noolith-bevy/patched/*/Cargo.lock
+
+# Unattended run outputs and script profiles
+/Screenshots/
+/Profiling/

@@ -94,6 +94,19 @@ impl Player {
             stepped: None,
         }
     }
+
+    /// Teleports the player's capsule so its feet rest at `xray_feet` (`set_actor_position`).
+    pub fn teleport(&mut self, place: &mut Transform, xray_feet: [f32; 3]) {
+        place.translation =
+            space::from_xray_position(xray_feet) + Vec3::Y * self.rules.half_height();
+        self.rules.velocity = [0.0; 3];
+        self.rules.waiting = false;
+    }
+
+    /// Sets the player's horizontal look heading in X-Ray space (`set_actor_direction`).
+    pub fn set_heading(&mut self, heading: f32) {
+        self.rules.yaw = heading;
+    }
 }
 
 /// The capsules the player is, standing and crouched.

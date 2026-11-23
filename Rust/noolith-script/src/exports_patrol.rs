@@ -30,6 +30,10 @@ pub struct ScriptPatrol {
 impl ScriptClass for ScriptPatrol {}
 
 impl ScriptPatrol {
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
     fn path(&self) -> Option<&PatrolPath> {
         self.spawn.as_ref()?.patrols().get(&self.name)
     }

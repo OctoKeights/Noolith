@@ -7,8 +7,9 @@
 use crate::engine::Core;
 use crate::exports_game::namespace_function;
 use crate::game_time::split_time;
+use crate::math::{Fbox, Fvector};
 use crate::state::{Lua, Stack, Value};
-use noolith_data::cpp::f64_to_i32;
+use noolith_data::cpp::{f64_to_i32, f64_to_u32};
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 
@@ -142,6 +143,134 @@ pub fn register_level(lua: &mut Lua) -> Result<(), String> {
                 .and_then(|object| object.get_mut(&kind))
         {
             spot.hint = hint.unwrap_or_default();
+        }
+        Ok(0)
+    });
+    namespace_function(lua, "level", "get_bounding_volume", |s| {
+        let mut bounds = Fbox {
+            min: Fvector::new(-512.0, -64.0, -512.0),
+            max: Fvector::new(512.0, 128.0, 512.0),
+        };
+        if let Some(core) = s.core() {
+            let level_name = core.level_name();
+            if !level_name.is_empty()
+                && let Some(graph) = core.graphs().borrow_mut().level(&level_name)
+                && graph.vertex_count() > 0
+            {
+                let mut min = [f32::INFINITY; 3];
+                let mut max = [f32::NEG_INFINITY; 3];
+                let step = (graph.vertex_count() as usize / 4096).max(1);
+                for v in (0..graph.vertex_count()).step_by(step) {
+                    let p = graph.position(v);
+                    for i in 0..3 {
+                        min[i] = min[i].min(p[i]);
+                        max[i] = max[i].max(p[i]);
+                    }
+                }
+                bounds.min = Fvector::new(min[0] - 50.0, min[1] - 20.0, min[2] - 50.0);
+                bounds.max = Fvector::new(max[0] + 50.0, max[1] + 120.0, max[2] + 50.0);
+            }
+        }
+        s.push_object(bounds)?;
+        Ok(1)
+    });
+    namespace_function(lua, "level", "get_snd_volume", |s| {
+        let v = s.core().map_or(1.0, |core| core.host().sound_volume());
+        push_number(s, f64::from(v))
+    });
+    namespace_function(lua, "level", "set_snd_volume", |s| {
+        if let Some(core) = s.core() {
+            core.host().set_sound_volume(s.number_lenient(1) as f32);
+        }
+        Ok(0)
+    });
+    namespace_function(lua, "level", "get_time_factor", |s| {
+        let v = s.core().map_or(10.0, |core| core.host().time_factor());
+        push_number(s, f64::from(v))
+    });
+    namespace_function(lua, "level", "set_time_factor", |s| {
+        if let Some(core) = s.core() {
+            core.host().set_time_factor(s.number_lenient(1) as f32);
+        }
+        Ok(0)
+    });
+    namespace_function(lua, "level", "change_game_time", |s| {
+        if let Some(core) = s.core() {
+            let days = f64_to_u32(s.number_lenient(1));
+            let hours = f64_to_u32(s.number_lenient(2));
+            let mins = f64_to_u32(s.number_lenient(3));
+            core.host().change_game_time(days, hours, mins);
+        }
+        Ok(0)
+    });
+    namespace_function(lua, "level", "add_cam_effector", |s| {
+        if let (Some(core), Some(file)) = (s.core(), text(s, 1)) {
+            let id = f64_to_i32(s.number_lenient(2));
+            let looped = s.boolean(3);
+            let cb = text(s, 4).unwrap_or_default();
+            core.add_cam_effector(id, &file, looped, &cb, false, 0.0);
+        }
+        Ok(0)
+    });
+    namespace_function(lua, "level", "add_cam_effector2", |s| {
+        if let (Some(core), Some(file)) = (s.core(), text(s, 1)) {
+            let id = f64_to_i32(s.number_lenient(2));
+            let looped = s.boolean(3);
+            let cb = text(s, 4).unwrap_or_default();
+            let fov = if s.top() >= 5 {
+                s.number_lenient(5) as f32
+            } else {
+                0.0
+            };
+            core.add_cam_effector(id, &file, looped, &cb, true, fov);
+        }
+        Ok(0)
+    });
+    namespace_function(lua, "level", "remove_cam_effector", |s| {
+        if let Some(core) = s.core() {
+            core.remove_cam_effector(f64_to_i32(s.number_lenient(1)));
+        }
+        Ok(0)
+    });
+    namespace_function(lua, "level", "add_complex_effector", |s| {
+        if let (Some(core), Some(section)) = (s.core(), text(s, 1)) {
+            let id = f64_to_i32(s.number_lenient(2));
+            let factor = if s.top() >= 3 {
+                s.number_lenient(3) as f32
+            } else {
+                1.0
+            };
+            core.add_complex_effector(&section, id, factor);
+        }
+        Ok(0)
+    });
+    namespace_function(lua, "level", "remove_complex_effector", |s| {
+        if let Some(core) = s.core() {
+            core.remove_complex_effector(f64_to_i32(s.number_lenient(1)));
+        }
+        Ok(0)
+    });
+    namespace_function(lua, "level", "set_weather_fx", |s| {
+        let ok = match (s.core(), text(s, 1)) {
+            (Some(core), Some(name)) => core.host().set_weather_fx(&name, 0.0),
+            _ => false,
+        };
+        s.push_bool(ok);
+        Ok(1)
+    });
+    namespace_function(lua, "level", "start_weather_fx_from_time", |s| {
+        let ok = match (s.core(), text(s, 1)) {
+            (Some(core), Some(name)) => core
+                .host()
+                .set_weather_fx(&name, s.number_lenient(2) as f32),
+            _ => false,
+        };
+        s.push_bool(ok);
+        Ok(1)
+    });
+    namespace_function(lua, "level", "stop_weather_fx", |s| {
+        if let Some(core) = s.core() {
+            core.host().stop_weather_fx();
         }
         Ok(0)
     });

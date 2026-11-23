@@ -43,7 +43,24 @@ const OMNI_BALL_DROP: f32 = 0.2;
 
 /// The torch of the game being played, read the first time it's switched on.
 #[derive(Resource, Default)]
-struct PlayerTorch(Option<(TorchDef, Torch)>);
+pub(crate) struct PlayerTorch(Option<(TorchDef, Torch)>);
+
+impl PlayerTorch {
+    pub(crate) fn is_on(&self) -> bool {
+        self.0.as_ref().is_some_and(|(_, torch)| torch.on)
+    }
+
+    pub(crate) fn set_on(&mut self, game_dir: &std::path::Path, on: bool, yaw: f32, pitch: f32) {
+        let (_, torch) = self.0.get_or_insert_with(|| {
+            let def = TorchDef::read(game_dir);
+            let torch = Torch::new(&def);
+            (def, torch)
+        });
+        if torch.on != on {
+            torch.switch(on, yaw, pitch);
+        }
+    }
+}
 
 /// Whether the command line asked for the torch to start switched on
 /// (`--torch`), for unattended checks.

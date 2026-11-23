@@ -662,14 +662,9 @@ fn active_slot(stack: &mut Stack) -> Result<i32, String> {
     let slot = match player_of(core, &this)? {
         // A person's, as their scripts set it.
         None => this.try_borrow().map_err(q)?.person.active_slot,
-        Some(player) => {
-            let slot = player.borrow().active_slot;
-            if slot != NO_SLOT {
-                slot as u32
-            } else {
-                0xFFFF_FFFF
-            } // NO_ACTIVE_SLOT
-        }
+        // `NO_SLOT` is 0 in 1-based slot numbering (`bind_stalker:save` writes `u8`,
+        // and CoP `xr_effects.disable_ui` compares `active_slot() ~= 0`).
+        Some(player) => player.borrow().active_slot.max(0) as u32,
     };
     stack.push_number(f64::from(slot));
     Ok(1)
@@ -691,6 +686,41 @@ fn activate_slot(stack: &mut Stack) -> Result<i32, String> {
         }
     }
     Ok(0)
+}
+
+fn make_item_active(stack: &mut Stack) -> Result<i32, String> {
+    let (core, this) = (core(stack)?, this(stack)?);
+    let Some(item) = object_at(stack, 2) else {
+        return Ok(0);
+    };
+    let item_id = id_of(&item)?;
+    if let Some(player) = player_of(core, &this)? {
+        core.sync_actor_inventory();
+        if let Some(carried) = core.player_item(item_id) {
+            let slot = carried
+                .borrow()
+                .info
+                .as_ref()
+                .map_or(NO_SLOT, |info| info.slot);
+            if slot > NO_SLOT && slot < SLOT_COUNT {
+                let mut p = player.borrow_mut();
+                let _ = p.inventory.to_slot(Some(&carried), slot);
+                p.active_slot = slot;
+            }
+        }
+        core.sync_actor_inventory();
+    }
+    Ok(0)
+}
+
+fn iterate_inventory_box(stack: &mut Stack) -> Result<i32, String> {
+    iterate_inventory(stack)
+}
+
+fn is_inv_box_empty(stack: &mut Stack) -> Result<i32, String> {
+    let (core, this) = (core(stack)?, this(stack)?);
+    let empty = core.carried_items(id_of(&this)?).is_empty();
+    boolean(stack, empty)
 }
 
 // An item's owner (parent), its condition, and eating it.
@@ -778,6 +808,8 @@ pub(crate) fn add_inventory(
 ) -> ClassBuilder<'_, ObjectHandle> {
     class
         .function("iterate_inventory", f!(iterate_inventory))
+        .function("iterate_inventory_box", f!(iterate_inventory_box))
+        .function("is_inv_box_empty", f!(is_inv_box_empty))
         .function("inventory_for_each", f!(inventory_for_each))
         .function("object", f!(carried))
         .function(
@@ -797,6 +829,7 @@ pub(crate) fn add_inventory(
         .function("active_item", f!(active_item))
         .function("active_slot", f!(active_slot))
         .function("activate_slot", f!(activate_slot))
+        .function("make_item_active", f!(make_item_active))
         .function("parent", f!(parent))
         .function("condition", f!(condition))
         .function("set_condition", f!(set_condition))
@@ -964,6 +997,24 @@ impl SearchPartner for HeldThings {
             core.sync_actor_inventory();
             alife.move_item(&object, ACTOR);
             core.sync_actor_inventory();
+            if !self.person {
+                let take_box_cb = core.script_callback_id("take_item_from_box");
+                if take_box_cb >= 0
+                    && let Some(actor_obj) = core.find_object(ACTOR)
+                    && actor_obj.borrow().has_callback(take_box_cb)
+                {
+                    let box_obj = core.find_object(self.owner);
+                    let item_obj = core.carried_object(id);
+                    core.object_callback(
+                        &actor_obj,
+                        take_box_cb,
+                        &[
+                            crate::alife::Arg::GameObject(box_obj.as_ref()),
+                            crate::alife::Arg::GameObject(item_obj.as_ref()),
+                        ],
+                    );
+                }
+            }
         }
     }
 
@@ -1882,7 +1933,7 @@ mod tests {
                 n(0.0),
                 Value::Bool(true),
                 Value::Nil,
-                n(4294967295.0),
+                n(0.0),
                 Value::Nil,
                 Value::Nil,
                 Value::Nil
@@ -1906,7 +1957,7 @@ mod tests {
             &mut engine,
             "actor:activate_slot(2) local held = { actor:active_slot(), actor:active_item():section() } actor:activate_slot(5) return held[1], held[2], actor:active_slot()",
         );
-        assert_eq!(seen, vec![n(2.0), text("wpn_pm"), n(4294967295.0)]);
+        assert_eq!(seen, vec![n(2.0), text("wpn_pm"), n(0.0)]);
 
         // What the scripts give the actor the player has, and what they take away the
         // player loses.

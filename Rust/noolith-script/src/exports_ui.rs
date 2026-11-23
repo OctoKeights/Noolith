@@ -2341,6 +2341,10 @@ fn register_holders(lua: &mut Lua) -> Result<(), String> {
                 Ok(0)
             }),
         )
+        .function("enable_fake_indicators", f!(|_s| Ok(0)))
+        .function("update_fake_indicators", f!(|_s| Ok(0)))
+        .function("show_messages", f!(|_s| Ok(0)))
+        .function("hide_messages", f!(|_s| Ok(0)))
         .register()?;
     lua.register(
         "get_hud",

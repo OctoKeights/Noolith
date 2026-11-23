@@ -141,6 +141,28 @@ pub trait Host {
     fn saves_dir(&self) -> String {
         String::new()
     }
+    fn set_actor_position(&self, _position: [f32; 3]) {}
+    fn set_actor_direction(&self, _heading: f32) {}
+    fn change_game_time(&self, _days: u32, _hours: u32, _minutes: u32) {}
+    fn time_factor(&self) -> f32 {
+        10.0
+    }
+    fn set_time_factor(&self, _factor: f32) {}
+    fn sound_volume(&self) -> f32 {
+        1.0
+    }
+    fn set_sound_volume(&self, _volume: f32) {}
+    fn torch_enabled(&self) -> bool {
+        false
+    }
+    fn set_torch_enabled(&self, _enabled: bool) {}
+    fn set_weather_fx(&self, _name: &str, _from_time: f32) -> bool {
+        false
+    }
+    fn stop_weather_fx(&self) {}
+    fn is_wfx_playing(&self) -> bool {
+        false
+    }
 }
 
 /// A world sound the scripts play (`sound_object`, X-Ray's `CScriptSound` and
@@ -231,6 +253,11 @@ pub struct DiskHost {
     pub time_ms: Rc<Cell<u32>>,
     /// The game's time of day in seconds.
     pub time_of_day: Rc<Cell<f32>>,
+    pub days: Cell<u32>,
+    pub time_factor_val: Cell<f32>,
+    pub sound_vol: Cell<f32>,
+    pub torch_on: Cell<bool>,
+    pub wfx_playing: Cell<bool>,
     /// Takes a sound set the data hasn't got as present (its first file), as the
     /// harness has no sound archives.
     pub assume_sounds: Cell<bool>,
@@ -246,6 +273,11 @@ impl Default for DiskHost {
             lines: Rc::default(),
             time_ms: Rc::default(),
             time_of_day: Rc::new(Cell::new(9.0 * 3600.0)),
+            days: Cell::new(0),
+            time_factor_val: Cell::new(10.0),
+            sound_vol: Cell::new(1.0),
+            torch_on: Cell::new(false),
+            wfx_playing: Cell::new(false),
             assume_sounds: Cell::new(false),
             assumed: Rc::default(),
             last_base: RefCell::new(String::new()),
@@ -318,7 +350,49 @@ impl Host for DiskHost {
     }
     fn game_time(&self) -> u64 {
         crate::game_time::generate_time(2012, 6, 1, 0, 0, 0, 0)
+            + u64::from(self.days.get()) * 86_400_000
             + (f64::from(self.time_of_day.get()) * 1000.0) as u64
+    }
+    fn change_game_time(&self, days: u32, hours: u32, minutes: u32) {
+        let added_s = hours as f32 * 3600.0 + minutes as f32 * 60.0;
+        let total_s = self.time_of_day.get() + added_s;
+        let extra_days = (total_s / 86_400.0).floor().max(0.0) as u32;
+        self.days.set(
+            self.days
+                .get()
+                .saturating_add(days)
+                .saturating_add(extra_days),
+        );
+        self.time_of_day.set(total_s.rem_euclid(86_400.0));
+    }
+    fn time_factor(&self) -> f32 {
+        self.time_factor_val.get()
+    }
+    fn set_time_factor(&self, factor: f32) {
+        self.time_factor_val.set(factor.max(0.0));
+    }
+    fn sound_volume(&self) -> f32 {
+        self.sound_vol.get()
+    }
+    fn set_sound_volume(&self, volume: f32) {
+        self.sound_vol.set(volume.clamp(0.0, 1.0));
+    }
+    fn torch_enabled(&self) -> bool {
+        self.torch_on.get()
+    }
+    fn set_torch_enabled(&self, enabled: bool) {
+        self.torch_on.set(enabled);
+    }
+    fn set_weather_fx(&self, name: &str, _from_time: f32) -> bool {
+        let ok = !name.is_empty();
+        self.wfx_playing.set(ok);
+        ok
+    }
+    fn stop_weather_fx(&self) {
+        self.wfx_playing.set(false);
+    }
+    fn is_wfx_playing(&self) -> bool {
+        self.wfx_playing.get()
     }
     fn list_files(&self, folder: &str, mask: &str) -> Vec<String> {
         let ending = lower(mask.trim_start_matches('*'));
@@ -448,6 +522,7 @@ pub struct Core {
     pub(crate) weapon_shown: Cell<bool>,
     pub(crate) weapon_blocks: Cell<i32>,
     pub(crate) post_effectors: RefCell<crate::game_object::PostEffectorStore>,
+    pub(crate) cam_effectors: RefCell<crate::exports_world::EffectorStore>,
     /// The player as the game keeps them (their inventory and condition), when the
     /// host has one.
     game_actor: RefCell<Option<Rc<RefCell<noolith_data::game::actor::Actor>>>>,
@@ -1426,6 +1501,7 @@ impl Engine {
             weapon_shown: Cell::new(true),
             weapon_blocks: Cell::new(0),
             post_effectors: Default::default(),
+            cam_effectors: Default::default(),
             game_actor: RefCell::new(None),
             people: Default::default(),
             trade: Default::default(),
@@ -1566,6 +1642,7 @@ pub(crate) mod tests {
         effects: Rc<RefCell<Vec<String>>>,
         handles: Cell<u32>,
         stopped: RefCell<BTreeSet<u32>>,
+        game_ms: Cell<u64>,
     }
 
     impl Files {
@@ -1598,6 +1675,15 @@ pub(crate) mod tests {
         }
         fn time_global(&self) -> u32 {
             1234
+        }
+        fn game_time(&self) -> u64 {
+            self.game_ms.get()
+        }
+        fn change_game_time(&self, days: u32, hours: u32, minutes: u32) {
+            let added = u64::from(days) * 86_400_000
+                + u64::from(hours) * 3_600_000
+                + u64::from(minutes) * 60_000;
+            self.game_ms.set(self.game_ms.get().saturating_add(added));
         }
         fn start_sound(&self, play: &SoundPlay) -> u32 {
             let place = if play.positioned {
@@ -1686,6 +1772,7 @@ pub(crate) mod tests {
             effects: effects.clone(),
             handles: Cell::new(0),
             stopped: RefCell::default(),
+            game_ms: Cell::new(0),
         };
         (Engine::new(Box::new(host), "game\\"), log, effects)
     }

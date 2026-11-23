@@ -106,6 +106,7 @@ pub struct GameObject {
     pub sound_mask: u32,
     pub playing_sounds: Vec<PlayingSound>,
     pub death_sound_enabled: bool,
+    pub world: crate::exports_world::WorldObjectState,
 }
 
 /// A script animation still to play
@@ -229,6 +230,7 @@ impl GameObject {
             sound_mask: 0,
             playing_sounds: Vec::new(),
             death_sound_enabled: true,
+            world: crate::exports_world::WorldObjectState::default(),
         }
     }
 
@@ -342,6 +344,7 @@ impl Core {
 
     /// Lets go of the binder and the callbacks.
     fn clear_binder(&self, object: &ObjectRef) {
+        self.clear_world_state(object);
         let (binder, callbacks) = {
             let mut o = object.borrow_mut();
             (o.binder.take(), std::mem::take(&mut o.callbacks))
@@ -511,13 +514,6 @@ impl Core {
         let (id, name, section) = (spawn.id, spawn.name.clone(), spawn.section.clone());
         let object = Rc::new(RefCell::new(GameObject::new(spawn)));
         self.objects.borrow_mut().insert(id, object.clone());
-        // `CGameObject::net_Spawn`: `shedule_register`. The actor's frame is its
-        // host's, every frame.
-        if id != 0 {
-            self.level_scheduler
-                .borrow_mut()
-                .register(u32::from(id), self.host().time_global());
-        }
         self.prepare_person(&object);
         // `CAI_Stalker::reload`: a person's brain is set up first, and its binder's
         // `reinit` adds to it.
@@ -530,6 +526,16 @@ impl Core {
                 ),
             }
         }
+        let register_scheduled = |object: &ObjectRef| {
+            if id != 0 {
+                let o = object.borrow();
+                if o.has_binder() || o.motivation.is_some() {
+                    self.level_scheduler
+                        .borrow_mut()
+                        .register(u32::from(id), self.host().time_global());
+                }
+            }
+        };
         // `CScriptBinder::reload`: the section's `script_binding` function, called with
         // the object.
         let Some(binding) = self
@@ -538,6 +544,7 @@ impl Core {
             .read_string(&section, "script_binding")
             .map(str::to_string)
         else {
+            register_scheduled(&object);
             return Some(object);
         };
         let l = self.state();
@@ -551,6 +558,7 @@ impl Core {
                     &format!("Cannot find the script binding {binding} of {name}"),
                 );
                 lua_settop(l, top);
+                register_scheduled(&object);
                 return Some(object);
             }
             self.push_game_object(&object);
@@ -558,6 +566,7 @@ impl Core {
                 let error = Stack { l }.string_lenient(-1);
                 self.log(LogLevel::Error, &error);
                 lua_settop(l, top);
+                register_scheduled(&object);
                 return Some(object);
             }
             lua_settop(l, top);
@@ -565,8 +574,10 @@ impl Core {
         // Then `reload(section)`, `reinit()` and `net_spawn()`, as
         // `CGameObject::net_Spawn` calls them.
         if !object.borrow().has_binder() {
+            register_scheduled(&object);
             return Some(object);
         }
+        register_scheduled(&object);
         let spawned = (|| -> Result<bool, String> {
             self.call_binder(&object, "reload", &[Arg::Text(&section)], Wanted::Nothing)?;
             self.call_binder(&object, "reinit", &[], Wanted::Nothing)?;
@@ -735,22 +746,45 @@ impl Core {
             let server = alife.object(id);
             match (online, existing, server) {
                 (true, None, Some(server)) if server.borrow().online => {
-                    let spawn = {
+                    let (spawn, children, is_creature) = {
                         let s = server.borrow();
-                        ObjectSpawn {
-                            id,
-                            name: s.name_replace.clone(),
-                            section: s.section_name.clone(),
-                            clsid: s.script_clsid,
-                            position: [s.position.x, s.position.y, s.position.z],
-                            direction: if s.kind.is(Kind::Creature) {
-                                facing(s.torso.x)
-                            } else {
-                                [0.0, 0.0, 1.0]
+                        let is_creature = s.kind.is(Kind::Creature);
+                        (
+                            ObjectSpawn {
+                                id,
+                                name: s.name_replace.clone(),
+                                section: s.section_name.clone(),
+                                clsid: s.script_clsid,
+                                position: [s.position.x, s.position.y, s.position.z],
+                                direction: if is_creature {
+                                    facing(s.torso.x)
+                                } else {
+                                    facing(s.angle.y)
+                                },
                             },
-                        }
+                            s.children.clone(),
+                            is_creature,
+                        )
                     };
-                    self.spawn_object(spawn);
+                    if self.spawn_object(spawn).is_some() && is_creature {
+                        for child_id in children {
+                            if let Some(child) = alife.object(child_id) {
+                                let is_story = {
+                                    let c = child.borrow();
+                                    c.story_id != 0xFFFF_FFFF
+                                        || c.custom_data.contains("[story_object]")
+                                        || self
+                                            .system_ini()
+                                            .borrow()
+                                            .read_string(&c.section_name, "story_id")
+                                            .is_some_and(|s| !s.is_empty())
+                                };
+                                if is_story {
+                                    let _ = self.carried_object(child_id);
+                                }
+                            }
+                        }
+                    }
                 }
                 (false, Some(existing), _) => {
                     self.destroy_item_objects_of(id);
@@ -783,6 +817,7 @@ impl Core {
         // monster at the camera to every 625 ms from 200 m away, the longest overdue
         // first, for as long as the frame's time allows.
         let frame = self.host().frame();
+        self.update_world_objects(frame.delta_ms);
         let camera = Fvector::new(
             frame.camera_position[0],
             frame.camera_position[1],

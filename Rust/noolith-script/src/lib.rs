@@ -54,6 +54,8 @@ pub mod exports_server;
 #[cfg(has_luajit)]
 pub mod exports_ui;
 #[cfg(has_luajit)]
+pub mod exports_world;
+#[cfg(has_luajit)]
 pub mod factory;
 #[cfg(has_luajit)]
 pub mod ffi;

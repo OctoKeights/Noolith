@@ -73,6 +73,23 @@ impl GameClock {
         self.time_of_day.set(seconds.max(0.0));
     }
 
+    /// Advances the game clock by `days`, `hours`, and `minutes` (`level.change_game_time`).
+    pub fn advance_game_time(&self, days: u32, hours: u32, minutes: u32) -> f32 {
+        let added = hours as f32 * 3600.0 + minutes as f32 * 60.0;
+        let total = self.time_of_day.get() + added;
+        let extra_days = (total / 86_400.0).floor().max(0.0) as u32;
+        let next_tod = total.rem_euclid(86_400.0);
+        self.days.set(
+            self.days
+                .get()
+                .saturating_add(days)
+                .saturating_add(extra_days),
+        );
+        self.time_of_day.set(next_tod);
+        self.last_seconds.set(next_tod);
+        next_tod
+    }
+
     /// Restores the days elapsed from a saved game's `game_time` (ms) and
     /// `time_of_day` (s).
     pub fn restore_saved_time(&self, game_time: u64, time_of_day: f32) {
@@ -392,6 +409,55 @@ impl<F: Host> Host for GameHost<F> {
 
     fn saves_dir(&self) -> String {
         self.front.saves_dir()
+    }
+
+    fn set_actor_position(&self, position: [f32; 3]) {
+        self.front.set_actor_position(position);
+    }
+
+    fn set_actor_direction(&self, heading: f32) {
+        self.front.set_actor_direction(heading);
+    }
+
+    fn change_game_time(&self, days: u32, hours: u32, minutes: u32) {
+        self.clock.advance_game_time(days, hours, minutes);
+        self.front.change_game_time(days, hours, minutes);
+    }
+
+    fn time_factor(&self) -> f32 {
+        self.front.time_factor()
+    }
+
+    fn set_time_factor(&self, factor: f32) {
+        self.front.set_time_factor(factor);
+    }
+
+    fn sound_volume(&self) -> f32 {
+        self.front.sound_volume()
+    }
+
+    fn set_sound_volume(&self, volume: f32) {
+        self.front.set_sound_volume(volume);
+    }
+
+    fn torch_enabled(&self) -> bool {
+        self.front.torch_enabled()
+    }
+
+    fn set_torch_enabled(&self, enabled: bool) {
+        self.front.set_torch_enabled(enabled);
+    }
+
+    fn set_weather_fx(&self, name: &str, from_time: f32) -> bool {
+        self.front.set_weather_fx(name, from_time)
+    }
+
+    fn stop_weather_fx(&self) {
+        self.front.stop_weather_fx();
+    }
+
+    fn is_wfx_playing(&self) -> bool {
+        self.front.is_wfx_playing()
     }
 }
 

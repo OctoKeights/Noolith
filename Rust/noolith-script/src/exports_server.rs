@@ -507,10 +507,9 @@ fn set_vector_property(stack: &mut Stack, kind: Kind, field: VectorField) -> Res
     Ok(0)
 }
 
-/// `cse_abstract`'s `spawn_ini()`: the object's custom data as an `ini_file`,
-/// kept with the object.
-fn spawn_ini(stack: &mut Stack) -> Result<i32, String> {
-    let o = object(stack, 1)?;
+/// `cse_abstract`'s and `game_object`'s `spawn_ini()`: the object's custom data
+/// as an `ini_file`, kept with the object.
+pub(crate) fn push_spawn_ini(stack: &mut Stack, o: &ServerRef) -> Result<i32, String> {
     let (stale, data) = {
         let o = o.borrow();
         (o.spawn_ini_stale, o.custom_data.clone())
@@ -551,6 +550,11 @@ fn spawn_ini(stack: &mut Stack) -> Result<i32, String> {
     }
     o.borrow_mut().spawn_ini_stale = false;
     Ok(1)
+}
+
+fn spawn_ini(stack: &mut Stack) -> Result<i32, String> {
+    let o = object(stack, 1)?;
+    push_spawn_ini(stack, &o)
 }
 
 unsafe extern "C-unwind" fn squad_members_iterator(l: *mut lua_State) -> c_int {
@@ -689,6 +693,13 @@ fn own_members<const K: u16>(mut b: ClassBuilder<'_, Cse<K>>) -> ClassBuilder<'_
                     f!(|s| {
                         let v = object(s, 1)?.borrow().script_clsid;
                         number(s, f64::from(v))
+                    }),
+                )
+                .function(
+                    "set_yaw",
+                    f!(|s| {
+                        object(s, 1)?.borrow_mut().angle.y = s.number_lenient(2) as f32;
+                        Ok(0)
                     }),
                 )
                 .function("spawn_ini", f!(spawn_ini))
@@ -1052,6 +1063,9 @@ fn own_members<const K: u16>(mut b: ClassBuilder<'_, Cse<K>>) -> ClassBuilder<'_
                         Ok(0)
                     }),
                 );
+        }
+        Kind::CustomZone => {
+            b = b.function("spawn_artefacts", nothing);
         }
         Kind::SmartCover => {
             b = b

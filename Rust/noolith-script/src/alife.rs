@@ -1487,7 +1487,7 @@ impl ALife {
                     if !kind.is(Kind::Monster) || group_id == 0xFFFF {
                         switchables.push(id);
                     }
-                } else if self.is_script_zone(core, &object.borrow()) {
+                } else if self.is_level_object(core, &object.borrow()) {
                     switchables.push(id);
                 }
             }
@@ -1497,11 +1497,8 @@ impl ALife {
     }
 
     /// Returns whether this is a trigger zone the scripts run: a plain space
-    /// restrictor bound to `bind_restrictor`, whose logic gives tasks, teleports
-    /// and plays cutscenes. They come onto the level with it, as level objects.
+    /// restrictor bound to `bind_restrictor`.
     pub fn is_script_zone(&self, core: &Core, object: &ServerObject) -> bool {
-        // Not the classes built on the space restrictor (smart terrains, anomalies,
-        // level changers).
         if !object.kind.is(Kind::Restrictor)
             || object.kind.is(Kind::SmartZone)
             || object.kind.is(Kind::LevelChanger)
@@ -1509,18 +1506,72 @@ impl ALife {
         {
             return false;
         }
-        if let Some(known) = self.script_zone_sections.borrow().get(&object.section_name) {
-            return *known;
-        }
-        let zone = core
-            .system_ini()
+        core.system_ini()
             .borrow()
             .read_string(&object.section_name, "script_binding")
-            == Some("bind_restrictor.bind");
-        self.script_zone_sections
-            .borrow_mut()
-            .insert(object.section_name.clone(), zone);
-        zone
+            == Some("bind_restrictor.bind")
+    }
+
+    /// Returns whether a non-creature dynamic object on the current level gets
+    /// a `game_object` when online: scripted zones, anomaly fields, campfires,
+    /// level changers, stash boxes, helicopters, smart covers, story-ID objects,
+    /// and scripted physics props/doors.
+    pub fn is_level_object(&self, core: &Core, object: &ServerObject) -> bool {
+        if !object.kind.is(Kind::Dynamic)
+            || object.kind.is(Kind::Creature)
+            || object.kind.is(Kind::Group)
+            || object.kind.is(Kind::SmartZone)
+        {
+            return false;
+        }
+        if object.kind.is(Kind::LevelChanger)
+            || object.kind.is(Kind::InventoryBox)
+            || object.kind.is(Kind::Helicopter)
+            || object.story_id != 0xFFFF_FFFF
+            || object.custom_data.contains("[story_object]")
+        {
+            return true;
+        }
+        let section_flag = self
+            .script_zone_sections
+            .borrow()
+            .get(&object.section_name)
+            .copied();
+        let has_binding_or_story = section_flag.unwrap_or_else(|| {
+            let sys = core.system_ini();
+            let sys = sys.borrow();
+            let relevant = sys
+                .read_string(&object.section_name, "script_binding")
+                .is_some_and(|b| !b.is_empty())
+                || sys
+                    .read_string(&object.section_name, "story_id")
+                    .is_some_and(|s| !s.is_empty());
+            self.script_zone_sections
+                .borrow_mut()
+                .insert(object.section_name.clone(), relevant);
+            relevant
+        });
+        if !has_binding_or_story {
+            return false;
+        }
+        // Plain static props (`physic_object` / `physic_destroyable_object`) with empty
+        // `custom_data` exit `bind_physic_object.init` immediately without binding.
+        if (object.kind == Kind::Physic || object.kind == Kind::Breakable)
+            && object.custom_data.trim().is_empty()
+            && !object.section_name.contains("door")
+            && !object.section_name.contains("projector")
+            && !object.section_name.contains("search_light")
+        {
+            let is_generic_phys = core
+                .system_ini()
+                .borrow()
+                .read_string(&object.section_name, "script_binding")
+                == Some("bind_physic_object.init");
+            if is_generic_phys {
+                return false;
+            }
+        }
+        true
     }
 
     /// An object came onto the level or left it: the online creatures hear of it,
@@ -1874,9 +1925,13 @@ impl ALife {
                 near(&o, far)
             }
         };
-        let (is_empty_group, online) = {
+        let (is_empty_group, is_inv_box, online) = {
             let o = object.borrow();
-            (o.kind.is(Kind::Group) && o.members.is_empty(), o.online)
+            (
+                o.kind.is(Kind::Group) && o.members.is_empty(),
+                o.kind.is(Kind::InventoryBox),
+                o.online,
+            )
         };
         if is_empty_group {
             return Ok(());
@@ -1888,7 +1943,10 @@ impl ALife {
             if !any_near(1e30) || !core.virtual_bool(object, "can_switch_online")? {
                 return Ok(());
             }
-            if core.virtual_bool(object, "can_switch_offline")? && !any_near(online_distance) {
+            if !is_inv_box
+                && core.virtual_bool(object, "can_switch_offline")?
+                && !any_near(online_distance)
+            {
                 return Ok(());
             }
             self.switch_online(core, object)
@@ -1896,7 +1954,9 @@ impl ALife {
             if !core.virtual_bool(object, "can_switch_offline")? {
                 return Ok(());
             }
-            if core.virtual_bool(object, "can_switch_online")? && any_near(offline_distance) {
+            if core.virtual_bool(object, "can_switch_online")?
+                && (any_near(offline_distance) || (is_inv_box && any_near(1e30)))
+            {
                 return Ok(());
             }
             self.switch_offline(core, object)
@@ -2487,7 +2547,7 @@ impl Core {
     fn on_alife_switch(&self, simulator: &ALife, object: &ServerRef, online: bool) {
         let o = object.borrow();
         let creature = o.kind.is(Kind::Creature);
-        if o.id != 0 && !creature && simulator.is_script_zone(self, &o) {
+        if o.id != 0 && !creature && simulator.is_level_object(self, &o) {
             // A level object only, with nothing to show.
             self.pending_level_objects.borrow_mut().push((o.id, online));
             return;
