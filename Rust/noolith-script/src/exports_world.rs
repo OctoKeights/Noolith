@@ -2,6 +2,7 @@
 //! effectors, hits, and scripted monster actions exposed on `game_object` and
 //! `level`.
 
+use crate::alife::Arg;
 use crate::engine::{Core, LogLevel, SoundPlay};
 use crate::engine_class::{ClassBuilder, ScriptClass};
 use crate::exports::{QUIET, quiet};
@@ -54,6 +55,7 @@ pub struct WorldObjectState {
     /// Animated physics object playback (`bind_door_labx8`, `CPhysicObject`).
     pub anim_speed: f32,
     pub anim_time: f32,
+    pub anim_duration: f32,
     pub cycle_anim: String,
     pub bones_sound_playing: bool,
     pub heli: Box<HelicopterState>,
@@ -109,6 +111,7 @@ impl Default for WorldObjectState {
             door_registered_for_npc: false,
             anim_speed: 0.0,
             anim_time: 0.0,
+            anim_duration: 3.0,
             cycle_anim: String::new(),
             bones_sound_playing: false,
             heli: Box::default(),
@@ -150,9 +153,11 @@ pub struct HelicopterState {
     pub dest_position: Option<Fvector>,
     pub look_point: Option<Fvector>,
     pub patrol_path: String,
+    pub patrol_index: usize,
     pub round_center: Option<(Fvector, f32, bool)>,
     pub enemy_id: u16,
     pub enemy_pos: Option<Fvector>,
+    pub next_fire_ms: u32,
     pub lighting: bool,
     pub engine_sound: bool,
     pub flame: bool,
@@ -184,9 +189,11 @@ impl Default for HelicopterState {
             dest_position: None,
             look_point: None,
             patrol_path: String::new(),
+            patrol_index: 0,
             round_center: None,
             enemy_id: 0xFFFF,
             enemy_pos: None,
+            next_fire_ms: 0,
             lighting: false,
             engine_sound: true,
             flame: false,
@@ -456,7 +463,191 @@ fn object_arg(stack: &Stack, index: i32) -> Option<ObjectRef> {
 
 // ---- Lifecycle & per-frame simulation hooks ----
 
+/// Snapshot of an online scripted physics prop, door, button, or hanging lamp
+/// for synchronizing visual and physical entities in the front end.
+#[derive(Clone, Debug)]
+pub struct WorldPropSync {
+    pub id: u16,
+    pub position: [f32; 3],
+    pub direction: [f32; 3],
+    pub door_controlled: bool,
+    pub door_angle: f32,
+    pub physics_fixed: bool,
+    pub anim_active: bool,
+    pub anim_time: f32,
+    pub anim_duration: f32,
+    pub cycle_anim: String,
+    pub lamp_on: bool,
+    pub moved: bool,
+}
+
+/// Snapshot of an online `CHelicopter` (`Kind::Helicopter`) on the level.
+#[derive(Clone, Debug)]
+pub struct OnlineHelicopter {
+    pub id: u16,
+    pub visual: String,
+    pub position: [f32; 3],
+    pub direction: [f32; 3],
+    pub velocity: [f32; 3],
+    pub engine_sound: bool,
+    pub lighting: bool,
+    pub flame: bool,
+    pub dead: bool,
+}
+
+/// Snapshot of an online anomalous zone or campfire (`Kind::CustomZone` and
+/// subclasses) for synchronizing `enable_anomaly` / `disable_anomaly` and
+/// `CZoneCampfire:turn_on` / `turn_off`.
+#[derive(Clone, Debug)]
+pub struct WorldZoneSync {
+    pub id: u16,
+    pub spawn_position: [f32; 3],
+    pub anomaly_enabled: bool,
+    pub anomaly_power: f32,
+    pub campfire_on: bool,
+}
+
 impl Core {
+    /// Returns snapshots of online scripted world props (doors, buttons, Lab X8
+    /// animated doors, hanging lamps, and moving flares) on the current level.
+    pub fn world_prop_syncs(&self) -> Vec<WorldPropSync> {
+        let Some(alife) = self.alife() else {
+            return Vec::new();
+        };
+        let Ok(objects) = self.objects.try_borrow() else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        for (&id, obj) in objects.iter() {
+            if id == 0 {
+                continue;
+            }
+            let Some(server) = alife.object(id) else {
+                continue;
+            };
+            let Ok(so) = server.try_borrow() else {
+                continue;
+            };
+            if so.kind.is(Kind::Creature)
+                || so.kind.is(Kind::Group)
+                || so.kind.is(Kind::Helicopter)
+                || so.parent_id != 0xFFFF
+            {
+                continue;
+            }
+            let is_prop = matches!(
+                so.kind,
+                Kind::Physic | Kind::Breakable | Kind::Lamp | Kind::DynamicVisual
+            );
+            let Ok(lo) = obj.try_borrow() else {
+                continue;
+            };
+            let door_controlled =
+                lo.world.door_registered_for_npc || lo.world.joint_max_force > 0.0;
+            let anim_active = lo.world.anim_speed != 0.0 || lo.world.anim_time > 0.0;
+            if !is_prop
+                && !door_controlled
+                && !anim_active
+                && lo.world.cycle_anim.is_empty()
+                && lo.world.const_force.is_none()
+            {
+                continue;
+            }
+            out.push(WorldPropSync {
+                id,
+                position: lo.desc.position,
+                direction: lo.desc.direction,
+                door_controlled,
+                door_angle: lo.world.door_angle,
+                physics_fixed: lo.world.physics_fixed,
+                anim_active,
+                anim_time: lo.world.anim_time,
+                anim_duration: lo.world.anim_duration.max(0.1),
+                cycle_anim: lo.world.cycle_anim.clone(),
+                lamp_on: lo.world.lamp_on,
+                moved: lo.world.const_force.is_some(),
+            });
+        }
+        out
+    }
+
+    /// Returns snapshots of all online `CHelicopter` entities on the level.
+    pub fn online_helicopters(&self) -> Vec<OnlineHelicopter> {
+        let Some(alife) = self.alife() else {
+            return Vec::new();
+        };
+        let Ok(objects) = self.objects.try_borrow() else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        for (&id, obj) in objects.iter() {
+            if id == 0 {
+                continue;
+            }
+            let Some(server) = alife.object(id) else {
+                continue;
+            };
+            let Ok(so) = server.try_borrow() else {
+                continue;
+            };
+            if !so.kind.is(Kind::Helicopter) {
+                continue;
+            }
+            let Ok(lo) = obj.try_borrow() else {
+                continue;
+            };
+            let h = &lo.world.heli;
+            out.push(OnlineHelicopter {
+                id,
+                visual: so.visual_name.clone(),
+                position: lo.desc.position,
+                direction: lo.desc.direction,
+                velocity: [h.velocity.x, h.velocity.y, h.velocity.z],
+                engine_sound: h.engine_sound && h.state == 0,
+                lighting: h.lighting && h.state == 0,
+                flame: h.flame,
+                dead: h.state != 0 || h.health <= 0.0,
+            });
+        }
+        out
+    }
+
+    /// Returns snapshots of online anomalous zones and campfires on the level.
+    pub fn world_zone_syncs(&self) -> Vec<WorldZoneSync> {
+        let Some(alife) = self.alife() else {
+            return Vec::new();
+        };
+        let Ok(objects) = self.objects.try_borrow() else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        for (&id, obj) in objects.iter() {
+            if id == 0 {
+                continue;
+            }
+            let Some(server) = alife.object(id) else {
+                continue;
+            };
+            let Ok(so) = server.try_borrow() else {
+                continue;
+            };
+            if !so.kind.is(Kind::CustomZone) {
+                continue;
+            }
+            let Ok(lo) = obj.try_borrow() else {
+                continue;
+            };
+            out.push(WorldZoneSync {
+                id,
+                spawn_position: [so.position.x, so.position.y, so.position.z],
+                anomaly_enabled: lo.world.anomaly_enabled,
+                anomaly_power: lo.world.anomaly_power,
+                campfire_on: lo.world.campfire_on,
+            });
+        }
+        out
+    }
+
     /// Drops any fastcall and world particles held on `object`.
     pub(crate) fn clear_world_state(&self, object: &ObjectRef) {
         let (fastcall, particles) = {
@@ -484,15 +675,23 @@ impl Core {
         }
     }
 
-    /// Steps door joints, Lab X8 door animations, fastcalls, and camera
-    /// effectors for `delta_ms`.
+    /// Steps door joints, Lab X8 door animations, signal flares, helicopters,
+    /// fastcalls, and camera effectors for `delta_ms`.
     pub(crate) fn update_world_objects(&self, delta_ms: u32) {
         let dt = (delta_ms as f32 / 1000.0).clamp(0.0, 0.25);
+        let now_ms = self.host().time_global();
+        let alife = self.alife();
+        let spawn = self.spawn();
         let objects: Vec<ObjectRef> = self.objects.borrow().values().cloned().collect();
+        let mut anim_ended: Vec<ObjectRef> = Vec::new();
+        let mut heli_points: Vec<(ObjectRef, f32, Fvector, i32)> = Vec::new();
+        let mut heli_shots: Vec<(u16, Fvector, u16, Fvector)> = Vec::new();
+
         for object in &objects {
             if dt > 0.0
                 && let Ok(mut o) = object.try_borrow_mut()
             {
+                let obj_id = o.desc.id;
                 if !o.world.physics_frozen && o.world.joint_max_force > 0.0 {
                     let (lo, hi) = o.world.joint_limits;
                     // In X-Ray ODE (`ph_door.script`), negative velocity opens toward `hi_limits`
@@ -503,9 +702,198 @@ impl Core {
                     }
                 }
                 if o.world.anim_speed != 0.0 {
-                    o.world.anim_time =
-                        (o.world.anim_time + o.world.anim_speed * dt).clamp(0.0, 5.0);
+                    let dur = o.world.anim_duration.max(0.25);
+                    let next = o.world.anim_time + o.world.anim_speed * dt;
+                    if o.world.anim_speed > 0.0 && next >= dur {
+                        o.world.anim_time = dur;
+                        o.world.anim_speed = 0.0;
+                        anim_ended.push(object.clone());
+                    } else if o.world.anim_speed < 0.0 && next <= 0.0 {
+                        o.world.anim_time = 0.0;
+                        o.world.anim_speed = 0.0;
+                        anim_ended.push(object.clone());
+                    } else {
+                        o.world.anim_time = next.clamp(0.0, dur);
+                    }
                 }
+                if let Some((dir, force, rem_ms)) = o.world.const_force {
+                    let speed = (force / 20.0).clamp(-40.0, 40.0);
+                    o.desc.position[0] += dir.x * speed * dt;
+                    o.desc.position[1] += dir.y * speed * dt;
+                    o.desc.position[2] += dir.z * speed * dt;
+                    if let Some(server) = alife.as_ref().and_then(|a| a.object(obj_id))
+                        && let Ok(mut s) = server.try_borrow_mut()
+                    {
+                        s.position = Fvector::new(
+                            o.desc.position[0],
+                            o.desc.position[1],
+                            o.desc.position[2],
+                        );
+                    }
+                    let left = rem_ms - delta_ms as i32;
+                    o.world.const_force = (left > 0).then_some((dir, force, left));
+                }
+                if let Some((ref path_name, mut idx, force)) = o.world.artefact_path.clone()
+                    && let Some(patrol) = spawn
+                        .as_ref()
+                        .and_then(|sp| sp.patrols().get(path_name))
+                        .filter(|p| !p.points.is_empty())
+                {
+                    let cur_idx = idx as usize % patrol.points.len();
+                    let pt = patrol.points[cur_idx].position;
+                    let wp = Fvector::new(pt[0], pt[1] + 0.35, pt[2]);
+                    let cur =
+                        Fvector::new(o.desc.position[0], o.desc.position[1], o.desc.position[2]);
+                    let to_wp = wp - cur;
+                    let dist = to_wp.magnitude();
+                    let speed = (force.x.abs().max(force.z.abs()) / 60.0).clamp(1.5, 6.0);
+                    let step = speed * dt;
+                    let next_pos = if dist <= 0.25 || step >= dist {
+                        idx = ((cur_idx + 1) % patrol.points.len()) as u32;
+                        wp
+                    } else {
+                        cur.mad(to_wp.normalize_safe(), step)
+                    };
+                    o.desc.position = [next_pos.x, next_pos.y, next_pos.z];
+                    if let Some((_, stored_idx, _)) = &mut o.world.artefact_path {
+                        *stored_idx = idx;
+                    }
+                    if let Some(server) = alife.as_ref().and_then(|a| a.object(obj_id))
+                        && let Ok(mut s) = server.try_borrow_mut()
+                    {
+                        s.position = next_pos;
+                    }
+                }
+
+                let is_heli = alife
+                    .as_ref()
+                    .and_then(|a| a.object(obj_id))
+                    .and_then(|s| s.try_borrow().ok().map(|s| s.kind.is(Kind::Helicopter)))
+                    .unwrap_or(false)
+                    || o.world.heli.dest_position.is_some()
+                    || !o.world.heli.patrol_path.is_empty()
+                    || o.world.heli.round_center.is_some();
+                if is_heli {
+                    let mut pos =
+                        Fvector::new(o.desc.position[0], o.desc.position[1], o.desc.position[2]);
+                    let mut moved = false;
+                    if o.world.heli.state != 0 {
+                        if pos.y > 0.0 {
+                            o.world.heli.velocity.y =
+                                (o.world.heli.velocity.y - 9.8 * dt).max(-45.0);
+                            pos = pos.mad(o.world.heli.velocity, dt);
+                            if pos.y <= 0.0 {
+                                pos.y = 0.0;
+                                o.world.heli.velocity = Fvector::default();
+                            }
+                            moved = true;
+                        }
+                    } else if let Some(dest) = o.world.heli.dest_position {
+                        let to_dest = dest - pos;
+                        let dist = to_dest.magnitude();
+                        let max_v = o.world.heli.max_velocity.max(1.0);
+                        let acc_fw = o.world.heli.linear_acc_fw.abs().max(2.0);
+                        let cur_v = o.world.heli.velocity.magnitude();
+                        let next_v = (cur_v + acc_fw * dt).min(max_v).max(2.0);
+                        let step = next_v * dt;
+                        if dist <= 1.0 || step >= dist {
+                            pos = dest;
+                            let end_v = o.world.heli.speed_in_dest_point.max(0.0);
+                            let dir = to_dest.normalize_safe();
+                            o.world.heli.velocity =
+                                Fvector::new(dir.x * end_v, dir.y * end_v, dir.z * end_v);
+                            o.world.heli.dest_position = None;
+                            heli_points.push((object.clone(), 0.0, pos, -1));
+                        } else {
+                            let dir = to_dest.normalize_safe();
+                            o.world.heli.velocity =
+                                Fvector::new(dir.x * next_v, dir.y * next_v, dir.z * next_v);
+                            pos = pos.mad(dir, step);
+                        }
+                        moved = true;
+                    } else if !o.world.heli.patrol_path.is_empty() {
+                        if let Some(patrol) = spawn
+                            .as_ref()
+                            .and_then(|sp| sp.patrols().get(&o.world.heli.patrol_path))
+                            .filter(|p| !p.points.is_empty())
+                        {
+                            let idx = o.world.heli.patrol_index % patrol.points.len();
+                            let pt = patrol.points[idx].position;
+                            let wp = Fvector::new(pt[0], pt[1], pt[2]);
+                            let to_wp = wp - pos;
+                            let dist = to_wp.magnitude();
+                            let speed = o.world.heli.max_velocity.max(5.0);
+                            let step = speed * dt;
+                            if dist <= 1.5 || step >= dist {
+                                pos = wp;
+                                o.world.heli.patrol_index = (idx + 1) % patrol.points.len();
+                                heli_points.push((object.clone(), 0.0, pos, idx as i32));
+                            } else {
+                                let dir = to_wp.normalize_safe();
+                                o.world.heli.velocity =
+                                    Fvector::new(dir.x * speed, dir.y * speed, dir.z * speed);
+                                pos = pos.mad(dir, step);
+                            }
+                            moved = true;
+                        }
+                    } else if let Some((center, radius, cw)) = o.world.heli.round_center {
+                        let r = radius.max(5.0);
+                        let speed = o.world.heli.max_velocity.max(5.0);
+                        let rel_x = pos.x - center.x;
+                        let rel_z = pos.z - center.z;
+                        let angle =
+                            rel_z.atan2(rel_x) + (if cw { -1.0 } else { 1.0 }) * (speed / r) * dt;
+                        let next_pos = Fvector::new(
+                            center.x + angle.cos() * r,
+                            center.y,
+                            center.z + angle.sin() * r,
+                        );
+                        let vel = (next_pos - pos).normalize_safe();
+                        o.world.heli.velocity =
+                            Fvector::new(vel.x * speed, vel.y * speed, vel.z * speed);
+                        pos = next_pos;
+                        moved = true;
+                    }
+
+                    let look_dir = o
+                        .world
+                        .heli
+                        .look_point
+                        .map(|lp| Fvector::new(lp.x - pos.x, 0.0, lp.z - pos.z))
+                        .filter(|d| d.square_magnitude() > 1e-3)
+                        .or_else(|| {
+                            let v = o.world.heli.velocity;
+                            let h = Fvector::new(v.x, 0.0, v.z);
+                            (h.square_magnitude() > 1e-3).then_some(h)
+                        });
+                    if let Some(d) = look_dir {
+                        let dn = d.normalize();
+                        o.desc.direction = [dn.x, 0.0, dn.z];
+                    }
+                    if moved {
+                        o.desc.position = [pos.x, pos.y, pos.z];
+                        if let Some(server) = alife.as_ref().and_then(|a| a.object(obj_id))
+                            && let Ok(mut s) = server.try_borrow_mut()
+                        {
+                            s.position = pos;
+                            s.angle.y = (-o.desc.direction[0]).atan2(o.desc.direction[2]);
+                        }
+                    }
+                    if o.world.heli.state == 0
+                        && o.world.heli.use_mgun_on_attack
+                        && now_ms >= o.world.heli.next_fire_ms
+                        && (o.world.heli.enemy_id != 0xFFFF || o.world.heli.enemy_pos.is_some())
+                    {
+                        o.world.heli.next_fire_ms = now_ms.wrapping_add(250);
+                        heli_shots.push((
+                            obj_id,
+                            pos,
+                            o.world.heli.enemy_id,
+                            o.world.heli.enemy_pos.unwrap_or_default(),
+                        ));
+                    }
+                }
+
                 // Keep moving particles attached to the object's position.
                 let pos = o.desc.position;
                 for &handle in o.world.particles.values() {
@@ -558,6 +946,99 @@ impl Core {
                 }
             }
         }
+
+        let script_anim_cb = self.script_callback_id("script_animation");
+        if script_anim_cb >= 0 {
+            for obj in anim_ended {
+                if obj
+                    .try_borrow()
+                    .is_ok_and(|o| o.has_callback(script_anim_cb))
+                {
+                    self.object_callback(
+                        &obj,
+                        script_anim_cb,
+                        &[Arg::Bool(true), Arg::Number(0.0)],
+                    );
+                }
+            }
+        }
+
+        let heli_pt_cb = self.script_callback_id("helicopter_on_point");
+        if heli_pt_cb >= 0 {
+            for (obj, dist, pt, idx) in heli_points {
+                if obj.try_borrow().is_ok_and(|o| o.has_callback(heli_pt_cb)) {
+                    let push_pt = || {
+                        let _ = Stack { l: self.state() }.push_object(pt);
+                    };
+                    self.object_callback(
+                        &obj,
+                        heli_pt_cb,
+                        &[
+                            Arg::Number(f64::from(dist)),
+                            Arg::Push(&push_pt),
+                            Arg::Number(f64::from(idx)),
+                        ],
+                    );
+                }
+            }
+        }
+
+        for (heli_id, heli_pos, enemy_id, fallback_pos) in heli_shots {
+            let target = if enemy_id != 0xFFFF {
+                self.find_object(enemy_id)
+                    .filter(|t| t.try_borrow().is_ok_and(|o| self.object_alive(&o)))
+                    .and_then(|t| {
+                        t.try_borrow()
+                            .ok()
+                            .map(|o| o.position() + Fvector::new(0.0, 1.0, 0.0))
+                    })
+            } else {
+                Some(fallback_pos)
+            };
+            let Some(target_pos) = target else { continue };
+            let (min_d, max_d) = self
+                .find_object(heli_id)
+                .and_then(|h| {
+                    h.try_borrow()
+                        .ok()
+                        .map(|o| (o.world.heli.min_mgun_dist, o.world.heli.max_mgun_dist))
+                })
+                .unwrap_or((15.0, 150.0));
+            let delta = target_pos - heli_pos;
+            let dist = delta.magnitude();
+            if dist < min_d || dist > max_d || dist <= 0.5 {
+                continue;
+            }
+            let dir = delta.normalize();
+            let shot = noolith_data::game::weapon::Shot {
+                origin: [heli_pos.x, heli_pos.y - 1.2, heli_pos.z],
+                direction: [dir.x, dir.y, dir.z],
+                speed: 750.0,
+                power: 0.35,
+                impulse: 120.0,
+                pierce: 1.5,
+                air_resistance: 0.2,
+                max_distance: max_d + 50.0,
+                who: u32::from(heli_id),
+                ..noolith_data::game::weapon::Shot::default()
+            };
+            self.npc_shots.borrow_mut().push((shot, heli_id));
+            if !self.external_ballistics() && enemy_id == 0 {
+                let hit = noolith_data::game::combat::Hit {
+                    kind: noolith_data::game::combat::HitType::FireWound,
+                    power: 0.12,
+                    impulse: 60.0,
+                    direction: [dir.x, dir.y, dir.z],
+                    who: u32::from(heli_id),
+                    ..noolith_data::game::combat::Hit::default()
+                };
+                if let Some(player) = self.game_actor() {
+                    player.borrow_mut().take_hit(&hit);
+                }
+                self.pending_actor_hits.borrow_mut().push(hit);
+            }
+        }
+
         self.update_cam_effectors(dt);
         self.check_level_changers();
     }
@@ -1151,6 +1632,42 @@ fn apply_hit(stack: &mut Stack) -> Result<i32, String> {
         let v = victim.try_borrow().map_err(q)?;
         (v.desc.id, v.invulnerable)
     };
+    let heli_hit_cb = core.script_callback_id("helicopter_on_hit");
+    let is_heli = core
+        .alife()
+        .and_then(|a| a.object(victim_id))
+        .and_then(|s| s.try_borrow().ok().map(|s| s.kind.is(Kind::Helicopter)))
+        .unwrap_or(false)
+        || (heli_hit_cb >= 0
+            && victim
+                .try_borrow()
+                .is_ok_and(|o| o.has_callback(heli_hit_cb)));
+    if is_heli {
+        if !invulnerable
+            && h.power > 0.0
+            && let Ok(mut v) = victim.try_borrow_mut()
+            && !v.world.heli.immortal
+        {
+            v.world.heli.health = (v.world.heli.health - h.power).clamp(0.0, 1.0);
+        }
+        if heli_hit_cb >= 0
+            && victim
+                .try_borrow()
+                .is_ok_and(|o| o.has_callback(heli_hit_cb))
+        {
+            core.object_callback(
+                &victim,
+                heli_hit_cb,
+                &[
+                    Arg::Number(f64::from(h.power)),
+                    Arg::Number(f64::from(h.impulse)),
+                    Arg::Number(f64::from(h.hit_type)),
+                    Arg::Number(f64::from(who_id)),
+                ],
+            );
+        }
+        return Ok(0);
+    }
     core.notify_creature_hit(
         victim_id,
         h.power,
@@ -2358,7 +2875,23 @@ pub fn register_world(lua: &mut Lua) -> Result<(), String> {
     let (r_t_r, w_t_r) = heli_float_prop!(time_between_rocket_attack);
     let (r_tol, w_tol) = heli_float_prop!(barrel_dir_tolerance);
 
+    let (r_flame, w_flame) = heli_bool_prop!(flame);
+
     lua.class::<HelicopterHandle>("CHelicopter")
+        .property(
+            "m_dead",
+            f!(|s| {
+                let o = heli_of(s)?;
+                let dead = o.try_borrow().map_err(q)?.world.heli.state != 0;
+                boolean(s, dead)
+            }),
+            Some(f!(|s| {
+                let o = heli_of(s)?;
+                o.try_borrow_mut().map_err(q)?.world.heli.state = i32::from(s.boolean(2));
+                Ok(0)
+            })),
+        )
+        .property("m_flame_started", r_flame, w_flame)
         .property("m_use_rocket_on_attack", r_rocket, w_rocket)
         .property("m_use_mgun_on_attack", r_mgun, w_mgun)
         .property("m_syncronize_rocket", r_sync, w_sync)
@@ -3033,6 +3566,77 @@ mod tests {
         assert_eq!(
             seen,
             vec![Value::Number(1.5), Value::Number(-2.0), Value::Number(3.25),]
+        );
+    }
+
+    #[test]
+    fn labx8_doors_and_helicopter_flight_fire_callbacks() {
+        let (mut eng, log) = engine(&[
+            (
+                "configs/system.ltx",
+                "[actor]\nclass = O_ACTOR\n[door]\nclass = O_PHYS_S\n[heli]\nclass = C_HLCP_S\n",
+            ),
+            ("configs/alife.ltx", "[alife]\n"),
+            (
+                "scripts/_g.script",
+                "callback = { script_animation = 21, helicopter_on_point = 12, helicopter_on_hit = 13 }
+                 function start_game_callback() end",
+            ),
+        ]);
+        eng.start();
+        assert_eq!(eng.start_game(), Ok(()), "{:?}", log.borrow());
+        for (id, name, section) in [
+            (0, "actor", "actor"),
+            (1, "x8_door", "door"),
+            (2, "stingray", "heli"),
+        ] {
+            eng.spawn_object(ObjectSpawn {
+                id,
+                name: name.into(),
+                section: section.into(),
+                ..ObjectSpawn::default()
+            })
+            .unwrap();
+        }
+        eng.lua()
+            .run_str(
+                "anim_done = false
+                 heli_wp = -999
+                 heli_hit_who = -1
+                 local door = level.object_by_id(1)
+                 door:set_callback(callback.script_animation, function(is_end) anim_done = is_end end)
+                 door:get_physics_object():run_anim_forward()
+                 local hobj = level.object_by_id(2)
+                 hobj:set_callback(callback.helicopter_on_point, function(dist, pos, idx) heli_wp = idx end)
+                 hobj:set_callback(callback.helicopter_on_hit, function(pwr, imp, htype, who) heli_hit_who = who end)
+                 local heli = hobj:get_helicopter()
+                 heli:SetMaxVelocity(25)
+                 heli:SetDestPosition(vector():set(0, 10, 20))
+                 local h = hit()
+                 h.power = 0.2
+                 h.draftsman = level.object_by_id(0)
+                 hobj:hit(h)",
+            )
+            .unwrap();
+        for _ in 0..30 {
+            eng.core().update_world_objects(200);
+        }
+        let res = eng
+            .lua()
+            .run_str(
+                "local heli = level.object_by_id(2):get_helicopter()
+                 return anim_done, heli_wp, heli_hit_who, heli:GetfHealth() < 0.85, heli.m_dead",
+            )
+            .unwrap();
+        assert_eq!(
+            res,
+            vec![
+                Value::Bool(true),
+                Value::Number(-1.0),
+                Value::Number(0.0),
+                Value::Bool(true),
+                Value::Bool(false),
+            ]
         );
     }
 

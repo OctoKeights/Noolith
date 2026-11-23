@@ -21,7 +21,7 @@
 //! HUD's icon and tip for what can be picked up (with the games' UI, stage
 //! 7).
 
-use avian3d::prelude::{ColliderOf, SpatialQuery, SpatialQueryFilter};
+use avian3d::prelude::{ColliderOf, LinearVelocity, RigidBody, SpatialQuery, SpatialQueryFilter};
 use bevy::prelude::*;
 
 use std::path::Path;
@@ -223,6 +223,7 @@ fn spawn_world_item(
     let physic_model = PhysicModel {
         parts: Vec::new(),
         skeleton: Some(model.scene.skeleton.clone()),
+        sets: Vec::new(),
         bounds: model.scene.bounds,
     };
     mark(commands, parts, id, section, &physic_model);
@@ -293,6 +294,15 @@ fn spawn_dropped(
     }
 }
 
+/// A lying item, its place, and its body (moved when an artefact follows its path).
+type LyingItemQuery<'a> = (
+    Entity,
+    &'a LyingItem,
+    &'a mut Transform,
+    Option<&'a RigidBody>,
+    Option<&'a mut LinearVelocity>,
+);
+
 /// The frame of the items (`Tick` and `UpdatePickup`): their places go into
 /// the game's world, the game chooses the one the player could pick up, and
 /// the use key takes it.
@@ -302,8 +312,8 @@ fn pick_up(
     time: Res<Time>,
     game: Option<NonSend<Game>>,
     scripts: Option<NonSend<Scripts>>,
-    players: Query<(&Player, &Transform)>,
-    items: Query<(&LyingItem, &Transform)>,
+    players: Query<(&Player, &Transform), Without<LyingItem>>,
+    mut items: Query<LyingItemQuery>,
     mut visibilities: Query<&mut Visibility>,
     query: SpatialQuery,
     colliders: Query<&ColliderOf>,
@@ -322,6 +332,20 @@ fn pick_up(
     let feet = place.translation - Vec3::Y * player.rules.half_height();
     let centre_of = |item: &LyingItem, at: &Transform| at.transform_point(item.centre);
 
+    if let Some(core) = core {
+        for (entity, item, mut at, rb, lin_v) in &mut items {
+            if let Some(target_xray) = game.moved_alife_artefact_pos(core, item.id) {
+                if rb.is_some_and(|r| *r != RigidBody::Kinematic) {
+                    commands.entity(entity).insert(RigidBody::Kinematic);
+                }
+                if let Some(mut lv) = lin_v {
+                    lv.0 = Vec3::ZERO;
+                }
+                at.translation = space::from_xray_position(target_xray) - item.centre;
+            }
+        }
+    }
+
     // The items' places now: all of them now and then, the ones near the
     // player every frame, for the choice.
     *since_sync += time.delta_secs();
@@ -331,14 +355,14 @@ fn pick_up(
     }
     {
         let mut world = game.world().borrow_mut();
-        for (item, at) in &items {
+        for (_, item, at, _, _) in &items {
             let centre = centre_of(item, at);
             if all || centre.distance_squared(eye) < NEAR * NEAR {
                 world.move_item(item.id, &space::xray_position(centre));
             }
         }
     }
-    for (item, _) in &items {
+    for (_, item, _, _, _) in &items {
         let target = if game.is_world_item_hidden(item.id) {
             Visibility::Hidden
         } else {
@@ -354,7 +378,8 @@ fn pick_up(
     }
     // CanPickItem: nothing between the eye and the item.
     let visible = |id: u32| {
-        let Some((item, at)) = items.iter().find(|(item, _)| item.id == id) else {
+        let Some((_, item, at, _, _)) = items.iter().find(|(_, item, _, _, _)| item.id == id)
+        else {
             return false;
         };
         let to = centre_of(item, at) - eye;
@@ -378,7 +403,9 @@ fn pick_up(
         &visible,
     );
     if game.take_use_request() && candidate != 0 && game.pick_up(core, candidate) {
-        if let Some((item, _)) = items.iter().find(|(item, _)| item.id == candidate) {
+        if let Some((_, item, _, _, _)) =
+            items.iter().find(|(_, item, _, _, _)| item.id == candidate)
+        {
             for &part in &item.parts {
                 commands.entity(part).despawn();
             }

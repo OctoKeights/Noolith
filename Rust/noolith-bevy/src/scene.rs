@@ -995,15 +995,27 @@ pub fn load(
             let bones = library
                 .as_ref()
                 .and_then(|library| library.find(&physic.model));
-            let skinned = bones.is_some() || physic.settings.kind == 0;
+            let is_animated = builder.index.is_animated(&physic.model);
+            let skinned = bones.is_some() || physic.settings.kind == 0 || is_animated;
             let key = (physic.model.as_str(), skinned);
             let model = match models.get(&key) {
                 Some(&model) => model,
                 None => {
                     let parts = builder.nmesh_as(root, &format!("{}.nmesh", physic.model), skinned);
+                    let sets = if !parts.bones.is_empty() && is_animated {
+                        builder.sets.load(
+                            root,
+                            &builder.index,
+                            &physic.model,
+                            &mut builder.scene.problems,
+                        )
+                    } else {
+                        Vec::new()
+                    };
                     builder.scene.physic_models.push(PhysicModel {
                         skeleton: (!parts.bones.is_empty())
                             .then(|| Arc::new(Skeleton::of(&parts.bones))),
+                        sets,
                         bounds: parts.bounds.unwrap_or_default(),
                         parts: parts.pieces,
                     });

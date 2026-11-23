@@ -41,11 +41,14 @@ use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 use bevy::solari::prelude::RaytracingMesh3d;
 
+use noolith_data::anm::ObjectMotion;
+use noolith_data::conversion::converted_from;
 use noolith_data::game::anomaly::{
     Zone, ZoneArtefact, ZoneFrame, ZoneGravity, ZoneHit, ZoneKind, ZoneLift, ZoneLiftKind,
     ZoneObject, ZonePull,
 };
 use noolith_data::light_animations::LightAnimationLibrary;
+use noolith_data::vfs::Vfs;
 use noolith_game::animation::Animator;
 use noolith_game::physics::PhysicsLibrary;
 
@@ -95,6 +98,9 @@ const LIGHTS_SHOWN: f32 = 80.0;
 /// One of the level's anomalies.
 struct Anomaly {
     zone: Zone,
+    spawn_pos: [f32; 3],
+    motion_name: String,
+    torrid_motion: Option<Option<(ObjectMotion, f32)>>,
     /// Where it is: what its sounds belong to.
     entity: Entity,
     /// Its idle shown: 1 the idle's, 0 the disabled's, -1 nothing; `None`
@@ -168,6 +174,8 @@ struct Anomalies {
     object_particles: HashMap<(usize, u32, String), Entity>,
     /// The game's bone physics, read the first time an artefact is thrown.
     physics: Option<Option<Arc<PhysicsLibrary>>>,
+    /// Source archive VFS opened on demand if a level `.anm` wasn't copied.
+    source_vfs: Option<Option<Vfs>>,
     /// What the visual zones' models were last drawn with.
     drawn_with: Option<DrawSettings>,
 }
@@ -311,6 +319,9 @@ fn set_up(
             (!visual.is_empty()).then(|| (visual.clone(), space::instance(&spawn.transform)));
         anomalies.zones.push(Anomaly {
             zone,
+            spawn_pos: spawn.position,
+            motion_name: spawn.state.motion.clone(),
+            torrid_motion: None,
             entity,
             idle: None,
             idle_owner: None,
@@ -478,6 +489,47 @@ struct ZoneEffectsOut<'w> {
     stop_particles: MessageWriter<'w, StopParticles>,
 }
 
+fn load_torrid_motion(
+    choice: &LevelChoice,
+    source_vfs: &mut Option<Option<Vfs>>,
+    motion_name: &str,
+) -> Option<ObjectMotion> {
+    let clean = motion_name.trim().replace('\\', "/");
+    if clean.is_empty() {
+        return None;
+    }
+    let with_ext = if clean.to_ascii_lowercase().ends_with(".anm") {
+        clean
+    } else {
+        format!("{clean}.anm")
+    };
+    let level_path = choice
+        .game_dir
+        .join("levels")
+        .join(&choice.level)
+        .join(&with_ext);
+    let anims_path = choice.game_dir.join("anims").join(&with_ext);
+    let bytes = std::fs::read(&level_path)
+        .ok()
+        .or_else(|| std::fs::read(&anims_path).ok())
+        .or_else(|| {
+            let vfs = source_vfs.get_or_insert_with(|| {
+                let install = converted_from(&choice.game_dir)?;
+                Vfs::new(&install).ok()
+            });
+            let vfs = vfs.as_ref()?;
+            let rel = format!(
+                "levels\\{}\\{}",
+                choice.level.to_ascii_lowercase(),
+                with_ext.replace('/', "\\")
+            );
+            let entry = vfs.find(&rel)?;
+            vfs.read(entry).ok()
+        })?;
+    let mut motion = ObjectMotion::default();
+    motion.load(&bytes).then_some(motion)
+}
+
 /// A frame of every zone (`Tick`, `Apply` for the player): what it does to
 /// the player is done now, what it does to the rest is noted for `apply`.
 #[allow(clippy::too_many_arguments)]
@@ -492,6 +544,7 @@ fn run(
     mut anomalies: ResMut<Anomalies>,
     mut players: Query<&mut Player>,
     cameras: Query<&Transform, (With<Camera3d>, With<LevelPart>)>,
+    mut zone_transforms: Query<&mut Transform, Without<Camera3d>>,
     mut effects_out: ZoneEffectsOut,
     mut lights: ZoneLights,
 ) {
@@ -506,6 +559,7 @@ fn run(
         done,
         no_gravity,
         object_particles,
+        source_vfs,
         ..
     } = &mut *anomalies;
     if zones.is_empty() || dt <= 0.0 {
@@ -519,9 +573,64 @@ fn run(
     let mut player = players.single_mut().ok();
     let camera = cameras.iter().next().map(|view| view.translation);
     let core = scripts.as_deref().map(|scripts| scripts.engine.core());
+    let zone_syncs = core.map(|c| c.world_zone_syncs()).unwrap_or_default();
     let lamp_intensity = shell.settings.get("noolith.LampIntensity");
     let mut nearby: Vec<ZoneObject> = Vec::new();
     for (zone_idx, anomaly) in zones.iter_mut().enumerate() {
+        let spawn_pos = anomaly.spawn_pos;
+        if let Some(sync) = zone_syncs.iter().find(|s| {
+            let dx = s.spawn_position[0] - spawn_pos[0];
+            let dy = s.spawn_position[1] - spawn_pos[1];
+            let dz = s.spawn_position[2] - spawn_pos[2];
+            dx * dx + dy * dy + dz * dz <= 2.25
+        }) {
+            if anomaly.zone.settings().kind == ZoneKind::Campfire {
+                if anomaly.zone.is_on() != sync.campfire_on {
+                    if sync.campfire_on {
+                        anomaly.zone.turn_on(frame);
+                    } else {
+                        anomaly.zone.turn_off(frame);
+                    }
+                    for effect in &frame.effects {
+                        if !effect.particles.is_empty() {
+                            effects_out.play_particles.write(PlayParticles::at(
+                                &effect.particles,
+                                Transform::from_translation(space::from_xray_position(
+                                    effect.position,
+                                )),
+                            ));
+                        }
+                    }
+                }
+            } else {
+                if anomaly.zone.enabled() != sync.anomaly_enabled {
+                    anomaly.zone.set_enabled(sync.anomaly_enabled, frame);
+                }
+                if sync.anomaly_power > 0.0 && (sync.anomaly_power - 1.0).abs() > 1e-4 {
+                    anomaly.zone.set_max_power(sync.anomaly_power);
+                }
+            }
+        }
+        if !anomaly.motion_name.is_empty() {
+            let loaded = anomaly.torrid_motion.get_or_insert_with(|| {
+                load_torrid_motion(&choice, source_vfs, &anomaly.motion_name).map(|m| (m, 0.0))
+            });
+            if let Some((motion, cur_t)) = loaded {
+                let dur = motion.duration().max(0.05);
+                *cur_t = (*cur_t + dt).rem_euclid(dur);
+                let (pos, _) = motion.evaluate(*cur_t);
+                anomaly.zone.set_position(pos);
+                let bevy_pos = space::from_xray_position(pos);
+                if let Ok(mut tf) = zone_transforms.get_mut(anomaly.entity) {
+                    tf.translation = bevy_pos;
+                }
+                if let Some(pfx_ent) = anomaly.idle_particles
+                    && let Ok(mut tf) = zone_transforms.get_mut(pfx_ent)
+                {
+                    tf.translation = bevy_pos;
+                }
+            }
+        }
         let zone = &mut anomaly.zone;
         // What is near it, from the cells round it.
         let centre = zone.centre();

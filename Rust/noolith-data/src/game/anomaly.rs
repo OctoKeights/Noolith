@@ -2261,6 +2261,26 @@ impl Zone {
         out.idle_changed = true;
     }
 
+    /// Scripts switch the zone on or off (`enable_anomaly` / `disable_anomaly`).
+    pub fn set_enabled(&mut self, enabled: bool, out: &mut ZoneFrame) {
+        out.clear();
+        if enabled && self.state == ZoneState::Disabled {
+            self.switch(ZoneState::Idle, out);
+        } else if !enabled && self.state != ZoneState::Disabled {
+            self.switch(ZoneState::Disabled, out);
+        }
+    }
+
+    /// Scripts set the zone's power (`set_anomaly_power`).
+    pub fn set_max_power(&mut self, power: f32) {
+        self.max_power = power;
+    }
+
+    /// Moves the zone (`CTorridZone` along its motion).
+    pub fn set_position(&mut self, position: [f32; 3]) {
+        self.xform[9..12].copy_from_slice(&position);
+    }
+
     /// Returns, while a campfire is fading in or out, 0..1 (1 for fully lit).
     pub fn campfire_fade(&self) -> f32 {
         if self.turn_time > self.time_global {
@@ -2663,6 +2683,23 @@ mod tests {
                 && !frame.effects.is_empty()
                 && frame.effects[0].particles == "explosions\\campfire_enabled",
             "lit again"
+        );
+        fire.set_enabled(false, &mut frame);
+        assert!(!fire.enabled(), "a script disables it (disable_anomaly)");
+        fire.set_enabled(true, &mut frame);
+        assert!(
+            fire.enabled() && fire.state() == ZoneState::Idle,
+            "and enables it again (enable_anomaly)"
+        );
+        fire.set_max_power(0.25);
+        assert!(
+            (fire.max_power() - 0.25).abs() < 1e-6,
+            "a script sets its power"
+        );
+        fire.set_position([1.0, 2.0, 3.0]);
+        assert!(
+            fire.position() == [1.0, 2.0, 3.0],
+            "a moving zone (CTorridZone) follows its path"
         );
     }
 

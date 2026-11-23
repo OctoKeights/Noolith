@@ -20,27 +20,31 @@
 //! Not yet: joints that break, the game materials' friction and bounce, and
 //! a spot lamp's cone under Solari.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use avian3d::prelude::{
-    Collider, FixedJoint, JointCollisionDisabled, JointDamping, LinearVelocity, Mass,
-    PrismaticJoint, RevoluteJoint, RigidBody, SleepBody, SphericalJoint,
+    AngularVelocity, Collider, FixedJoint, JointCollisionDisabled, JointDamping, LinearVelocity,
+    Mass, PrismaticJoint, RevoluteJoint, RigidBody, SleepBody, SphericalJoint,
 };
 use bevy::light::NotShadowCaster;
 use bevy::mesh::skinning::{SkinnedMesh, SkinnedMeshInverseBindposes};
 use bevy::prelude::*;
 use bevy::solari::prelude::RaytracingMesh3d;
 use noolith_data::level::LevelLight;
-use noolith_game::animation::{Key, Skeleton};
+use noolith_game::animation::{AnimSet, Animator, Key, Skeleton};
 use noolith_game::lamps::{Lamp, LampSettings};
 use noolith_game::physics::{
-    AxisMotion, BodyShape, HangingLampState, Shell, ShellJoint, bind_pose, lamp, relative,
+    AxisMotion, BodyShape, HangingLampState, Shell, ShellJoint, bind_pose, lamp, posed, relative,
 };
 
 use crate::lamps;
-use crate::level::LevelPart;
+use crate::level::{self, LevelPart, Rendering};
+use crate::loading::LevelChoice;
 use crate::materials::{DrawSettings, Drawn, Raster};
-use crate::models::{ModelAssets, RuntimeModel};
+use crate::models::{self, ModelAssets, Placing, RuntimeModel, RuntimeModels};
+use crate::scripts::{Scripts, ScriptsFrame};
+use crate::sound::PlaySound;
 use crate::{AppState, space};
 
 /// An object that sleeps until it's touched (X-Ray's physic objects that
@@ -67,8 +71,63 @@ pub struct PhysicObjectsPlugin;
 
 impl Plugin for PhysicObjectsPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(FixedLast, put_to_sleep);
+        app.init_resource::<ActiveHelicopters>()
+            .add_systems(FixedLast, put_to_sleep)
+            .add_systems(
+                Update,
+                (sync_scripted_physics, sync_helicopters)
+                    .after(ScriptsFrame)
+                    .run_if(|s: Option<Res<State<AppState>>>| {
+                        s.is_some_and(|state| *state.get() == AppState::Playing)
+                    }),
+            );
     }
+}
+
+/// Hinged or sliding leaf body of a scripted door (`ph_door`).
+#[derive(Clone, Debug)]
+struct DoorLeaf {
+    body: Entity,
+    joint: ShellJoint,
+    parent_bind: Key,
+    child_bind: Key,
+}
+
+/// Animated skeleton + colliders of a scripted physics prop (`bind_door_labx8`,
+/// `ph_button`).
+struct AnimatedPhysic {
+    skeleton: Arc<Skeleton>,
+    sets: Vec<Arc<AnimSet>>,
+    animator: Animator,
+    bodies: Vec<(usize, Entity)>,
+    child_bones: Vec<(usize, usize, Entity)>,
+    stay_bones: Vec<(usize, Entity)>,
+    last_cycle: String,
+}
+
+/// Links a spawned `PlacedPhysic` entity to its online `WorldObjectState` in
+/// `noolith-script`.
+#[derive(Component)]
+struct ScriptedPhysic {
+    xray_pos: [f32; 3],
+    root_transform: Transform,
+    matched_id: Option<u16>,
+    door_leaf: Option<DoorLeaf>,
+    animated: Option<AnimatedPhysic>,
+    lamp_lights: Vec<Entity>,
+    lamp_on: bool,
+}
+
+struct SpawnedHelicopter {
+    root: Entity,
+    rotor_bones: Vec<(Entity, Transform, Vec3)>,
+    searchlight: Option<Entity>,
+    sound_started: bool,
+}
+
+#[derive(Resource, Default)]
+struct ActiveHelicopters {
+    online: HashMap<u16, SpawnedHelicopter>,
 }
 
 /// Puts the objects that start asleep to sleep, after their first step.
@@ -85,6 +144,7 @@ fn put_to_sleep(mut commands: Commands, asleep: Query<Entity, With<StartsAsleep>
 pub struct PhysicModel {
     pub parts: Vec<(usize, usize)>,
     pub skeleton: Option<Arc<Skeleton>>,
+    pub sets: Vec<Arc<AnimSet>>,
     /// Its bounds in its own space (cm), for X-Ray's box.
     pub bounds: ([f32; 3], [f32; 3]),
 }
@@ -342,6 +402,7 @@ pub fn spawn_runtime(
     let physic_model = PhysicModel {
         parts: model.scene.parts.clone(),
         skeleton: Some(model.scene.skeleton.clone()),
+        sets: model.scene.sets.clone(),
         bounds: model.scene.bounds,
     };
     let mut light_assets = LightAssets {
@@ -482,6 +543,7 @@ fn spawn_shell(
             .id();
         commands.entity(bodies[0]).add_child(section);
     }
+    let mut lamp_lights = Vec::new();
     if let Some(lamp) = &object.lamp {
         let on_bone = |name: &str| {
             let name = name.to_lowercase();
@@ -491,7 +553,59 @@ fn spawn_shell(
                 .position(|bone| *bone == name)
                 .map_or(bodies[0], |bone| joints[bone])
         };
-        spawn_lamp_lights(commands, lamp, &on_bone, drawing, light_assets);
+        lamp_lights = spawn_lamp_lights(commands, lamp, &on_bone, drawing, light_assets);
+    }
+    let door_leaf = shell
+        .joints
+        .iter()
+        .find(|j| shell.bodies[j.parent].fixed && !shell.bodies[j.body].fixed)
+        .map(|j| DoorLeaf {
+            body: bodies[j.body],
+            joint: j.clone(),
+            parent_bind: bind[shell.bodies[j.parent].bone],
+            child_bind: bind[shell.bodies[j.body].bone],
+        });
+    let animated = (!model.sets.is_empty()).then(|| {
+        let animator = Animator::new(Arc::new(skeleton.clone()), model.sets.clone());
+        let body_pairs: Vec<(usize, Entity)> = shell
+            .bodies
+            .iter()
+            .enumerate()
+            .map(|(idx, b)| (b.bone, bodies[idx]))
+            .collect();
+        let mut child_bones = Vec::new();
+        let mut stay_bones = Vec::new();
+        for (bone, &ent) in joints.iter().enumerate() {
+            match shell.body_of_bone[bone] {
+                Some(b_idx) => {
+                    let body_bone = shell.bodies[b_idx].bone;
+                    if bone != body_bone {
+                        child_bones.push((bone, body_bone, ent));
+                    }
+                }
+                None => stay_bones.push((bone, ent)),
+            }
+        }
+        AnimatedPhysic {
+            skeleton: Arc::new(skeleton.clone()),
+            sets: model.sets.clone(),
+            animator,
+            bodies: body_pairs,
+            child_bones,
+            stay_bones,
+            last_cycle: String::new(),
+        }
+    });
+    if let Some(&first) = bodies.first() {
+        commands.entity(first).insert(ScriptedPhysic {
+            xray_pos: space::xray_position(object.transform.translation),
+            root_transform: object.transform,
+            matched_id: None,
+            door_leaf,
+            animated,
+            lamp_lights,
+            lamp_on: true,
+        });
     }
     let mut made = bodies;
     made.push(stays);
@@ -543,9 +657,19 @@ fn spawn_box(
         let section = section.id();
         commands.entity(body).add_child(section);
     }
+    let mut lamp_lights = Vec::new();
     if let Some(lamp) = &object.lamp {
-        spawn_lamp_lights(commands, lamp, &|_| body, drawing, light_assets);
+        lamp_lights = spawn_lamp_lights(commands, lamp, &|_| body, drawing, light_assets);
     }
+    commands.entity(body).insert(ScriptedPhysic {
+        xray_pos: space::xray_position(object.transform.translation),
+        root_transform: object.transform,
+        matched_id: None,
+        door_leaf: None,
+        animated: None,
+        lamp_lights,
+        lamp_on: true,
+    });
     vec![body]
 }
 
@@ -558,13 +682,14 @@ fn spawn_lamp_lights(
     on_bone: &dyn Fn(&str) -> Entity,
     drawing: &Drawing,
     light_assets: &mut LightAssets,
-) {
+) -> Vec<Entity> {
     let Some(lamp_settings) = drawing.lamps else {
-        return;
+        return Vec::new();
     };
     if state.health <= 0.0 {
-        return;
+        return Vec::new();
     }
+    let mut spawned = Vec::new();
     let colour = state.light_colour();
     let mut light = |spot: bool, bone: &str, colour: [f32; 3], range: f32, shadows: bool| {
         if range <= 0.0 {
@@ -639,6 +764,7 @@ fn spawn_lamp_lights(
                 .id(),
         };
         commands.entity(on_bone(bone)).add_child(entity);
+        spawned.push(entity);
     };
     light(
         state.flags & lamp::TYPE_SPOT != 0,
@@ -658,6 +784,360 @@ fn spawn_lamp_lights(
             state.ambient_radius,
             false,
         );
+    }
+    spawned
+}
+
+/// Synchronizes scripted doors (`ph_door`), Lab X8 animated doors
+/// (`bind_door_labx8`), buttons (`ph_button`), hanging lamps (`hanging_lamp`),
+/// and rising signal flares (`set_const_force`) with `WorldObjectState`.
+#[allow(clippy::type_complexity)]
+fn sync_scripted_physics(
+    mut commands: Commands,
+    time: Res<Time>,
+    scripts: Option<NonSend<Scripts>>,
+    mut scripted: Query<(Entity, &mut ScriptedPhysic)>,
+    mut transforms: Query<(
+        &mut Transform,
+        Option<&RigidBody>,
+        Option<&mut LinearVelocity>,
+        Option<&mut AngularVelocity>,
+    )>,
+) {
+    let Some(scripts) = scripts else { return };
+    let syncs = scripts.engine.core().world_prop_syncs();
+    if syncs.is_empty() {
+        return;
+    }
+    let by_id: HashMap<u16, usize> = syncs
+        .iter()
+        .enumerate()
+        .map(|(idx, s)| (s.id, idx))
+        .collect();
+    let dt = time.delta_secs();
+
+    for (root_entity, mut sp) in &mut scripted {
+        let matched = match sp.matched_id {
+            Some(0xFFFF) => None,
+            Some(id) => by_id.get(&id).map(|&idx| &syncs[idx]),
+            None => {
+                let mut best: Option<(u16, f32, usize)> = None;
+                for (idx, s) in syncs.iter().enumerate() {
+                    let d2 = (s.position[0] - sp.xray_pos[0]).powi(2)
+                        + (s.position[1] - sp.xray_pos[1]).powi(2)
+                        + (s.position[2] - sp.xray_pos[2]).powi(2);
+                    if d2 <= 0.64 && best.is_none_or(|(_, b, _)| d2 < b) {
+                        best = Some((s.id, d2, idx));
+                    }
+                }
+                if let Some((id, _, idx)) = best {
+                    sp.matched_id = Some(id);
+                    Some(&syncs[idx])
+                } else {
+                    sp.matched_id = Some(0xFFFF);
+                    None
+                }
+            }
+        };
+        let Some(sync) = matched else { continue };
+
+        if sp.lamp_on != sync.lamp_on {
+            sp.lamp_on = sync.lamp_on;
+            for &light_ent in &sp.lamp_lights {
+                if sync.lamp_on {
+                    commands
+                        .entity(light_ent)
+                        .remove::<lamps::LampSwitchedOff>();
+                } else {
+                    commands.entity(light_ent).insert(lamps::LampSwitchedOff);
+                }
+            }
+        }
+
+        if sync.moved
+            && let Ok((mut tf, rb, lin_v, ang_v)) = transforms.get_mut(root_entity)
+        {
+            if rb.is_some_and(|r| *r != RigidBody::Kinematic) {
+                commands.entity(root_entity).insert(RigidBody::Kinematic);
+            }
+            if let Some(mut lv) = lin_v {
+                lv.0 = Vec3::ZERO;
+            }
+            if let Some(mut av) = ang_v {
+                av.0 = Vec3::ZERO;
+            }
+            tf.translation = space::from_xray_position(sync.position);
+        }
+
+        if sync.door_controlled
+            && let Some(leaf) = &sp.door_leaf
+        {
+            let parent_tf = sp.root_transform * placed(&leaf.parent_bind);
+            let bind_child_tf = sp.root_transform * placed(&leaf.child_bind);
+            let basis1 = space::rotation(leaf.joint.parent_frame.rotation);
+            let axis_world = (parent_tf.rotation * basis1 * twist_axis()).normalize_or_zero();
+            let target_tf = if axis_world == Vec3::ZERO {
+                bind_child_tf
+            } else if leaf.joint.slide.is_some() {
+                Transform {
+                    translation: bind_child_tf.translation + axis_world * sync.door_angle,
+                    rotation: bind_child_tf.rotation,
+                    scale: Vec3::ONE,
+                }
+            } else {
+                let anchor = space::position(leaf.joint.parent_frame.translation);
+                let pivot_world = parent_tf.transform_point(anchor);
+                let rot = Quat::from_axis_angle(axis_world, sync.door_angle);
+                Transform {
+                    translation: pivot_world + rot * (bind_child_tf.translation - pivot_world),
+                    rotation: rot * bind_child_tf.rotation,
+                    scale: Vec3::ONE,
+                }
+            };
+            if let Ok((mut tf, rb, lin_v, ang_v)) = transforms.get_mut(leaf.body) {
+                if rb.is_some_and(|r| *r != RigidBody::Kinematic) {
+                    commands.entity(leaf.body).insert(RigidBody::Kinematic);
+                }
+                if let Some(mut lv) = lin_v {
+                    lv.0 = Vec3::ZERO;
+                }
+                if let Some(mut av) = ang_v {
+                    av.0 = Vec3::ZERO;
+                }
+                if *tf != target_tf {
+                    *tf = target_tf;
+                }
+            }
+        }
+
+        let root_tf = sp.root_transform;
+        if (sync.anim_active || !sync.cycle_anim.is_empty())
+            && let Some(anim) = &mut sp.animated
+        {
+            let local_keys: Option<Vec<Key>> = if !sync.cycle_anim.is_empty() {
+                if anim.last_cycle != sync.cycle_anim {
+                    anim.last_cycle = sync.cycle_anim.clone();
+                    if !anim.animator.play(&sync.cycle_anim) {
+                        let _ = anim.animator.play("idle");
+                    }
+                }
+                anim.animator.update(dt);
+                Some(anim.animator.pose())
+            } else if let Some(set) = anim.sets.first().filter(|s| !s.motions.is_empty()) {
+                let motion_len = (set.motions[0].frames as f32 / set.fps.max(1.0)).max(0.05);
+                let frac = (sync.anim_time / sync.anim_duration.max(0.1)).clamp(0.0, 1.0);
+                let t = frac * motion_len;
+                let mut keys = anim.skeleton.rest.clone();
+                for (track, track_name) in set.tracks.iter().enumerate() {
+                    if let Some(bone_idx) = anim.skeleton.names.iter().position(|n| n == track_name)
+                    {
+                        keys[bone_idx] = set.sample(0, track, t);
+                    }
+                }
+                Some(keys)
+            } else {
+                None
+            };
+
+            if let Some(local) = local_keys {
+                let world_pose = posed(&anim.skeleton, &local);
+                for &(bone_idx, body_ent) in &anim.bodies {
+                    let target_tf = root_tf * placed(&world_pose[bone_idx]);
+                    if let Ok((mut tf, rb, lin_v, ang_v)) = transforms.get_mut(body_ent) {
+                        if rb.is_some_and(|r| *r != RigidBody::Kinematic) {
+                            commands.entity(body_ent).insert(RigidBody::Kinematic);
+                        }
+                        if let Some(mut lv) = lin_v {
+                            lv.0 = Vec3::ZERO;
+                        }
+                        if let Some(mut av) = ang_v {
+                            av.0 = Vec3::ZERO;
+                        }
+                        *tf = target_tf;
+                    }
+                }
+                for &(bone_idx, body_bone, bone_ent) in &anim.child_bones {
+                    let rel = relative(&world_pose[bone_idx], &world_pose[body_bone]);
+                    if let Ok((mut tf, _, _, _)) = transforms.get_mut(bone_ent) {
+                        *tf = placed(&rel);
+                    }
+                }
+                for &(bone_idx, bone_ent) in &anim.stay_bones {
+                    if let Ok((mut tf, _, _, _)) = transforms.get_mut(bone_ent) {
+                        *tf = placed(&local[bone_idx]);
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Spawns and updates online `CHelicopter` models, spinning rotor bones,
+/// searchlights, and looped rotor audio.
+#[allow(clippy::too_many_arguments)]
+fn sync_helicopters(
+    mut commands: Commands,
+    time: Res<Time>,
+    scripts: Option<NonSend<Scripts>>,
+    choice: Option<Res<LevelChoice>>,
+    shell: Option<Res<crate::shell::Shell>>,
+    rendering: Option<Res<Rendering>>,
+    mut helis: ResMut<ActiveHelicopters>,
+    mut library: ResMut<RuntimeModels>,
+    mut assets: ModelAssets,
+    mut transforms: Query<&mut Transform>,
+    mut visibilities: Query<&mut Visibility>,
+    mut sounds: MessageWriter<PlaySound>,
+) {
+    let (Some(scripts), Some(choice), Some(shell), Some(rendering)) =
+        (scripts, choice, shell, rendering)
+    else {
+        for (_, spawned) in helis.online.drain() {
+            commands.entity(spawned.root).try_despawn();
+        }
+        return;
+    };
+    let online = scripts.engine.core().online_helicopters();
+    let seen_ids: std::collections::HashSet<u16> = online.iter().map(|h| h.id).collect();
+    helis.online.retain(|id, spawned| {
+        if seen_ids.contains(id) {
+            true
+        } else {
+            commands.entity(spawned.root).try_despawn();
+            false
+        }
+    });
+    if online.is_empty() {
+        return;
+    }
+
+    let settings = level::draw_settings(&shell, *rendering);
+    let dt = time.delta_secs();
+    for h in online {
+        let world_pos = space::from_xray_position(h.position);
+        let fwd = space::xray_direction(h.direction);
+        let fwd_flat = Vec3::new(fwd.x, 0.0, fwd.z).normalize_or_zero();
+        let look = if fwd_flat == Vec3::ZERO {
+            Vec3::NEG_Z
+        } else {
+            fwd_flat
+        };
+        let speed_xz = h.velocity[0].hypot(h.velocity[2]);
+        let pitch_nose_down = -(speed_xz / 35.0).clamp(0.0, 0.25);
+        let base_tf = Transform::from_translation(world_pos).looking_to(look, Vec3::Y);
+        let target_tf = base_tf * Transform::from_rotation(Quat::from_rotation_x(pitch_nose_down));
+
+        if let std::collections::hash_map::Entry::Vacant(e) = helis.online.entry(h.id) {
+            let visual = if h.visual.is_empty() {
+                "dynamics\\vehicles\\mi24\\veh_mi24_u_01"
+            } else {
+                h.visual.as_str()
+            };
+            if !library.ask(&choice.game_dir, visual, "helicopter") {
+                continue;
+            }
+            let Some(model) = library.get(&choice.game_dir, visual, "helicopter", &mut assets)
+            else {
+                continue;
+            };
+            let mut animator =
+                Animator::new(model.scene.skeleton.clone(), model.scene.sets.clone());
+            animator.play_or_idle("");
+            let (root, joints) = models::spawn_runtime(
+                &mut commands,
+                &model,
+                animator,
+                Placing {
+                    place: target_tf,
+                    shadows: true,
+                    hold_root: true,
+                    hidden: &[],
+                },
+                &settings,
+                &mut assets.materials,
+            );
+            commands
+                .entity(root)
+                .insert((LevelPart, DespawnOnExit(AppState::Playing)));
+            let mut rotor_bones = Vec::new();
+            for (idx, name) in model.scene.skeleton.names.iter().enumerate() {
+                if name.contains("rotor") || name.contains("lopast") || name.contains("vint") {
+                    let rest = placed(&model.scene.skeleton.rest[idx]);
+                    let axis = if name.contains("tail") || name.contains("hvost") {
+                        Vec3::X
+                    } else {
+                        Vec3::Y
+                    };
+                    if let Some(&ent) = joints.get(idx) {
+                        rotor_bones.push((ent, rest, axis));
+                    }
+                }
+            }
+            let searchlight = commands
+                .spawn((
+                    SpotLight {
+                        color: Color::srgb(1.0, 0.96, 0.85),
+                        intensity: 120_000.0,
+                        range: 95.0,
+                        outer_angle: 0.42,
+                        inner_angle: 0.15,
+                        shadow_maps_enabled: false,
+                        ..default()
+                    },
+                    Transform::from_xyz(0.0, -0.8, -3.5)
+                        .looking_to(Vec3::new(0.0, -0.55, -1.0).normalize(), Vec3::Y),
+                    if h.lighting {
+                        Visibility::Inherited
+                    } else {
+                        Visibility::Hidden
+                    },
+                ))
+                .id();
+            commands.entity(root).add_child(searchlight);
+            e.insert(SpawnedHelicopter {
+                root,
+                rotor_bones,
+                searchlight: Some(searchlight),
+                sound_started: false,
+            });
+        }
+
+        if let Some(spawned) = helis.online.get_mut(&h.id) {
+            if let Ok(mut tf) = transforms.get_mut(spawned.root) {
+                *tf = target_tf;
+            }
+            if h.engine_sound && !spawned.sound_started {
+                spawned.sound_started = true;
+                sounds.write(PlaySound {
+                    sound: "vehicles\\helicopter\\helicopter".to_owned(),
+                    at: Some(world_pos),
+                    volume: 1.0,
+                    pitch: 1.0,
+                    looped: true,
+                    parent: Some(spawned.root),
+                    distances: Some((20.0, 400.0)),
+                });
+            }
+            if !h.dead && h.engine_sound {
+                let spin = (time.elapsed_secs() * 28.0).rem_euclid(std::f32::consts::TAU);
+                for &(bone_ent, rest_tf, axis) in &spawned.rotor_bones {
+                    if let Ok(mut btf) = transforms.get_mut(bone_ent) {
+                        *btf =
+                            rest_tf * Transform::from_rotation(Quat::from_axis_angle(axis, spin));
+                    }
+                }
+                let _ = dt;
+            }
+            if let Some(light_ent) = spawned.searchlight
+                && let Ok(mut vis) = visibilities.get_mut(light_ent)
+            {
+                vis.set_if_neq(if h.lighting {
+                    Visibility::Inherited
+                } else {
+                    Visibility::Hidden
+                });
+            }
+        }
     }
 }
 
@@ -781,6 +1261,7 @@ mod moving {
         PhysicModel {
             parts: Vec::new(),
             skeleton: None,
+            sets: Vec::new(),
             bounds: ([-20.0; 3], [20.0; 3]),
         }
     }
@@ -898,6 +1379,7 @@ mod moving {
         let model = PhysicModel {
             parts: Vec::new(),
             skeleton: Some(Arc::new(skeleton)),
+            sets: Vec::new(),
             bounds: ([-2.0, 0.0, -100.0], [2.0, 100.0, 100.0]),
         };
         (model, shell)

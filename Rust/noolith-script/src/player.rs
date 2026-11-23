@@ -564,6 +564,19 @@ impl PlayerGame {
         self.hidden_world_items.borrow().contains(&world_id)
     }
 
+    /// Returns the script-driven world position of an online A-Life artefact
+    /// following a patrol path (`CArtefact:FollowByPath`), if `world_id` is one.
+    pub fn moved_alife_artefact_pos(&self, core: &Core, world_id: u32) -> Option<[f32; 3]> {
+        let sid = self
+            .alife_world_items
+            .borrow()
+            .iter()
+            .find_map(|(&sid, &wid)| (wid == world_id).then_some(sid))?;
+        let gobj = core.find_object(sid)?;
+        let o = gobj.try_borrow().ok()?;
+        o.world.artefact_path.as_ref().map(|_| o.desc.position)
+    }
+
     /// Returns the most recent `DetectorFrame`.
     pub fn detector_frame(&self) -> DetectorFrame {
         self.detector_frame.borrow().clone()

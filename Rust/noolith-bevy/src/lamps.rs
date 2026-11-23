@@ -43,6 +43,10 @@ pub struct UnitBall(pub Handle<Mesh>);
 #[derive(Component, Clone, Debug)]
 pub struct LevelLamp(pub Lamp);
 
+/// Marks a hanging or scripted lamp light turned off by `hanging_lamp:turn_off()`.
+#[derive(Component, Clone, Copy, Debug)]
+pub struct LampSwitchedOff;
+
 /// A lamp's glowing ball under Solari: what it's traced with, its glow at
 /// full strength, and how much of it shows now, in `GLOW_STEPS`ths.
 #[derive(Component, Clone, Debug)]
@@ -187,6 +191,7 @@ type RasterLampQuery<'w, 's> = Query<
         Option<&'static mut PointLight>,
         Option<&'static mut SpotLight>,
         &'static mut Visibility,
+        Has<LampSwitchedOff>,
     ),
 >;
 
@@ -202,12 +207,16 @@ fn fade_lamps(
     };
     let eye = camera.translation();
     nearest.clear();
-    for (entity, lamp, at, point, spot, mut visibility) in &mut lamps {
+    for (entity, lamp, at, point, spot, mut visibility, switched_off) in &mut lamps {
         if point.is_none() && spot.is_none() {
             continue;
         }
         let distance = (at.translation() - eye).length() * 100.0;
-        let fade = lamp.0.fade_at(distance);
+        let fade = if switched_off {
+            0.0
+        } else {
+            lamp.0.fade_at(distance)
+        };
         let shown = if fade > 0.0 {
             Visibility::Inherited
         } else {
@@ -232,7 +241,7 @@ fn fade_lamps(
         }
     }
     nearest.sort_by(|a, b| a.0.total_cmp(&b.0));
-    for (entity, _, _, point, spot, _) in &mut lamps {
+    for (entity, _, _, point, spot, _, _) in &mut lamps {
         let shadows = nearest
             .iter()
             .take(SHADOWED_LAMPS)
@@ -259,6 +268,7 @@ fn glow_step(fade: f32) -> u32 {
 /// Fades the glowing balls out towards the distance X-Ray stops drawing
 /// their lamps at, from the camera, as `fade_lamps` does the point lights,
 /// and takes those beyond it out of what Solari traces.
+#[allow(clippy::type_complexity)]
 fn fade_glows(
     mut commands: Commands,
     cameras: Query<&GlobalTransform, With<Camera3d>>,
@@ -268,6 +278,7 @@ fn fade_glows(
         &GlobalTransform,
         &mut LampGlow,
         Has<RaytracingMesh3d>,
+        Has<LampSwitchedOff>,
     )>,
     mut materials: ResMut<Assets<StandardMaterial>>,
 ) {
@@ -275,9 +286,13 @@ fn fade_glows(
         return;
     };
     let eye = camera.translation();
-    for (entity, lamp, at, mut glow, traced) in &mut glows {
+    for (entity, lamp, at, mut glow, traced, switched_off) in &mut glows {
         let distance = (at.translation() - eye).length() * 100.0;
-        let step = glow_step(lamp.0.fade_at(distance));
+        let step = if switched_off {
+            0
+        } else {
+            glow_step(lamp.0.fade_at(distance))
+        };
         if step == 0 {
             if traced {
                 commands.entity(entity).remove::<RaytracingMesh3d>();

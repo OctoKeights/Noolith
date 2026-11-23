@@ -2689,11 +2689,11 @@ impl ALife {
                 near(&o, far)
             }
         };
-        let (is_empty_group, is_inv_box, online) = {
+        let (is_empty_group, is_level_obj, online) = {
             let o = object.borrow();
             (
                 o.kind.is(Kind::Group) && o.members.is_empty(),
-                o.kind.is(Kind::InventoryBox),
+                !o.kind.is(Kind::Creature) && !o.kind.is(Kind::Group),
                 o.online,
             )
         };
@@ -2707,7 +2707,7 @@ impl ALife {
             if !any_near(1e30) || !core.virtual_bool(object, "can_switch_online")? {
                 return Ok(());
             }
-            if !is_inv_box
+            if !is_level_obj
                 && core.virtual_bool(object, "can_switch_offline")?
                 && !any_near(online_distance)
             {
@@ -2719,7 +2719,7 @@ impl ALife {
                 return Ok(());
             }
             if core.virtual_bool(object, "can_switch_online")?
-                && (any_near(offline_distance) || (is_inv_box && any_near(1e30)))
+                && (any_near(offline_distance) || (is_level_obj && any_near(1e30)))
             {
                 return Ok(());
             }

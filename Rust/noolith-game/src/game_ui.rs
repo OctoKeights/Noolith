@@ -373,12 +373,12 @@ pub fn usable_in_view(
     let mut best = 0xFFFF;
     let mut best_dot = USE_MIN_DOT;
     for target in targets {
-        let heights = if target.creature {
-            [1.1f32, 0.2f32]
+        let heights: &[f32] = if target.creature {
+            &[1.1, 0.2]
         } else {
-            [0.3f32, 0.0f32]
+            &[1.0, 0.4, 0.0]
         };
-        for height in heights {
+        for &height in heights {
             let dx = target.position[0] - eye[0];
             let dy = target.position[1] + height - eye[1];
             let dz = target.position[2] - eye[2];
