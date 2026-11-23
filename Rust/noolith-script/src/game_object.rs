@@ -155,6 +155,20 @@ pub struct PersonState {
     pub item_object: u16,
     /// The script animations still to play, with the first playing.
     pub animations: Vec<ScriptAnimation>,
+    pub anim_remaining_ms: u32,
+    pub current_point_index: u32,
+    pub path_completed: bool,
+    /// Registry references `(function, optional self_object)` set by `set_enemy_callback`.
+    pub enemy_callback: Option<(c_int, Option<c_int>)>,
+    /// Object IDs disabled in memory via `enable_memory_object(obj, false)`.
+    pub disabled_memories: std::collections::BTreeSet<u16>,
+    /// Object IDs made visible via `make_object_visible_somewhen`, mapped to `time_global()`.
+    pub forced_visible: std::collections::BTreeMap<u16, u32>,
+    pub next_shot_ms: u32,
+    pub danger_until_ms: u32,
+    pub danger_pos: Fvector,
+    pub danger_type: i32,
+    pub danger_who: u16,
 }
 
 impl Default for PersonState {
@@ -182,6 +196,17 @@ impl Default for PersonState {
             item_action: -1,
             item_object: 0xFFFF,
             animations: Vec::new(),
+            anim_remaining_ms: 0,
+            current_point_index: 0xFFFF_FFFF,
+            path_completed: true,
+            enemy_callback: None,
+            disabled_memories: std::collections::BTreeSet::new(),
+            forced_visible: std::collections::BTreeMap::new(),
+            next_shot_ms: 0,
+            danger_until_ms: 0,
+            danger_pos: Fvector::default(),
+            danger_type: 1,
+            danger_who: 0xFFFF,
         }
     }
 }
@@ -347,9 +372,13 @@ impl Core {
     /// Lets go of the binder and the callbacks.
     fn clear_binder(&self, object: &ObjectRef) {
         self.clear_world_state(object);
-        let (binder, callbacks) = {
+        let (binder, callbacks, enemy_cb) = {
             let mut o = object.borrow_mut();
-            (o.binder.take(), std::mem::take(&mut o.callbacks))
+            (
+                o.binder.take(),
+                std::mem::take(&mut o.callbacks),
+                o.person.enemy_callback.take(),
+            )
         };
         let l = self.state();
         // SAFETY: the engine's own Lua state, which lives as long as the engine does.
@@ -363,6 +392,87 @@ impl Core {
                     luaL_unref(l, LUA_REGISTRYINDEX, object);
                 }
             }
+            if let Some((fn_ref, obj_ref)) = enemy_cb {
+                luaL_unref(l, LUA_REGISTRYINDEX, fn_ref);
+                if let Some(obj_ref) = obj_ref {
+                    luaL_unref(l, LUA_REGISTRYINDEX, obj_ref);
+                }
+            }
+        }
+    }
+
+    /// Records a hit on `victim_id` in memory, alerts nearby online stalkers to
+    /// danger, and fires `callback.hit` on the victim's `game_object` if online.
+    pub fn notify_creature_hit(
+        &self,
+        victim_id: u16,
+        power: f32,
+        direction: [f32; 3],
+        who_id: u16,
+    ) {
+        let now = self.host().time_global();
+        let dir = Fvector::new(direction[0], direction[1], direction[2]);
+        let Some(victim) = self.find_object(victim_id) else {
+            return;
+        };
+        let victim_pos = {
+            let Ok(mut v) = victim.try_borrow_mut() else {
+                return;
+            };
+            v.world.last_hit_who = who_id;
+            v.world.last_hit_time = now;
+            v.world.last_hit_dir = dir;
+            if who_id != 0xFFFF {
+                v.person.danger_who = who_id;
+                v.person.danger_type = 5; // danger_object.attacked
+                v.person.danger_until_ms = now.wrapping_add(30_000);
+                v.person.forced_visible.insert(who_id, now);
+            }
+            v.position()
+        };
+        let who_obj = (who_id != 0xFFFF)
+            .then(|| self.find_object(who_id))
+            .flatten();
+        let attacker_pos = who_obj
+            .as_ref()
+            .and_then(|w| w.try_borrow().ok().map(|o| o.position()))
+            .unwrap_or(victim_pos);
+        if who_id != 0xFFFF {
+            if let Ok(mut v) = victim.try_borrow_mut() {
+                v.person.danger_pos = attacker_pos;
+            }
+            let online: Vec<ObjectRef> = self.objects.borrow().values().cloned().collect();
+            for other in online {
+                if let Ok(mut o) = other.try_borrow_mut()
+                    && o.desc.id != 0
+                    && o.desc.id != victim_id
+                    && o.desc.id != who_id
+                    && !o.dead
+                    && o.position().distance_to(victim_pos) <= 45.0
+                {
+                    o.person.danger_who = who_id;
+                    o.person.danger_pos = attacker_pos;
+                    o.person.danger_type = 2; // danger_object.entity_attacked
+                    o.person.danger_until_ms = now.wrapping_add(20_000);
+                }
+            }
+        }
+        let hit_cb = self.script_callback_id("hit");
+        if hit_cb >= 0 && victim.try_borrow().is_ok_and(|o| o.has_callback(hit_cb)) {
+            let push_dir = || {
+                let _ = Stack { l: self.state() }.push_object(dir);
+            };
+            self.object_callback(
+                &victim,
+                hit_cb,
+                &[
+                    Arg::GameObject(Some(&victim)),
+                    Arg::Number(f64::from(power)),
+                    Arg::Push(&push_dir),
+                    Arg::GameObject(who_obj.as_ref()),
+                    Arg::Number(0.0),
+                ],
+            );
         }
     }
 

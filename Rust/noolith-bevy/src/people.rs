@@ -75,6 +75,9 @@ struct Online {
     walker: Option<Entity>,
     /// What it plays: 0 standing, 1 walking, 2 running.
     movement: u8,
+    crouch: bool,
+    invisible: bool,
+    anim: String,
     /// Where its model is now, kept each frame: where it's made again when the
     /// level is drawn another way.
     at: Option<Transform>,
@@ -107,6 +110,11 @@ impl People {
     /// Number of A-Life creatures currently shown on the level (`noolith.ALifeReport`).
     pub fn online_count(&self) -> usize {
         self.online.len()
+    }
+
+    /// Returns the kinematic walker entity of an online living creature (`id`), if any.
+    pub fn walker_entity(&self, id: u16) -> Option<Entity> {
+        self.online.get(&id).and_then(|online| online.walker)
     }
 
     /// Positions in X-Ray metres of online people and corpses whose models are
@@ -219,10 +227,35 @@ fn take_hits(
 ) {
     let mut died = Vec::new();
     for hurt in hurts.read() {
-        if let Some(health) = healths.0.get_mut(&hurt.id)
-            && health.apply_hit(&hurt.hit)
-        {
-            died.push(hurt.id);
+        if let Some(scripts) = &scripts {
+            scripts.engine.notify_creature_hit(
+                hurt.id,
+                hurt.hit.power,
+                hurt.hit.direction,
+                hurt.hit.who as u16,
+            );
+        }
+        if let Some(health) = healths.0.get_mut(&hurt.id) {
+            if health.apply_hit(&hurt.hit) {
+                died.push(hurt.id);
+            } else if let Some(alife) = scripts.as_ref().and_then(|s| s.engine.alife()) {
+                alife.set_health(hurt.id, health.condition.health);
+            }
+        }
+    }
+    if let Some(alife) = scripts.as_ref().and_then(|s| s.engine.alife()) {
+        for (&id, health) in &mut healths.0 {
+            if !health.dead()
+                && let Some(srv) = alife.object(id)
+            {
+                let sim_hp = srv.borrow().health;
+                if sim_hp <= 0.0 {
+                    health.set_dead();
+                    died.push(id);
+                } else if sim_hp < health.condition.health {
+                    health.condition.health = sim_hp;
+                }
+            }
         }
     }
     let dt = time.delta_secs();
@@ -313,6 +346,9 @@ fn come_and_go(
             }
             online.walker = None;
             online.movement = 0;
+            online.crouch = false;
+            online.invisible = false;
+            online.anim.clear();
             match online.at {
                 Some(place) => people.dying.push(Dying {
                     id,
@@ -386,6 +422,9 @@ fn come_and_go(
                 parts,
                 walker,
                 movement: 0,
+                crouch: false,
+                invisible: false,
+                anim: String::new(),
                 at: None,
             },
         );
@@ -442,6 +481,9 @@ fn come_and_go(
                 parts,
                 walker,
                 movement: 0,
+                crouch: false,
+                invisible: false,
+                anim: String::new(),
                 at: None,
             },
         );
@@ -641,13 +683,13 @@ fn corpse(
 fn walk(
     scripts: Option<NonSend<Scripts>>,
     mut people: ResMut<People>,
-    mut models: Query<(&mut AnimatedModel, &mut Transform)>,
+    mut models: Query<(&mut AnimatedModel, &mut Transform, &mut Visibility)>,
     bodies: Query<(&GlobalTransform, &ShellOrigin)>,
 ) {
     // Where each one is now, for drawing it again: a living one's model, a
     // corpse's place worked back from where its first body has fallen.
     for online in people.online.values_mut() {
-        if let Some(Ok((_, place))) = online.walker.map(|model| models.get(model)) {
+        if let Some(Ok((_, place, _))) = online.walker.map(|model| models.get(model)) {
             online.at = Some(*place);
         } else if let Some(Ok((body, origin))) =
             online.parts.first().map(|&first| bodies.get(first))
@@ -663,16 +705,36 @@ fn walk(
         let Some(online) = people.online.get_mut(&pose.id) else {
             continue;
         };
-        let Some(Ok((mut model, mut place))) = online.walker.map(|model| models.get_mut(model))
+        let Some(Ok((mut model, mut place, mut visibility))) =
+            online.walker.map(|model| models.get_mut(model))
         else {
             continue;
         };
         let at = space::xray_direction([pose.position.x, pose.position.y, pose.position.z]);
         *place = placed(at, pose.heading);
-        if online.movement != pose.movement {
+        if online.invisible != pose.invisible {
+            online.invisible = pose.invisible;
+            *visibility = if pose.invisible {
+                Visibility::Hidden
+            } else {
+                Visibility::Inherited
+            };
+        }
+        if online.movement != pose.movement
+            || online.crouch != pose.crouch
+            || online.anim != pose.anim
+        {
             online.movement = pose.movement;
+            online.crouch = pose.crouch;
+            online.anim.clone_from(&pose.anim);
             let animator = &mut model.animator;
-            if pose.movement == 0 || !animator.play_move(pose.movement == 2) {
+            if pose.anim == "@attack" {
+                animator.play_attack();
+            } else if !pose.anim.is_empty() && animator.play(&pose.anim) {
+                // Script or override motion active.
+            } else if pose.crouch {
+                animator.play_crouch(pose.movement != 0, pose.movement == 2);
+            } else if pose.movement == 0 || !animator.play_move(pose.movement == 2) {
                 animator.play_idle();
             }
         }
@@ -730,6 +792,9 @@ mod tests {
                 parts: vec![body],
                 walker: None,
                 movement: 0,
+                crouch: false,
+                invisible: false,
+                anim: String::new(),
                 at: None,
             },
         );

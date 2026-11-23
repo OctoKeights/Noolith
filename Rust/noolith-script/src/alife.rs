@@ -446,7 +446,7 @@ pub struct ALifeSwitch {
 }
 
 /// Where an online person or monster is this frame, walking the level.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct OnlinePose {
     pub id: u16,
     pub position: Fvector,
@@ -454,6 +454,9 @@ pub struct OnlinePose {
     pub heading: f32,
     /// 0 standing, 1 walking and 2 running.
     pub movement: u8,
+    pub crouch: bool,
+    pub invisible: bool,
+    pub anim: String,
 }
 
 struct Entry {
@@ -466,8 +469,17 @@ struct OnlineCreature {
     walker: LevelWalker,
     placed: bool,
     running: bool,
+    crouch: bool,
+    invisible: bool,
+    heading: f32,
+    anim: String,
+    patrol_name: String,
+    patrol_point: usize,
+    patrol_arrived: bool,
     /// `online_clock`.
     next_think: u32,
+    next_attack: u32,
+    attack_anim_until: u32,
     target_vertex: u32,
     walk_speed: f32,
     run_speed: f32,
@@ -479,7 +491,16 @@ impl Default for OnlineCreature {
             walker: LevelWalker::default(),
             placed: false,
             running: false,
+            crouch: false,
+            invisible: false,
+            heading: 0.0,
+            anim: String::new(),
+            patrol_name: String::new(),
+            patrol_point: 0,
+            patrol_arrived: false,
             next_think: 0,
+            next_attack: 0,
+            attack_anim_until: 0,
             target_vertex: 0xFFFF_FFFF,
             walk_speed: 1.1,
             run_speed: 3.0,
@@ -1710,10 +1731,11 @@ impl ALife {
         found.unwrap_or(None)
     }
 
-    /// The online people and monsters on the level. Each walks the level graph to
-    /// where its smart terrain's job is (its smart terrain's task, or else its
-    /// squad's), as their logic would send them until the level objects and their
-    /// schemes are ported, and stands there.
+    /// Drives online people and monsters on the level: stalker movement schemes
+    /// (`patrol_path`, `level_path`, `stand`, `crouch`, `sight`), queued
+    /// `ScriptAnimation` completion, stalker gunfire, scripted monster
+    /// `entity_action` / `mob_home` plans, bloodsucker invisibility, and hostile
+    /// monster chase & melee attacks, falling back to smart-terrain job tasks.
     fn update_online(&self, core: &Core, delta_ms: u32) {
         let level_name = core.level_name();
         if level_name.is_empty() || self.online_creatures.borrow().is_empty() {
@@ -1725,7 +1747,10 @@ impl ALife {
         let level = self.level_id(core, &level_name);
         let clock = self.online_clock.get().wrapping_add(delta_ms);
         self.online_clock.set(clock);
-        let mut paths_left = 2; // A* searches a frame
+        let now_global = core.host().time_global();
+        let spawn = core.spawn();
+        let (talk_active, _, talk_partner) = core.talk_state();
+        let mut paths_left = 4i32; // A* searches a frame
         let ids: Vec<u16> = self.online_creatures.borrow().keys().copied().collect();
         for id in ids {
             let Some(monster) = self.object(id).filter(|monster| {
@@ -1734,6 +1759,9 @@ impl ALife {
             }) else {
                 continue;
             };
+            let is_stalker = monster.borrow().kind.is_trader();
+            let game_obj = core.find_object(id);
+
             // Coming onto the level, and whether it is time to think.
             let think = {
                 let mut graphs = core.graphs().borrow_mut();
@@ -1746,10 +1774,8 @@ impl ALife {
                 };
                 if !c.placed {
                     c.placed = true;
-                    c.next_think = clock.wrapping_add(u32::from(id % 16) * 60); // not all at once
+                    c.next_think = clock.wrapping_add(u32::from(id % 16) * 60);
                     let m = monster.borrow();
-                    // A squad comes in at one spot, with the others around the first, a metre and a
-                    // bit apart.
                     let mut at = m.position;
                     if let Some(group) = self.object(m.group_id).filter(|_| m.group_id != 0xFFFF) {
                         let group = group.borrow();
@@ -1778,9 +1804,8 @@ impl ALife {
                             }
                         }
                     }
+                    c.heading = m.torso.x;
                     c.walker.place(graph, &[at.x, at.y, at.z], m.torso.x);
-                    // Their walking and running speeds: a stalker's `movement_speeds` (free,
-                    // standing), and a monster's `Velocity_*FwdNormal`.
                     let system = core.system_ini();
                     let system = system.borrow();
                     let number = |section: &str, line: &str, out: &mut f32| {
@@ -1806,12 +1831,439 @@ impl ALife {
                 }
                 let think = clock >= c.next_think && paths_left > 0;
                 if think {
-                    c.next_think = clock.wrapping_add(3000);
+                    c.next_think = clock.wrapping_add(1500);
                 }
                 think
             };
-            // Now and then: where its logic sends it.
-            let task = if think {
+
+            // Perception / enemy lookup outside graph & creature borrows.
+            let enemy_info: Option<(u16, Fvector)> = if !is_stalker {
+                let scripted = game_obj
+                    .as_ref()
+                    .and_then(|go| go.try_borrow().ok().map(|o| o.world.script_controlled))
+                    .unwrap_or(false);
+                if scripted {
+                    None
+                } else {
+                    game_obj
+                        .as_ref()
+                        .and_then(|go| core.best_enemy_of(go))
+                        .and_then(|e| e.try_borrow().ok().map(|o| (o.desc.id, o.position())))
+                }
+            } else {
+                None
+            };
+
+            let mut fire_script_anim = false;
+            let mut fire_waypoint: Option<(i32, u32)> = None;
+            let mut stalker_fire_target: Option<(u16, Fvector)> = None;
+            let mut monster_melee_target: Option<(u16, Fvector)> = None;
+            let mut want_smart_task = false;
+
+            if is_stalker
+                && let Some(go) = &game_obj
+                && let Ok(mut o) = go.try_borrow_mut()
+            {
+                if !o.person.animations.is_empty() {
+                    if o.person.anim_remaining_ms == 0 {
+                        o.person.anim_remaining_ms = 1100;
+                    }
+                    if delta_ms >= o.person.anim_remaining_ms {
+                        o.person.animations.remove(0);
+                        o.person.anim_remaining_ms = if o.person.animations.is_empty() {
+                            0
+                        } else {
+                            1100
+                        };
+                        fire_script_anim = true;
+                    } else {
+                        o.person.anim_remaining_ms -= delta_ms;
+                    }
+                }
+                if o.person.item_action == 6 && clock >= o.person.next_shot_ms {
+                    o.person.next_shot_ms = clock.wrapping_add(380);
+                    let sight_id = o.person.sight_object;
+                    let sight_vec = o.person.sight_vector;
+                    let self_pos = o.position();
+                    drop(o);
+                    if sight_id != 0xFFFF
+                        && let Some(target) = core.find_object(sight_id)
+                        && let Ok(t) = target.try_borrow()
+                    {
+                        stalker_fire_target = Some((sight_id, t.position()));
+                    } else if sight_vec.square_magnitude() > 1e-4 {
+                        stalker_fire_target =
+                            Some((0xFFFF, self_pos.mad(sight_vec.normalize_safe(), 25.0)));
+                    }
+                }
+            }
+
+            // Look up any sight target position before borrowing `online_creatures`.
+            let sight_target_pos: Option<Fvector> = game_obj.as_ref().and_then(|go| {
+                let o = go.try_borrow().ok()?;
+                if talk_active && talk_partner == id {
+                    return core
+                        .find_object(0)
+                        .and_then(|a| a.try_borrow().ok().map(|x| x.position()));
+                }
+                if o.person.sight_object != 0xFFFF {
+                    return core
+                        .find_object(o.person.sight_object)
+                        .and_then(|t| t.try_borrow().ok().map(|x| x.position()));
+                }
+                if matches!(o.person.sight_type, 2 | 5 | 10)
+                    && o.person.sight_vector.square_magnitude() > 1e-4
+                {
+                    return Some(o.position() + o.person.sight_vector);
+                }
+                if o.person.sight_type == 3 && o.person.sight_vector.square_magnitude() > 1e-4 {
+                    return Some(o.person.sight_vector);
+                }
+                o.person
+                    .desired_direction
+                    .and_then(|dir| (dir.square_magnitude() > 1e-4).then(|| o.position() + dir))
+            });
+
+            {
+                let mut graphs = core.graphs().borrow_mut();
+                let Some(graph) = graphs.level(&level_name) else {
+                    return;
+                };
+                let mut creatures = self.online_creatures.borrow_mut();
+                let Some(c) = creatures.get_mut(&id) else {
+                    continue;
+                };
+                let here = *c.walker.position();
+                let here_v = Fvector::new(here[0], here[1], here[2]);
+
+                if is_stalker {
+                    if let Some(go) = &game_obj
+                        && let Ok(mut o) = go.try_borrow_mut()
+                    {
+                        c.crouch = o.person.body_state == 0;
+                        c.invisible = false;
+                        c.anim = o
+                            .person
+                            .animations
+                            .first()
+                            .map(|a| a.name.clone())
+                            .unwrap_or_default();
+                        let talking_here = talk_active && talk_partner == id;
+                        if talking_here || !o.person.movement_enabled || o.person.movement_type == 2
+                        {
+                            if c.walker.moving() {
+                                c.walker.place(graph, &here, c.heading);
+                            }
+                            c.running = false;
+                            o.person.path_completed = true;
+                        } else if o.person.path_type == 2
+                            && !o.person.patrol_path.is_empty()
+                            && let Some(path) = spawn
+                                .as_ref()
+                                .and_then(|sp| sp.patrols().get(&o.person.patrol_path))
+                            && !path.points.is_empty()
+                        {
+                            c.running = o.person.movement_type == 1;
+                            if c.patrol_name != o.person.patrol_path {
+                                c.patrol_name = o.person.patrol_path.clone();
+                                c.patrol_point = if matches!(o.person.patrol_start, 2 | 4) {
+                                    path.points
+                                        .iter()
+                                        .enumerate()
+                                        .min_by(|(_, a), (_, b)| {
+                                            let da = (a.position[0] - here[0]).powi(2)
+                                                + (a.position[2] - here[2]).powi(2);
+                                            let db = (b.position[0] - here[0]).powi(2)
+                                                + (b.position[2] - here[2]).powi(2);
+                                            da.total_cmp(&db)
+                                        })
+                                        .map_or(0, |(idx, _)| idx)
+                                } else {
+                                    0
+                                };
+                                c.patrol_arrived = false;
+                                c.target_vertex = 0xFFFF_FFFF;
+                            }
+                            let idx = c.patrol_point.min(path.points.len() - 1);
+                            o.person.current_point_index = idx as u32;
+                            let pt = &path.points[idx];
+                            let far = ((pt.position[0] - here[0]).powi(2)
+                                + (pt.position[2] - here[2]).powi(2))
+                            .sqrt();
+                            if far <= 0.85 {
+                                if !c.patrol_arrived {
+                                    c.patrol_arrived = true;
+                                    fire_waypoint = Some((o.person.movement_type, idx as u32));
+                                    let next_idx = path
+                                        .links
+                                        .iter()
+                                        .find(|l| l.from as usize == idx)
+                                        .map(|l| l.to as usize)
+                                        .or_else(|| {
+                                            (o.person.patrol_route == 1 && path.points.len() > 1)
+                                                .then_some((idx + 1) % path.points.len())
+                                        });
+                                    if let Some(next_idx) =
+                                        next_idx.filter(|&n| n < path.points.len() && n != idx)
+                                    {
+                                        c.patrol_point = next_idx;
+                                        c.patrol_arrived = false;
+                                        c.target_vertex = 0xFFFF_FFFF;
+                                        o.person.current_point_index = next_idx as u32;
+                                        o.person.path_completed = false;
+                                    } else {
+                                        o.person.path_completed = true;
+                                    }
+                                }
+                            } else {
+                                o.person.path_completed = false;
+                                let target = if graph.valid_vertex_id(pt.level_vertex) {
+                                    pt.level_vertex
+                                } else {
+                                    graph.vertex_near(&pt.position)
+                                };
+                                if paths_left > 0
+                                    && (target != c.target_vertex || !c.walker.moving())
+                                {
+                                    paths_left -= 1;
+                                    c.target_vertex = target;
+                                    let _ = c.walker.go_to(graph, target, &pt.position, 60000);
+                                }
+                            }
+                        } else if o.person.dest_level_vertex != 0xFFFF_FFFF
+                            && graph.valid_vertex_id(o.person.dest_level_vertex)
+                        {
+                            c.running = o.person.movement_type == 1;
+                            let target = o.person.dest_level_vertex;
+                            let p = match o.person.desired_position {
+                                Some(dp) => [dp.x, dp.y, dp.z],
+                                None => graph.position(target),
+                            };
+                            let far = ((p[0] - here[0]).powi(2) + (p[2] - here[2]).powi(2)).sqrt();
+                            if far <= 0.85 {
+                                o.person.path_completed = true;
+                            } else {
+                                o.person.path_completed = false;
+                                if paths_left > 0
+                                    && (target != c.target_vertex || !c.walker.moving())
+                                {
+                                    paths_left -= 1;
+                                    c.target_vertex = target;
+                                    let _ = c.walker.go_to(graph, target, &p, 60000);
+                                }
+                            }
+                        } else {
+                            want_smart_task = think;
+                        }
+                    } else {
+                        want_smart_task = think;
+                    }
+                } else if let Some(go) = &game_obj
+                    && let Ok(mut o) = go.try_borrow_mut()
+                {
+                    c.crouch = false;
+                    let is_bloodsucker = o.desc.section.contains("bloodsucker");
+                    if o.world.script_controlled && !o.world.monster_actions.is_empty() {
+                        c.invisible = o.world.invisible;
+                        let mut finished = false;
+                        let mut move_done = true;
+                        if let Some(act) = o.world.monster_actions.first().cloned() {
+                            if let Some(anim) = &act.animation {
+                                c.anim = anim.anim_name.clone();
+                            }
+                            if let Some(mv) = &act.movement {
+                                c.running = matches!(mv.move_type, 1 | 2 | 7);
+                                if !mv.patrol_path.is_empty()
+                                    && let Some(path) = spawn
+                                        .as_ref()
+                                        .and_then(|sp| sp.patrols().get(&mv.patrol_path))
+                                    && !path.points.is_empty()
+                                {
+                                    if c.patrol_name != mv.patrol_path {
+                                        c.patrol_name = mv.patrol_path.clone();
+                                        c.patrol_point = 0;
+                                        c.patrol_arrived = false;
+                                        c.target_vertex = 0xFFFF_FFFF;
+                                    }
+                                    let idx = c.patrol_point.min(path.points.len() - 1);
+                                    o.person.current_point_index = idx as u32;
+                                    let pt = &path.points[idx];
+                                    let far = ((pt.position[0] - here[0]).powi(2)
+                                        + (pt.position[2] - here[2]).powi(2))
+                                    .sqrt();
+                                    if far <= 1.0 {
+                                        if !c.patrol_arrived {
+                                            c.patrol_arrived = true;
+                                            fire_waypoint = Some((mv.move_type, idx as u32));
+                                            let next_idx = path
+                                                .links
+                                                .iter()
+                                                .find(|l| l.from as usize == idx)
+                                                .map(|l| l.to as usize);
+                                            if let Some(next_idx) =
+                                                next_idx.filter(|&n| n < path.points.len())
+                                            {
+                                                c.patrol_point = next_idx;
+                                                c.patrol_arrived = false;
+                                                c.target_vertex = 0xFFFF_FFFF;
+                                                move_done = false;
+                                            }
+                                        }
+                                    } else {
+                                        move_done = false;
+                                        let target = if graph.valid_vertex_id(pt.level_vertex) {
+                                            pt.level_vertex
+                                        } else {
+                                            graph.vertex_near(&pt.position)
+                                        };
+                                        if paths_left > 0
+                                            && (target != c.target_vertex || !c.walker.moving())
+                                        {
+                                            paths_left -= 1;
+                                            c.target_vertex = target;
+                                            let _ =
+                                                c.walker.go_to(graph, target, &pt.position, 60000);
+                                        }
+                                    }
+                                } else if let Some(dp) = mv.dest_position {
+                                    let p = [dp.x, dp.y, dp.z];
+                                    let far = ((p[0] - here[0]).powi(2) + (p[2] - here[2]).powi(2))
+                                        .sqrt();
+                                    if far > 1.0 {
+                                        move_done = false;
+                                        let target = graph.vertex_near(&p);
+                                        if paths_left > 0
+                                            && (target != c.target_vertex || !c.walker.moving())
+                                        {
+                                            paths_left -= 1;
+                                            c.target_vertex = target;
+                                            let _ = c.walker.go_to(graph, target, &p, 60000);
+                                        }
+                                    }
+                                }
+                            }
+                            let elapsed = now_global.wrapping_sub(act.started_ms) as f64;
+                            finished = match &act.condition {
+                                Some(cond) if cond.flags & 64 != 0 => elapsed >= cond.duration_ms,
+                                Some(cond) if cond.flags & 1 != 0 => move_done,
+                                Some(cond) => elapsed >= cond.duration_ms.max(900.0),
+                                None => move_done && elapsed >= 600.0,
+                            };
+                        }
+                        if finished {
+                            o.world.monster_actions.remove(0);
+                        }
+                    } else if let Some((enemy_id, enemy_pos)) = enemy_info {
+                        let dist = here_v.distance_to(enemy_pos);
+                        let max_chase = o
+                            .world
+                            .home
+                            .as_ref()
+                            .map_or(38.0, |h| h.max_radius.max(25.0));
+                        if dist <= max_chase {
+                            if is_bloodsucker && !o.world.manual_invisibility {
+                                o.world.invisible = dist > 3.2;
+                            }
+                            c.invisible = o.world.invisible;
+                            if dist <= 2.3 {
+                                if c.walker.moving() {
+                                    c.walker.place(graph, &here, c.heading);
+                                }
+                                let dx = enemy_pos.x - here[0];
+                                let dz = enemy_pos.z - here[2];
+                                if dx * dx + dz * dz > 1e-4 {
+                                    c.heading = (-dx).atan2(dz);
+                                }
+                                if clock >= c.next_attack {
+                                    c.next_attack = clock.wrapping_add(1400);
+                                    c.attack_anim_until = clock.wrapping_add(650);
+                                    monster_melee_target = Some((enemy_id, enemy_pos));
+                                }
+                            } else {
+                                c.running = true;
+                                let p = [enemy_pos.x, enemy_pos.y, enemy_pos.z];
+                                let target = graph.vertex_near(&p);
+                                if paths_left > 0
+                                    && (target != c.target_vertex || !c.walker.moving())
+                                {
+                                    paths_left -= 1;
+                                    c.target_vertex = target;
+                                    let _ = c.walker.go_to(graph, target, &p, 40000);
+                                }
+                            }
+                        } else {
+                            if is_bloodsucker && !o.world.manual_invisibility {
+                                o.world.invisible = false;
+                            }
+                            c.invisible = o.world.invisible;
+                            want_smart_task = think;
+                        }
+                        c.anim = if clock < c.attack_anim_until {
+                            "@attack".to_string()
+                        } else if !o.world.override_animation.is_empty() {
+                            o.world.override_animation.clone()
+                        } else {
+                            String::new()
+                        };
+                    } else {
+                        if is_bloodsucker && !o.world.manual_invisibility {
+                            o.world.invisible = false;
+                        }
+                        c.invisible = o.world.invisible;
+                        c.anim = if !o.world.override_animation.is_empty() {
+                            o.world.override_animation.clone()
+                        } else {
+                            String::new()
+                        };
+                        if let Some(home) = &o.world.home {
+                            if think {
+                                let home_pt = if let Some(vid) = home
+                                    .path
+                                    .strip_prefix("vertex_")
+                                    .and_then(|v| v.parse::<u32>().ok())
+                                {
+                                    graph
+                                        .valid_vertex_id(vid)
+                                        .then(|| (vid, graph.position(vid)))
+                                } else {
+                                    spawn
+                                        .as_ref()
+                                        .and_then(|sp| sp.patrols().get(&home.path))
+                                        .filter(|p| !p.points.is_empty())
+                                        .map(|p| {
+                                            let idx = ((clock / 3000) as usize + usize::from(id))
+                                                % p.points.len();
+                                            let pt = &p.points[idx];
+                                            (pt.level_vertex, pt.position)
+                                        })
+                                };
+                                if let Some((hvid, hp)) = home_pt {
+                                    let far = ((hp[0] - here[0]).powi(2)
+                                        + (hp[2] - here[2]).powi(2))
+                                    .sqrt();
+                                    let target = if graph.valid_vertex_id(hvid) {
+                                        hvid
+                                    } else {
+                                        graph.vertex_near(&hp)
+                                    };
+                                    if far > 2.0 && paths_left > 0 && !c.walker.moving() {
+                                        paths_left -= 1;
+                                        c.running = far > home.middle_radius.max(12.0);
+                                        c.target_vertex = target;
+                                        let _ = c.walker.go_to(graph, target, &hp, 40000);
+                                    }
+                                }
+                            }
+                        } else {
+                            want_smart_task = think;
+                        }
+                    }
+                } else {
+                    want_smart_task = think;
+                }
+            }
+
+            let task = if want_smart_task {
                 self.task_of(core, &monster)
             } else {
                 None
@@ -1827,53 +2279,296 @@ impl ALife {
                     (task.level_vertex_id, position)
                 });
 
-            let mut graphs = core.graphs().borrow_mut();
-            let (Some(graph), cross) = graphs.level_and_cross(&level_name) else {
-                return;
-            };
-            let mut creatures = self.online_creatures.borrow_mut();
-            let Some(c) = creatures.get_mut(&id) else {
-                continue;
-            };
-            if let Some((task_vertex, p)) = task {
-                let here = *c.walker.position();
-                let (dx, dz) = (p.x - here[0], p.z - here[2]);
-                let far = (dx * dx + dz * dz).sqrt();
-                let target = if graph.valid_vertex_id(task_vertex) {
-                    task_vertex
-                } else {
-                    graph.vertex_near(&[p.x, p.y, p.z])
+            {
+                let mut graphs = core.graphs().borrow_mut();
+                let (Some(graph), cross) = graphs.level_and_cross(&level_name) else {
+                    return;
                 };
-                if far > 1.0 && (target != c.target_vertex || !c.walker.moving()) {
-                    paths_left -= 1;
-                    c.target_vertex = target;
-                    c.running = far > 40.0;
-                    if !c.walker.go_to(graph, target, &[p.x, p.y, p.z], 60000) {
-                        c.next_think = clock.wrapping_add(10000); // no way there: try again later
+                let mut creatures = self.online_creatures.borrow_mut();
+                let Some(c) = creatures.get_mut(&id) else {
+                    continue;
+                };
+                if let Some((task_vertex, p)) = task {
+                    let here = *c.walker.position();
+                    let (dx, dz) = (p.x - here[0], p.z - here[2]);
+                    let far = (dx * dx + dz * dz).sqrt();
+                    let target = if graph.valid_vertex_id(task_vertex) {
+                        task_vertex
+                    } else {
+                        graph.vertex_near(&[p.x, p.y, p.z])
+                    };
+                    if far > 1.0
+                        && paths_left > 0
+                        && (target != c.target_vertex || !c.walker.moving())
+                    {
+                        paths_left -= 1;
+                        c.target_vertex = target;
+                        c.running = far > 40.0;
+                        if !c.walker.go_to(graph, target, &[p.x, p.y, p.z], 60000) {
+                            c.next_think = clock.wrapping_add(10000);
+                        }
+                    }
+                }
+                let dt_s = delta_ms as f32 / 1000.0;
+                let base_speed = if c.running { c.run_speed } else { c.walk_speed };
+                let speed = if c.crouch {
+                    base_speed * 0.65
+                } else {
+                    base_speed
+                };
+                let last_vertex = c.walker.vertex();
+                c.walker.update(graph, dt_s, speed, 4.0);
+                let p = *c.walker.position();
+                if c.walker.moving() && sight_target_pos.is_none() {
+                    c.heading = c.walker.heading();
+                } else if let Some(look_at) = sight_target_pos {
+                    let (dx, dz) = (look_at.x - p[0], look_at.z - p[2]);
+                    if dx * dx + dz * dz > 1e-4 {
+                        let desired = (-dx).atan2(dz);
+                        let mut diff = (desired - c.heading + std::f32::consts::PI)
+                            .rem_euclid(std::f32::consts::TAU)
+                            - std::f32::consts::PI;
+                        let max_turn = 4.5 * dt_s;
+                        diff = diff.clamp(-max_turn, max_turn);
+                        c.heading += diff;
+                    }
+                }
+                let mut m = monster.borrow_mut();
+                m.position = Fvector::new(p[0], p[1], p[2]);
+                m.torso.x = c.heading;
+                if c.walker.vertex() != last_vertex && graph.valid_vertex_id(c.walker.vertex()) {
+                    m.level_vertex_id = c.walker.vertex();
+                    if let Some(game_vertex) = cross
+                        .map(|cross| cross.vertex(c.walker.vertex()).game_vertex)
+                        .filter(|gv| *gv != INVALID_GAME_VERTEX)
+                    {
+                        m.game_vertex_id = game_vertex;
                     }
                 }
             }
-            let last_vertex = c.walker.vertex();
-            c.walker.update(
-                graph,
-                delta_ms as f32 / 1000.0,
-                if c.running { c.run_speed } else { c.walk_speed },
-                4.0,
-            );
-            // Back to the server object: where it is on the level and on the game graph.
-            let p = *c.walker.position();
-            let mut m = monster.borrow_mut();
-            m.position = Fvector::new(p[0], p[1], p[2]);
-            m.torso.x = c.walker.heading();
-            if c.walker.vertex() != last_vertex && graph.valid_vertex_id(c.walker.vertex()) {
-                m.level_vertex_id = c.walker.vertex();
-                if let Some(game_vertex) = cross
-                    .map(|cross| cross.vertex(c.walker.vertex()).game_vertex)
-                    .filter(|gv| *gv != INVALID_GAME_VERTEX)
-                {
-                    m.game_vertex_id = game_vertex;
+
+            // Fire deferred callbacks & combat actions now that all graph/creature borrows are dropped.
+            if let Some(go) = &game_obj {
+                if fire_script_anim {
+                    let cb = core.script_callback_id("script_animation");
+                    if cb >= 0 && go.try_borrow().is_ok_and(|o| o.has_callback(cb)) {
+                        core.object_callback(go, cb, &[Arg::GameObject(Some(go)), Arg::Bool(true)]);
+                    }
+                }
+                if let Some((action_type, pt_idx)) = fire_waypoint {
+                    let cb = core.script_callback_id("patrol_path_in_point");
+                    if cb >= 0 && go.try_borrow().is_ok_and(|o| o.has_callback(cb)) {
+                        core.object_callback(
+                            go,
+                            cb,
+                            &[
+                                Arg::GameObject(Some(go)),
+                                Arg::Number(f64::from(action_type)),
+                                Arg::Number(f64::from(pt_idx)),
+                            ],
+                        );
+                    }
                 }
             }
+            if let Some((target_id, target_pos)) = stalker_fire_target {
+                self.fire_stalker_shot(core, id, monster.borrow().position, target_id, target_pos);
+            }
+            if let Some((target_id, target_pos)) = monster_melee_target {
+                let (m_pos, section) = {
+                    let m = monster.borrow();
+                    (m.position, m.section_name.clone())
+                };
+                self.apply_monster_melee(core, id, m_pos, &section, target_id, target_pos);
+            }
+        }
+    }
+
+    fn fire_stalker_shot(
+        &self,
+        core: &Core,
+        shooter_id: u16,
+        shooter_pos: Fvector,
+        target_id: u16,
+        target_pos: Fvector,
+    ) {
+        let mut wpn_section = "wpn_ak74u".to_string();
+        let mut wpn_id: u32 = 0xFFFF;
+        if let Some(holder) = self.object(shooter_id) {
+            for child_id in holder.borrow().children.clone() {
+                if let Some(child) = self.object(child_id) {
+                    let c = child.borrow();
+                    if c.kind.is(Kind::Weapon) {
+                        wpn_section = c.section_name.clone();
+                        wpn_id = u32::from(child_id);
+                        if !wpn_section.contains("pm") && !wpn_section.contains("pb") {
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        let (power, impulse, speed, max_distance, snd_shoot) = {
+            let sys = core.system_ini();
+            let sys = sys.borrow();
+            let num = |line: &str, fallback: f32| {
+                sys.read_string(&wpn_section, line)
+                    .map(|v| atof(&get_item(v, 0, ',')) as f32)
+                    .filter(|f| *f > 0.0)
+                    .unwrap_or(fallback)
+            };
+            let snd = sys
+                .read_string(&wpn_section, "snd_shoot")
+                .map(|v| get_item(v, 0, ','))
+                .unwrap_or_default();
+            (
+                num("hit_power", 0.22).clamp(0.10, 0.45),
+                num("hit_impulse", 60.0),
+                num("bullet_speed", 550.0).max(320.0),
+                num("fire_distance", 200.0).max(150.0),
+                snd,
+            )
+        };
+        let origin = [shooter_pos.x, shooter_pos.y + 1.45, shooter_pos.z];
+        let aim = [
+            target_pos.x - origin[0],
+            (target_pos.y + 1.1) - origin[1],
+            target_pos.z - origin[2],
+        ];
+        let dist = (aim[0] * aim[0] + aim[1] * aim[1] + aim[2] * aim[2]).sqrt();
+        if dist < 0.05 {
+            return;
+        }
+        let aim_dir = [aim[0] / dist, aim[1] / dist, aim[2] / dist];
+        let sniper = core
+            .find_object(shooter_id)
+            .and_then(|o| o.try_borrow().ok().map(|x| x.world.sniper_fire_mode))
+            .unwrap_or(false);
+        let dir = noolith_data::game::weapon::random_direction(
+            &aim_dir,
+            if sniper { 0.012 } else { 0.04 },
+        );
+        if !snd_shoot.is_empty() {
+            let _ = core.host().start_sound(&crate::engine::SoundPlay {
+                name: snd_shoot,
+                positioned: true,
+                position: origin,
+                volume: 1.0,
+                ..crate::engine::SoundPlay::default()
+            });
+        }
+        let shot = noolith_data::game::weapon::Shot {
+            origin,
+            direction: dir,
+            speed,
+            power,
+            impulse,
+            max_distance,
+            armor_piercing: 0.35,
+            pierce: 1.0,
+            air_resistance: 1.0,
+            kind: noolith_data::game::combat::HitType::FireWound,
+            tracer: true,
+            ricochet: true,
+            who: u32::from(shooter_id),
+            weapon: wpn_id,
+            ..noolith_data::game::weapon::Shot::default()
+        };
+        if core.external_ballistics() {
+            core.npc_shots.borrow_mut().push((shot, shooter_id));
+            return;
+        }
+        // Headless fallback for script harness & unit tests.
+        let hit_chance = (1.0 - (dist / 90.0) * 0.55).clamp(0.2, 0.85);
+        let roll = (self.random() % 1000) as f32 / 1000.0;
+        if target_id == 0xFFFF || roll > hit_chance {
+            return;
+        }
+        if target_id == 0 {
+            let hit = noolith_data::game::combat::Hit {
+                kind: noolith_data::game::combat::HitType::FireWound,
+                power: power * 0.4,
+                impulse: shot.impulse,
+                armor_piercing: shot.armor_piercing,
+                direction: dir,
+                who: u32::from(shooter_id),
+                weapon: wpn_id,
+                ..noolith_data::game::combat::Hit::default()
+            };
+            if let Some(player) = core.game_actor() {
+                player.borrow_mut().take_hit(&hit);
+            }
+            core.pending_actor_hits.borrow_mut().push(hit);
+        } else {
+            self.damage_online_creature(core, target_id, power * 0.5, dir, shooter_id);
+        }
+    }
+
+    fn apply_monster_melee(
+        &self,
+        core: &Core,
+        attacker_id: u16,
+        attacker_pos: Fvector,
+        section: &str,
+        target_id: u16,
+        target_pos: Fvector,
+    ) {
+        let power = core
+            .system_ini()
+            .borrow()
+            .read_string(section, "hit_power")
+            .map(|v| (atof(v) as f32).clamp(0.08, 0.45))
+            .unwrap_or(0.18);
+        let delta = (target_pos - attacker_pos).normalize_safe();
+        let dir = [delta.x, delta.y, delta.z];
+        if target_id == 0 {
+            let hit = noolith_data::game::combat::Hit {
+                kind: noolith_data::game::combat::HitType::Wound,
+                power,
+                impulse: 80.0,
+                direction: dir,
+                who: u32::from(attacker_id),
+                ..noolith_data::game::combat::Hit::default()
+            };
+            if !core.external_ballistics()
+                && let Some(player) = core.game_actor()
+            {
+                player.borrow_mut().take_hit(&hit);
+            }
+            core.pending_actor_hits.borrow_mut().push(hit);
+        } else {
+            self.damage_online_creature(core, target_id, power, dir, attacker_id);
+        }
+    }
+
+    fn damage_online_creature(
+        &self,
+        core: &Core,
+        victim_id: u16,
+        power: f32,
+        dir: [f32; 3],
+        who_id: u16,
+    ) {
+        let invulnerable = core
+            .find_object(victim_id)
+            .and_then(|o| o.try_borrow().ok().map(|x| x.invulnerable))
+            .unwrap_or(false);
+        core.notify_creature_hit(victim_id, power, dir, who_id);
+        if invulnerable || power <= 0.0 {
+            return;
+        }
+        let Some(server) = self.object(victim_id) else {
+            return;
+        };
+        let next = server.borrow().health - power;
+        if next <= 0.0 {
+            if let Some(go) = core.find_object(victim_id)
+                && let Ok(mut o) = go.try_borrow_mut()
+            {
+                o.world.death_time_ms = core.host().time_global();
+            }
+            core.alife_died(victim_id, who_id);
+        } else {
+            self.set_health(victim_id, next);
         }
     }
 
@@ -1888,12 +2583,15 @@ impl ALife {
                 OnlinePose {
                     id: *id,
                     position: Fvector::new(p[0], p[1], p[2]),
-                    heading: c.walker.heading(),
+                    heading: c.heading,
                     movement: if c.walker.moving() {
                         if c.running { 2 } else { 1 }
                     } else {
                         0
                     },
+                    crouch: c.crouch,
+                    invisible: c.invisible,
+                    anim: c.anim.clone(),
                 }
             })
             .collect()

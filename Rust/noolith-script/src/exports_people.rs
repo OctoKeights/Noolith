@@ -61,9 +61,55 @@ impl ScriptClass for SightParams {}
 /// `MonsterHitInfo` (`CBaseMonster`'s hit memory): who hit it last, when and
 /// from where.
 #[derive(Clone, Default)]
-pub struct MonsterHitInfo;
+pub struct MonsterHitInfo {
+    pub who: Option<ObjectRef>,
+    pub time: u32,
+    pub direction: Fvector,
+}
 
 impl ScriptClass for MonsterHitInfo {}
+
+/// `CDangerObject` (`danger_object`).
+#[derive(Clone, Default)]
+pub struct ScriptDangerObject {
+    pub object: Option<ObjectRef>,
+    pub dependent: Option<ObjectRef>,
+    pub position: Fvector,
+    pub time: u32,
+    pub danger_type: i32,
+    pub perceive_type: i32,
+}
+
+impl ScriptClass for ScriptDangerObject {}
+
+/// Shared memory record backing `visible_memory_object`, `sound_memory_object`,
+/// and `hit_memory_object`.
+#[derive(Clone, Default)]
+pub struct ScriptMemoryObject {
+    pub object: Option<ObjectRef>,
+    pub object_pos: Fvector,
+    pub self_pos: Fvector,
+    pub level_time: u32,
+    pub last_level_time: u32,
+    pub amount: f32,
+    pub direction: Fvector,
+    pub bone_index: i32,
+    pub sound_type: i32,
+}
+
+impl ScriptClass for ScriptMemoryObject {}
+
+#[derive(Clone, Default)]
+pub struct VisibleMemoryObject(pub ScriptMemoryObject);
+impl ScriptClass for VisibleMemoryObject {}
+
+#[derive(Clone, Default)]
+pub struct SoundMemoryObject(pub ScriptMemoryObject);
+impl ScriptClass for SoundMemoryObject {}
+
+#[derive(Clone, Default)]
+pub struct HitMemoryObject(pub ScriptMemoryObject);
+impl ScriptClass for HitMemoryObject {}
 
 fn int(stack: &Stack, index: i32) -> i32 {
     f64_to_i32(stack.number_lenient(index))
@@ -291,52 +337,244 @@ fn relation(stack: &mut Stack) -> Result<i32, String> {
     let Some(who) = object_arg(stack, 2) else {
         return number(stack, -1.0);
     };
-    let Some(alife) = core.alife() else {
-        return number(stack, 1.0);
-    };
     let (from_id, to_id) = (
         object.try_borrow().map_err(q)?.desc.id,
         who.try_borrow().map_err(q)?.desc.id,
     );
-    let (from, to) = (alife.object(from_id), alife.object(to_id));
-    let person = |server: &Option<ServerRef>| {
-        server
-            .as_ref()
-            .is_some_and(|server| server.try_borrow().is_ok_and(|s| s.kind.is_trader()))
-    };
-    let relation = if person(&from) && person(&to) {
-        let threshold = |line: &str, fallback: i32| {
-            core.system_ini()
-                .borrow()
-                .read_string("game_relations", line)
-                .map_or(fallback, atoi)
+    number(stack, f64::from(core.relation_type(from_id, to_id)))
+}
+
+impl Core {
+    /// Returns X-Ray's relation type (`0` friend, `1` neutral, `2` enemy) from
+    /// `from_id` toward `to_id`.
+    pub fn relation_type(&self, from_id: u16, to_id: u16) -> i32 {
+        let Some(alife) = self.alife() else {
+            return 1;
         };
-        let neutral = threshold("attitude_neutal_threshold", -300); // sic, as X-Ray reads it
-        let friendly = threshold("attitude_friend_threshold", 1000);
-        let attitude = alife.general_goodwill(core, from_id, to_id);
-        if attitude < neutral {
-            2
-        } else if attitude >= friendly {
-            0
-        } else {
-            1
-        }
-    } else {
-        match (&from, &to) {
-            (Some(from), Some(to))
-                if Rc::ptr_eq(from, to)
-                    || from
-                        .try_borrow()
-                        .ok()
-                        .zip(to.try_borrow().ok())
-                        .is_some_and(|(a, b)| a.section_name == b.section_name) =>
-            {
+        let (from, to) = (alife.object(from_id), alife.object(to_id));
+        let person = |server: &Option<ServerRef>| {
+            server
+                .as_ref()
+                .is_some_and(|server| server.try_borrow().is_ok_and(|s| s.kind.is_trader()))
+        };
+        if person(&from) && person(&to) {
+            let threshold = |line: &str, fallback: i32| {
+                self.system_ini()
+                    .borrow()
+                    .read_string("game_relations", line)
+                    .map_or(fallback, atoi)
+            };
+            let neutral = threshold("attitude_neutal_threshold", -300); // sic, as X-Ray reads it
+            let friendly = threshold("attitude_friend_threshold", 1000);
+            let attitude = alife.general_goodwill(self, from_id, to_id);
+            if attitude < neutral {
+                2
+            } else if attitude >= friendly {
                 0
+            } else {
+                1
             }
-            _ => 2,
+        } else {
+            match (&from, &to) {
+                (Some(from), Some(to))
+                    if Rc::ptr_eq(from, to)
+                        || from
+                            .try_borrow()
+                            .ok()
+                            .zip(to.try_borrow().ok())
+                            .is_some_and(|(a, b)| a.section_name == b.section_name) =>
+                {
+                    0
+                }
+                _ => 2,
+            }
         }
-    };
-    number(stack, f64::from(relation))
+    }
+
+    /// Returns whether `viewer` currently perceives `target` visually (`see`).
+    pub fn can_see(&self, viewer: &GameObject, target: &GameObject) -> bool {
+        if viewer.desc.id == target.desc.id
+            || !viewer.world.visual_memory_enabled
+            || !self.object_alive(viewer)
+        {
+            return false;
+        }
+        if target.dead || (target.desc.id == 0 && !self.object_alive(target)) {
+            return false;
+        }
+        if let Some(alife) = self.alife()
+            && let Some(srv) = alife.object(target.desc.id)
+            && srv
+                .try_borrow()
+                .is_ok_and(|s| s.kind.is(Kind::Creature) && s.health <= 0.0)
+        {
+            return false;
+        }
+        let now = self.host().time_global();
+        let max_range = if viewer.world.sniper_fire_mode {
+            120.0
+        } else {
+            80.0
+        };
+        let delta = target.position() - viewer.position();
+        let dist = delta.magnitude();
+        if dist > max_range {
+            return false;
+        }
+        if viewer
+            .person
+            .forced_visible
+            .get(&target.desc.id)
+            .is_some_and(|&t| now.wrapping_sub(t) < 15_000)
+        {
+            return true;
+        }
+        if viewer.world.last_hit_who == target.desc.id
+            && viewer.world.last_hit_time != 0
+            && now.wrapping_sub(viewer.world.last_hit_time) < 20_000
+        {
+            return true;
+        }
+        if target.world.invisible {
+            return false;
+        }
+        if dist <= 2.2 {
+            return true;
+        }
+        let mut forward = viewer.direction();
+        forward.y = 0.0;
+        let mut to_target = delta;
+        to_target.y = 0.0;
+        if forward.square_magnitude() < 1e-6 || to_target.square_magnitude() < 1e-6 {
+            return true;
+        }
+        forward.normalize().dotproduct(to_target.normalize()) >= -0.15
+    }
+
+    /// Returns whether `object` currently has a non-expired `danger_object`.
+    pub fn has_active_danger(&self, object: &ObjectRef) -> bool {
+        let now = self.host().time_global();
+        let Ok(o) = object.try_borrow() else {
+            return false;
+        };
+        o.person.danger_who != 0xFFFF
+            && now < o.person.danger_until_ms
+            && self.find_object(o.person.danger_who).is_some()
+    }
+
+    /// Checks relation, `enable_memory_object`, `actor_ignore`, and any script
+    /// `enemy_callback` (`xr_combat_ignore`) between `viewer_ref` and `target_ref`.
+    pub fn is_valid_enemy(&self, viewer_ref: &ObjectRef, target_ref: &ObjectRef) -> bool {
+        let (viewer_id, target_id, enemy_cb) = {
+            let (Ok(v), Ok(t)) = (viewer_ref.try_borrow(), target_ref.try_borrow()) else {
+                return false;
+            };
+            if v.desc.id == t.desc.id
+                || !self.object_alive(&v)
+                || !self.object_alive(&t)
+                || v.person.disabled_memories.contains(&t.desc.id)
+                || (t.desc.id == 0 && v.world.actor_ignore)
+            {
+                return false;
+            }
+            (v.desc.id, t.desc.id, v.person.enemy_callback)
+        };
+        if self.relation_type(viewer_id, target_id) != 2 {
+            return false;
+        }
+        let Some((fn_ref, obj_ref)) = enemy_cb else {
+            return true;
+        };
+        let l = self.state();
+        // SAFETY: `l` is the engine's Lua state; `fn_ref` and `obj_ref` are live registry refs.
+        unsafe {
+            let top = lua_gettop(l);
+            lua_pushcclosure(l, crate::engine::traceback, 0);
+            lua_rawgeti(l, LUA_REGISTRYINDEX, fn_ref);
+            let mut argc = 2;
+            if let Some(obj_ref) = obj_ref {
+                lua_rawgeti(l, LUA_REGISTRYINDEX, obj_ref);
+                argc += 1;
+            }
+            self.push_game_object(viewer_ref);
+            self.push_game_object(target_ref);
+            let allowed = if lua_pcall(l, argc, 1, top + 1) != 0 {
+                let err = Stack { l }.string_lenient(-1);
+                self.log(
+                    crate::engine::LogLevel::Error,
+                    &format!("enemy_callback of {viewer_id}: {err}"),
+                );
+                false
+            } else {
+                lua_toboolean(l, -1) != 0
+            };
+            lua_settop(l, top);
+            allowed
+        }
+    }
+
+    /// Returns the closest valid perceived enemy of `viewer_ref` (`best_enemy` /
+    /// `get_enemy`).
+    pub fn best_enemy_of(&self, viewer_ref: &ObjectRef) -> Option<ObjectRef> {
+        let now = self.host().time_global();
+        let (viewer_id, viewer_pos) = {
+            let Ok(v) = viewer_ref.try_borrow() else {
+                return None;
+            };
+            if v.desc.id == 0 || !self.object_alive(&v) {
+                return None;
+            }
+            (v.desc.id, v.position())
+        };
+        let alife = self.alife()?;
+        let online: Vec<(u16, ObjectRef)> = self
+            .objects
+            .borrow()
+            .iter()
+            .map(|(id, o)| (*id, o.clone()))
+            .collect();
+        let mut candidates: Vec<(f32, ObjectRef)> = Vec::new();
+        for (cand_id, cand_ref) in online {
+            if cand_id == viewer_id {
+                continue;
+            }
+            let is_creature = cand_id == 0
+                || alife
+                    .object(cand_id)
+                    .is_some_and(|s| s.try_borrow().is_ok_and(|srv| srv.kind.is(Kind::Creature)));
+            if !is_creature {
+                continue;
+            }
+            let perceived_dist = {
+                let (Ok(v), Ok(c)) = (viewer_ref.try_borrow(), cand_ref.try_borrow()) else {
+                    continue;
+                };
+                if !self.object_alive(&c) || v.person.disabled_memories.contains(&cand_id) {
+                    continue;
+                }
+                let hit_recent = v.world.last_hit_who == cand_id
+                    && v.world.last_hit_time != 0
+                    && now.wrapping_sub(v.world.last_hit_time) < 30_000;
+                let forced_recent = v
+                    .person
+                    .forced_visible
+                    .get(&cand_id)
+                    .is_some_and(|&t| now.wrapping_sub(t) < 15_000);
+                if !hit_recent && !forced_recent && !self.can_see(&v, &c) {
+                    continue;
+                }
+                viewer_pos.distance_to(c.position())
+            };
+            if self.relation_type(viewer_id, cand_id) == 2 {
+                candidates.push((perceived_dist, cand_ref));
+            }
+        }
+        candidates.sort_by(|a, b| a.0.total_cmp(&b.0));
+        candidates
+            .into_iter()
+            .map(|(_, cand)| cand)
+            .find(|cand| self.is_valid_enemy(viewer_ref, cand))
+    }
 }
 
 /// The NPC sound player (`CSoundPlayer`): `sound_prefix` and `add_sound`. A
@@ -715,17 +953,142 @@ fn give_money(stack: &mut Stack) -> Result<i32, String> {
     Ok(0)
 }
 
-/// The memory's objects (`memory_visible_objects`, `memory_sound_objects` and
-/// `memory_hit_objects`). For loops over them find none, since nothing is seen,
-/// heard or felt yet.
-unsafe extern "C-unwind" fn no_more_memories(_: *mut lua_State) -> c_int {
-    0
+/// Lua iterator closure over a 1-indexed array stored in upvalue 1, with the
+/// current index in upvalue 2.
+unsafe extern "C-unwind" fn step_memory_iter(l: *mut lua_State) -> c_int {
+    // SAFETY: `l` is a live Lua state; upvalue 1 is a table and upvalue 2 a number.
+    unsafe {
+        let next = f64_to_i32(lua_tonumber(l, lua_upvalueindex(2))).wrapping_add(1);
+        lua_pushnumber(l, f64::from(next));
+        lua_replace(l, lua_upvalueindex(2));
+        lua_rawgeti(l, lua_upvalueindex(1), next);
+        if lua_isnil(l, -1) { 0 } else { 1 }
+    }
 }
 
-fn no_memories(stack: &mut Stack) -> Result<i32, String> {
-    // SAFETY: the state that called this function, live while the function runs.
-    unsafe { lua_pushcclosure(stack.l, no_more_memories, 0) };
+fn push_memory_iter<T: ScriptClass>(stack: &mut Stack, items: Vec<T>) -> Result<i32, String> {
+    let l = stack.l;
+    // SAFETY: `l` is the live Lua state for this native call.
+    unsafe { lua_createtable(l, items.len() as c_int, 0) };
+    for (i, item) in items.into_iter().enumerate() {
+        stack.push_object(item)?;
+        // SAFETY: the table created above sits directly beneath the pushed userdata.
+        unsafe { lua_rawseti(l, -2, i as c_int + 1) };
+    }
+    // SAFETY: pushing index `0` and closing over `(table, 0)`.
+    unsafe {
+        lua_pushnumber(l, 0.0);
+        lua_pushcclosure(l, step_memory_iter, 2);
+    }
     Ok(1)
+}
+
+fn memory_visible_objects(stack: &mut Stack) -> Result<i32, String> {
+    let (core, object) = this_core(stack)?;
+    let now = core.host().time_global();
+    let (viewer_id, self_pos) = {
+        let o = object.try_borrow().map_err(q)?;
+        (o.desc.id, o.position())
+    };
+    let Some(alife) = core.alife() else {
+        return push_memory_iter::<VisibleMemoryObject>(stack, Vec::new());
+    };
+    let online: Vec<(u16, ObjectRef)> = core
+        .objects
+        .borrow()
+        .iter()
+        .map(|(id, o)| (*id, o.clone()))
+        .collect();
+    let mut out = Vec::new();
+    for (id, cand) in online {
+        if id == viewer_id {
+            continue;
+        }
+        let is_creature = id == 0
+            || alife
+                .object(id)
+                .is_some_and(|s| s.try_borrow().is_ok_and(|srv| srv.kind.is(Kind::Creature)));
+        if !is_creature {
+            continue;
+        }
+        if let (Ok(v), Ok(c)) = (object.try_borrow(), cand.try_borrow())
+            && !v.person.disabled_memories.contains(&id)
+            && core.can_see(&v, &c)
+        {
+            out.push(VisibleMemoryObject(ScriptMemoryObject {
+                object: Some(cand.clone()),
+                object_pos: c.position(),
+                self_pos,
+                level_time: now,
+                last_level_time: now,
+                ..ScriptMemoryObject::default()
+            }));
+        }
+    }
+    push_memory_iter(stack, out)
+}
+
+fn memory_sound_objects(stack: &mut Stack) -> Result<i32, String> {
+    let (core, object) = this_core(stack)?;
+    let now = core.host().time_global();
+    let (who_id, pos, self_pos, active) = {
+        let o = object.try_borrow().map_err(q)?;
+        (
+            o.person.danger_who,
+            o.person.danger_pos,
+            o.position(),
+            o.person.danger_who != 0xFFFF
+                && now < o.person.danger_until_ms
+                && !o.person.disabled_memories.contains(&o.person.danger_who),
+        )
+    };
+    let mut out = Vec::new();
+    if active && let Some(who) = core.find_object(who_id) {
+        out.push(SoundMemoryObject(ScriptMemoryObject {
+            object: Some(who),
+            object_pos: pos,
+            self_pos,
+            level_time: now,
+            last_level_time: now,
+            amount: 1.0,
+            ..ScriptMemoryObject::default()
+        }));
+    }
+    push_memory_iter(stack, out)
+}
+
+fn memory_hit_objects(stack: &mut Stack) -> Result<i32, String> {
+    let (core, object) = this_core(stack)?;
+    let (who_id, hit_time, hit_dir, self_pos, disabled) = {
+        let o = object.try_borrow().map_err(q)?;
+        (
+            o.world.last_hit_who,
+            o.world.last_hit_time,
+            o.world.last_hit_dir,
+            o.position(),
+            o.person.disabled_memories.contains(&o.world.last_hit_who),
+        )
+    };
+    let mut out = Vec::new();
+    if who_id != 0xFFFF
+        && !disabled
+        && let Some(who) = core.find_object(who_id)
+    {
+        let obj_pos = who
+            .try_borrow()
+            .map_or_else(|_| Fvector::default(), |w| w.position());
+        out.push(HitMemoryObject(ScriptMemoryObject {
+            object: Some(who),
+            object_pos: obj_pos,
+            self_pos,
+            level_time: hit_time,
+            last_level_time: hit_time,
+            amount: 0.25,
+            direction: hit_dir,
+            ..ScriptMemoryObject::default()
+        }));
+    }
+    push_memory_iter(stack, out)
 }
 
 fn level_graph_has(
@@ -944,13 +1307,26 @@ pub(crate) fn add_people(b: ClassBuilder<'_, ObjectHandle>) -> ClassBuilder<'_, 
             Ok(0)
         }),
     )
-    // `get_monster_hit_info`: hits on monsters aren't kept yet, so it says nobody
-    // has hit it (who nil, time 0), as for a monster never hit.
     .function(
         "get_monster_hit_info",
         f!(|s| {
-            this(s)?;
-            s.push_object(MonsterHitInfo)?;
+            let (core, object) = this_core(s)?;
+            let (who_id, time, direction) = {
+                let o = object.try_borrow().map_err(q)?;
+                (
+                    o.world.last_hit_who,
+                    o.world.last_hit_time,
+                    o.world.last_hit_dir,
+                )
+            };
+            let who = (who_id != 0xFFFF)
+                .then(|| core.find_object(who_id))
+                .flatten();
+            s.push_object(MonsterHitInfo {
+                who,
+                time,
+                direction,
+            })?;
             Ok(1)
         }),
     )
@@ -971,12 +1347,91 @@ pub(crate) fn add_people(b: ClassBuilder<'_, ObjectHandle>) -> ClassBuilder<'_, 
             Ok(0)
         }),
     )
-    // What isn't ported yet answers as X-Ray does with nothing going on: no sight
-    // (it sees nothing), no wounds and no talk. The callbacks for enemies and
-    // patrol points are kept for when they are.
-    .function("see", answers_false)
+    .function(
+        "see",
+        f!(|s| {
+            let (core, object) = this_core(s)?;
+            let Some(target) = object_arg(s, 2) else {
+                return boolean(s, false);
+            };
+            if Rc::ptr_eq(&object, &target) {
+                return boolean(s, false);
+            }
+            let (Ok(v), Ok(t)) = (object.try_borrow(), target.try_borrow()) else {
+                return boolean(s, false);
+            };
+            boolean(s, core.can_see(&v, &t))
+        }),
+    )
     .function("critically_wounded", answers_false)
-    .function("set_enemy_callback", nothing)
+    .function(
+        "set_enemy_callback",
+        f!(|s| {
+            let (core, object) = this_core(s)?;
+            let l = s.l;
+            // SAFETY: `l` is the live Lua state of this call.
+            let next = unsafe {
+                if s.top() >= 2 && lua_isfunction(l, 2) {
+                    lua_pushvalue(l, 2);
+                    let fn_ref = luaL_ref(l, LUA_REGISTRYINDEX);
+                    let obj_ref = if s.top() >= 3 && !lua_isnil(l, 3) && lua_type(l, 3) != -1 {
+                        lua_pushvalue(l, 3);
+                        Some(luaL_ref(l, LUA_REGISTRYINDEX))
+                    } else {
+                        None
+                    };
+                    Some((fn_ref, obj_ref))
+                } else {
+                    None
+                }
+            };
+            let prev = object
+                .try_borrow_mut()
+                .map_err(q)?
+                .person
+                .enemy_callback
+                .replace_or_clear(next);
+            if let Some((fn_ref, obj_ref)) = prev {
+                let l = core.state();
+                // SAFETY: releasing previous registry refs owned by `object`.
+                unsafe {
+                    luaL_unref(l, LUA_REGISTRYINDEX, fn_ref);
+                    if let Some(obj_ref) = obj_ref {
+                        luaL_unref(l, LUA_REGISTRYINDEX, obj_ref);
+                    }
+                }
+            }
+            Ok(0)
+        }),
+    )
+    .function(
+        "who_hit_name",
+        f!(|s| {
+            let (core, object) = this_core(s)?;
+            let who_id = object.try_borrow().map_err(q)?.world.last_hit_who;
+            match (who_id != 0xFFFF)
+                .then(|| core.find_object(who_id))
+                .flatten()
+            {
+                Some(who) => text(s, &who.try_borrow().map_err(q)?.desc.name),
+                None => nil(s),
+            }
+        }),
+    )
+    .function(
+        "who_hit_section_name",
+        f!(|s| {
+            let (core, object) = this_core(s)?;
+            let who_id = object.try_borrow().map_err(q)?.world.last_hit_who;
+            match (who_id != 0xFFFF)
+                .then(|| core.find_object(who_id))
+                .flatten()
+            {
+                Some(who) => text(s, &who.try_borrow().map_err(q)?.desc.section),
+                None => nil(s),
+            }
+        }),
+    )
     .function("set_patrol_extrapolate_callback", nothing)
     .function("apply_loophole_direction_distance", nothing)
     .function("debug_planner", nothing)
@@ -1209,9 +1664,9 @@ pub(crate) fn add_people(b: ClassBuilder<'_, ObjectHandle>) -> ClassBuilder<'_, 
         "set_tip_text_default",
         f!(|s| write(s, |o| o.tip_text.clear())),
     )
-    .function("memory_visible_objects", f!(no_memories))
-    .function("memory_sound_objects", f!(no_memories))
-    .function("memory_hit_objects", f!(no_memories))
+    .function("memory_visible_objects", f!(memory_visible_objects))
+    .function("memory_sound_objects", f!(memory_sound_objects))
+    .function("memory_hit_objects", f!(memory_hit_objects))
     // `CStalkerMovementManager`'s script functions: the states asked for are the
     // states it's in.
     .function("set_body_state", state!(set body_state))
@@ -1230,8 +1685,18 @@ pub(crate) fn add_people(b: ClassBuilder<'_, ObjectHandle>) -> ClassBuilder<'_, 
     .function(
         "set_dest_level_vertex_id",
         f!(|s| {
+            let (core, object) = this_core(s)?;
             let vertex = unsigned(s, 2);
-            write(s, |o| o.person.dest_level_vertex = vertex)
+            let valid =
+                vertex != 0xFFFF_FFFF && level_graph_has(core, |g| g.valid_vertex_id(vertex));
+            let current = {
+                let o = object.try_borrow().map_err(q)?;
+                core.object_level_vertex(&o)
+            };
+            let mut o = object.try_borrow_mut().map_err(q)?;
+            o.person.dest_level_vertex = vertex;
+            o.person.path_completed = !valid || current == vertex;
+            Ok(0)
         }),
     )
     .function(
@@ -1259,14 +1724,20 @@ pub(crate) fn add_people(b: ClassBuilder<'_, ObjectHandle>) -> ClassBuilder<'_, 
     .function(
         "set_patrol_path",
         f!(|s| {
+            let (core, object) = this_core(s)?;
             let (path, start, route, random) =
                 (s.string_lenient(2), int(s, 3), int(s, 4), s.boolean(5));
-            write(s, |o| {
-                o.person.patrol_path = path;
-                o.person.patrol_start = start;
-                o.person.patrol_route = route;
-                o.person.patrol_random = random;
-            })
+            let exists = !path.is_empty()
+                && core
+                    .spawn()
+                    .is_some_and(|sp| sp.patrols().contains_key(&path));
+            let mut o = object.try_borrow_mut().map_err(q)?;
+            o.person.patrol_path = path;
+            o.person.patrol_start = start;
+            o.person.patrol_route = route;
+            o.person.patrol_random = random;
+            o.person.path_completed = !exists;
+            Ok(0)
         }),
     )
     .function(
@@ -1276,13 +1747,18 @@ pub(crate) fn add_people(b: ClassBuilder<'_, ObjectHandle>) -> ClassBuilder<'_, 
             text(s, &v)
         }),
     )
-    // `path_completed`: no path is walked by the scripts' wishes yet, so none is
-    // ever under way.
+    .function(
+        "get_current_point_index",
+        f!(|s| {
+            let v = read(s, |o| o.person.current_point_index)?;
+            number(s, f64::from(v))
+        }),
+    )
     .function(
         "path_completed",
         f!(|s| {
-            this(s)?;
-            boolean(s, true)
+            let done = read(s, |o| o.person.path_completed)?;
+            boolean(s, done)
         }),
     )
     .function("patrol_path_make_inactual", nothing)
@@ -1344,19 +1820,52 @@ pub(crate) fn add_people(b: ClassBuilder<'_, ObjectHandle>) -> ClassBuilder<'_, 
         }),
     )
     .function("is_weapon_going_to_be_strapped", answers_false)
-    // No memory or sight yet: no enemy, danger or smart cover.
     .function(
         "best_enemy",
         f!(|s| {
-            this(s)?;
-            nil(s)
+            let (core, object) = this_core(s)?;
+            match core.best_enemy_of(&object) {
+                Some(enemy) => {
+                    s.push_object(ObjectHandle(enemy))?;
+                    Ok(1)
+                }
+                None => nil(s),
+            }
         }),
     )
     .function(
         "best_danger",
         f!(|s| {
-            this(s)?;
-            nil(s)
+            let (core, object) = this_core(s)?;
+            if !core.has_active_danger(&object) {
+                return nil(s);
+            }
+            let (who_id, position, danger_type, until_ms) = {
+                let o = object.try_borrow().map_err(q)?;
+                (
+                    o.person.danger_who,
+                    o.person.danger_pos,
+                    o.person.danger_type,
+                    o.person.danger_until_ms,
+                )
+            };
+            let Some(who) = core.find_object(who_id) else {
+                return nil(s);
+            };
+            let perceive_type = match danger_type {
+                4 => 0,     // visual (corpse)
+                2 | 5 => 2, // hit
+                _ => 1,     // sound
+            };
+            s.push_object(ScriptDangerObject {
+                object: Some(who.clone()),
+                dependent: Some(who),
+                position,
+                time: until_ms.wrapping_sub(20_000),
+                danger_type,
+                perceive_type,
+            })?;
+            Ok(1)
         }),
     )
     .function("in_smart_cover", answers_false)
@@ -1379,7 +1888,69 @@ fn character_rank(stack: &mut Stack) -> Result<i32, String> {
     number(stack, f64::from(rank))
 }
 
-/// Registers the people's own classes: `CSightParams` and `MonsterHitInfo`.
+trait OptionReplaceOrClearExt<T> {
+    fn replace_or_clear(&mut self, next: Option<T>) -> Option<T>;
+}
+
+impl<T> OptionReplaceOrClearExt<T> for Option<T> {
+    fn replace_or_clear(&mut self, next: Option<T>) -> Option<T> {
+        std::mem::replace(self, next)
+    }
+}
+
+macro_rules! register_memory_class {
+    ($lua:expr_2021, $ty:ty, $name:literal) => {
+        $lua.class::<$ty>($name)
+            .property(
+                "level_time",
+                f!(|s| {
+                    let v = s.with(1, |m: &$ty| m.0.level_time).map_err(q)?;
+                    number(s, f64::from(v))
+                }),
+                None,
+            )
+            .property(
+                "last_level_time",
+                f!(|s| {
+                    let v = s.with(1, |m: &$ty| m.0.last_level_time).map_err(q)?;
+                    number(s, f64::from(v))
+                }),
+                None,
+            )
+            .property(
+                "object_info",
+                f!(|s| {
+                    let p = s.with(1, |m: &$ty| m.0.object_pos).map_err(q)?;
+                    s.push_object(p)?;
+                    Ok(1)
+                }),
+                None,
+            )
+            .property(
+                "self_info",
+                f!(|s| {
+                    let p = s.with(1, |m: &$ty| m.0.self_pos).map_err(q)?;
+                    s.push_object(p)?;
+                    Ok(1)
+                }),
+                None,
+            )
+            .function(
+                "object",
+                f!(|s| {
+                    let obj = s.with(1, |m: &$ty| m.0.object.clone()).map_err(q)?;
+                    match obj {
+                        Some(obj) => s.push_object(ObjectHandle(obj))?,
+                        None => s.push(&Value::Nil),
+                    }
+                    Ok(1)
+                }),
+            )
+    };
+}
+
+/// Registers the people's own classes: `CSightParams`, `MonsterHitInfo`,
+/// `danger_object`, and the memory object classes.
 pub fn register_people(lua: &mut Lua) -> Result<(), String> {
     lua.class::<SightParams>("CSightParams")
         .constructor(|_| Ok(SightParams::default()))
@@ -1420,14 +1991,178 @@ pub fn register_people(lua: &mut Lua) -> Result<(), String> {
         )
         .register()?;
     lua.class::<MonsterHitInfo>("MonsterHitInfo")
-        .property("who", nil, None)
-        .property("time", |s| number(s, 0.0), None)
+        .property(
+            "who",
+            f!(|s| {
+                let who = s.with(1, |h: &MonsterHitInfo| h.who.clone()).map_err(q)?;
+                match who {
+                    Some(who) => s.push_object(ObjectHandle(who))?,
+                    None => s.push(&Value::Nil),
+                }
+                Ok(1)
+            }),
+            None,
+        )
+        .property(
+            "time",
+            f!(|s| {
+                let t = s.with(1, |h: &MonsterHitInfo| h.time).map_err(q)?;
+                number(s, f64::from(t))
+            }),
+            None,
+        )
         .property(
             "direction",
-            |s| {
-                s.push_object(Fvector::default())?;
+            f!(|s| {
+                let d = s.with(1, |h: &MonsterHitInfo| h.direction).map_err(q)?;
+                s.push_object(d)?;
                 Ok(1)
-            },
+            }),
+            None,
+        )
+        .register()?;
+    lua.class::<ScriptDangerObject>("danger_object")
+        .constant("bullet_ricochet", 0.0)
+        .constant("attack_sound", 1.0)
+        .constant("entity_attacked", 2.0)
+        .constant("entity_death", 3.0)
+        .constant("entity_corpse", 4.0)
+        .constant("attacked", 5.0)
+        .constant("grenade", 6.0)
+        .constant("enemy_sound", 7.0)
+        .constant("visual", 0.0)
+        .constant("sound", 1.0)
+        .constant("hit", 2.0)
+        .function(
+            "type",
+            f!(|s| {
+                let t = s
+                    .with(1, |d: &ScriptDangerObject| d.danger_type)
+                    .map_err(q)?;
+                number(s, f64::from(t))
+            }),
+        )
+        .function(
+            "perceive_type",
+            f!(|s| {
+                let t = s
+                    .with(1, |d: &ScriptDangerObject| d.perceive_type)
+                    .map_err(q)?;
+                number(s, f64::from(t))
+            }),
+        )
+        .function(
+            "time",
+            f!(|s| {
+                let t = s.with(1, |d: &ScriptDangerObject| d.time).map_err(q)?;
+                number(s, f64::from(t))
+            }),
+        )
+        .function(
+            "position",
+            f!(|s| {
+                let p = s.with(1, |d: &ScriptDangerObject| d.position).map_err(q)?;
+                s.push_object(p)?;
+                Ok(1)
+            }),
+        )
+        .function(
+            "object",
+            f!(|s| {
+                let obj = s
+                    .with(1, |d: &ScriptDangerObject| d.object.clone())
+                    .map_err(q)?;
+                match obj {
+                    Some(obj) => s.push_object(ObjectHandle(obj))?,
+                    None => s.push(&Value::Nil),
+                }
+                Ok(1)
+            }),
+        )
+        .function(
+            "dependent_object",
+            f!(|s| {
+                let obj = s
+                    .with(1, |d: &ScriptDangerObject| d.dependent.clone())
+                    .map_err(q)?;
+                match obj {
+                    Some(obj) => s.push_object(ObjectHandle(obj))?,
+                    None => s.push(&Value::Nil),
+                }
+                Ok(1)
+            }),
+        )
+        .function(
+            "__eq",
+            f!(|s| {
+                let a = s
+                    .with(1, |d: &ScriptDangerObject| {
+                        (
+                            d.danger_type,
+                            d.object
+                                .as_ref()
+                                .and_then(|o| o.try_borrow().ok().map(|x| x.desc.id)),
+                        )
+                    })
+                    .map_err(q)?;
+                let b = s
+                    .with(2, |d: &ScriptDangerObject| {
+                        (
+                            d.danger_type,
+                            d.object
+                                .as_ref()
+                                .and_then(|o| o.try_borrow().ok().map(|x| x.desc.id)),
+                        )
+                    })
+                    .map_err(q)?;
+                boolean(s, a == b)
+            }),
+        )
+        .register()?;
+    register_memory_class!(lua, VisibleMemoryObject, "visible_memory_object").register()?;
+    register_memory_class!(lua, SoundMemoryObject, "sound_memory_object")
+        .property(
+            "power",
+            f!(|s| {
+                let v = s.with(1, |m: &SoundMemoryObject| m.0.amount).map_err(q)?;
+                number(s, f64::from(v))
+            }),
+            None,
+        )
+        .function(
+            "type",
+            f!(|s| {
+                let v = s
+                    .with(1, |m: &SoundMemoryObject| m.0.sound_type)
+                    .map_err(q)?;
+                number(s, f64::from(v))
+            }),
+        )
+        .register()?;
+    register_memory_class!(lua, HitMemoryObject, "hit_memory_object")
+        .property(
+            "amount",
+            f!(|s| {
+                let v = s.with(1, |m: &HitMemoryObject| m.0.amount).map_err(q)?;
+                number(s, f64::from(v))
+            }),
+            None,
+        )
+        .property(
+            "bone_index",
+            f!(|s| {
+                let v = s.with(1, |m: &HitMemoryObject| m.0.bone_index).map_err(q)?;
+                number(s, f64::from(v))
+            }),
+            None,
+        )
+        .property(
+            "direction",
+            f!(|s| {
+                let d = s.with(1, |m: &HitMemoryObject| m.0.direction).map_err(q)?;
+                s.push_object(d)?;
+                Ok(1)
+            }),
             None,
         )
         .register()
@@ -1463,6 +2198,7 @@ mod tests {
                 id: 1,
                 name: "dog".into(),
                 section: "dog".into(),
+                position: [3.0, 0.0, 4.0],
                 ..ObjectSpawn::default()
             })
             .unwrap();
@@ -1600,6 +2336,49 @@ mod tests {
                 "dog:sound_prefix('monsters\\\\dog\\\\') local n = dog:add_sound('bark_', 4, 0, 1, 1, 7) dog:play_sound(7) return n, dog:add_sound('bark_', 4, 0, 1, 1, 7), dog:active_sound_count(), #dog:sound_prefix()"
             )),
             vec![0.0, 0.0, 0.0, 13.0]
+        );
+    }
+
+    #[test]
+    fn perception_enemy_callbacks_and_memories_work() {
+        let mut engine = game();
+        // Move the actor in front of the dog (which stands at (3, 0, 4) facing +Z).
+        let seen = run(
+            &mut engine,
+            "actor:set_actor_position(vector():set(3, 0, 12))
+             local vis = 0
+             for m in dog:memory_visible_objects() do
+                 if m:object():id() == 0 then vis = vis + 1 end
+             end
+             local be1 = dog:best_enemy() and dog:best_enemy():id() or -1
+             dog:set_enemy_callback(function(o, e) return false end)
+             local be2 = dog:best_enemy()
+             dog:set_enemy_callback()
+             dog:enable_memory_object(actor, false)
+             local be3 = dog:best_enemy()
+             dog:enable_memory_object(actor, true)
+             local h = hit()
+             h.power = 0.1
+             h.draftsman = actor
+             dog:hit(h)
+             local hits = 0
+             for m in dog:memory_hit_objects() do
+                 if m:object():id() == 0 then hits = hits + 1 end
+             end
+             return dog:see(actor), vis, be1, be2, be3, dog:who_hit_name(), dog:get_monster_hit_info().who:id(), hits",
+        );
+        assert_eq!(
+            seen,
+            vec![
+                Value::Bool(true),
+                Value::Number(1.0),
+                Value::Number(0.0),
+                Value::Nil,
+                Value::Nil,
+                Value::Str("actor".into()),
+                Value::Number(0.0),
+                Value::Number(1.0),
+            ]
         );
     }
 }

@@ -865,6 +865,45 @@ impl Animator {
         named.iter().any(|name| self.play(name))
     }
 
+    /// Crouched idle, walk or run (`cr_*`), falling back to standing movement/idle.
+    pub fn play_crouch(&mut self, moving: bool, run: bool) -> bool {
+        if !moving {
+            if self.play("cr_idle_0") || self.play("cr_idle_1") {
+                self.play("cr_torso_0_aim_0");
+                return true;
+            }
+            self.play_idle();
+            return false;
+        }
+        let legs = if run { "cr_run_fwd_0" } else { "cr_walk_fwd_0" };
+        if self.play(legs) {
+            self.play("cr_torso_0_aim_0");
+            return true;
+        }
+        self.play_move(run)
+    }
+
+    /// Monster melee attack (`stand_attack_*`), falling back to idle.
+    pub fn play_attack(&mut self) -> bool {
+        for name in ["stand_attack_0", "stand_attack_1", "attack_0"] {
+            if self.play(name) {
+                return true;
+            }
+        }
+        let named: Vec<String> = self
+            .sets
+            .iter()
+            .flat_map(|set| &set.motions)
+            .filter(|motion| !motion.is_fx() && motion.name.contains("attack"))
+            .map(|motion| motion.name.clone())
+            .collect();
+        if named.iter().any(|name| self.play(name)) {
+            return true;
+        }
+        self.play_idle();
+        false
+    }
+
     /// Dying (`PlayDeath`): a stalker's norm_death_*, or else a monster's
     /// stand_die_*, or else death_*, or else any other death: the first, by
     /// name, the sets have. (Unreal's took the first of them all by name.)

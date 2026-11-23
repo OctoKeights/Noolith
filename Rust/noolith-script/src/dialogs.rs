@@ -436,7 +436,7 @@ impl Core {
     }
 
     /// Returns the talk: on, its actor and its partner.
-    fn talk_state(&self) -> (bool, u16, u16) {
+    pub(crate) fn talk_state(&self) -> (bool, u16, u16) {
         match self.dialogs.talk.try_borrow() {
             Ok(talk) => (talk.active(), talk.actor(), talk.partner()),
             Err(_) => self.dialogs.seen.get(),

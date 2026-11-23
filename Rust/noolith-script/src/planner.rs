@@ -64,6 +64,10 @@ pub enum EvaluatorKind {
     SmartTerrainTask,
     /// `CStalkerPropertyEvaluatorMember`: a value in the planner's storage.
     Storage(u32),
+    /// `CStalkerPropertyEvaluatorEnemies`: `best_enemy() != nil`.
+    Enemy,
+    /// `CStalkerPropertyEvaluatorDangers`: `best_danger() != nil`.
+    Danger,
 }
 
 /// `CScriptPropertyEvaluator`.
@@ -88,6 +92,14 @@ pub enum ActionKind {
     Death,
     /// `CStalkerALifePlanner`.
     ALife,
+    /// `CStalkerCombatPlanner`.
+    CombatPlanner,
+    /// Engine combat action inside `CStalkerCombatPlanner`.
+    CombatAttack,
+    /// `CStalkerDangerPlanner`.
+    DangerPlanner,
+    /// Engine danger action inside `CStalkerDangerPlanner`.
+    DangerReact,
 }
 
 /// The class a function of an action is asked of. The scripts reach a class's
@@ -219,6 +231,12 @@ impl ScriptEvaluator {
                 .borrow()
                 .as_ref()
                 .is_some_and(|storage| storage.borrow().get(property)),
+            EvaluatorKind::Enemy => self
+                .object()
+                .is_some_and(|object| core.best_enemy_of(&object).is_some()),
+            EvaluatorKind::Danger => self
+                .object()
+                .is_some_and(|object| core.has_active_danger(&object)),
         }
     }
 
@@ -323,7 +341,10 @@ impl ScriptAction {
     /// Returns whether it is nothing but the class it is of (an engine's
     /// `planner_action` the scripts fill).
     pub fn plain(&self) -> bool {
-        self.kind == ActionKind::Base
+        matches!(
+            self.kind,
+            ActionKind::Base | ActionKind::CombatPlanner | ActionKind::DangerPlanner
+        )
     }
 
     pub fn set_weight(&self, value: u16) {
@@ -376,6 +397,8 @@ impl ScriptAction {
                 match self.kind {
                     ActionKind::Death => death_planner(core, planner, object.as_ref())?,
                     ActionKind::ALife => alife_planner(core, planner, object.as_ref())?,
+                    ActionKind::CombatPlanner => combat_planner(core, planner, object.as_ref())?,
+                    ActionKind::DangerPlanner => danger_planner(core, planner, object.as_ref())?,
                     _ => {}
                 }
             }
@@ -395,10 +418,56 @@ impl ScriptAction {
         if let (Level::PlannerAction, Some(planner)) = (self.own(level), &self.planner) {
             return planner.update(core);
         }
-        if let (Level::Own, ActionKind::Dying(dead)) = (level, self.kind)
-            && let Some(storage) = self.storage.borrow().as_ref()
-        {
-            storage.borrow_mut().set(dead, true);
+        if level == Level::Own {
+            match self.kind {
+                ActionKind::Dying(dead) => {
+                    if let Some(storage) = self.storage.borrow().as_ref() {
+                        storage.borrow_mut().set(dead, true);
+                    }
+                }
+                ActionKind::CombatAttack => {
+                    if let Some(npc) = self.object()
+                        && let Some(enemy) = core.best_enemy_of(&npc)
+                    {
+                        let (enemy_id, enemy_pos, enemy_lvid) = {
+                            let e = enemy.borrow();
+                            (e.desc.id, e.position(), core.object_level_vertex(&e))
+                        };
+                        let dist = npc.borrow().position().distance_to(enemy_pos);
+                        let mut o = npc.borrow_mut();
+                        o.person.mental_state = 0; // anim.danger
+                        o.person.sight_type = 9; // eSightTypeFireObject
+                        o.person.sight_object = enemy_id;
+                        o.person.sight_torso = true;
+                        o.person.item_action = 6; // object.fire1
+                        if dist > 22.0 && enemy_lvid != 0xFFFF_FFFF {
+                            o.person.path_type = 1; // game_object.level_path
+                            o.person.dest_level_vertex = enemy_lvid;
+                            o.person.desired_position = Some(enemy_pos);
+                            o.person.body_state = 1; // stand
+                            o.person.movement_type = 1; // run
+                            o.person.movement_enabled = true;
+                            o.person.path_completed = false;
+                        } else {
+                            o.person.body_state = 0; // crouch
+                            o.person.movement_type = 2; // stand still and fire
+                        }
+                    }
+                }
+                ActionKind::DangerReact => {
+                    if let Some(npc) = self.object() {
+                        let mut o = npc.borrow_mut();
+                        let dir = (o.person.danger_pos - o.position()).normalize_safe();
+                        o.person.mental_state = 0; // anim.danger
+                        o.person.body_state = 0; // crouch
+                        o.person.movement_type = 2; // stand
+                        o.person.sight_type = 2; // look.direction
+                        o.person.sight_object = 0xFFFF;
+                        o.person.sight_vector = dir;
+                    }
+                }
+                _ => {}
+            }
         }
         Ok(())
     }
@@ -406,6 +475,21 @@ impl ScriptAction {
     pub fn finalize_at(&self, core: &Core, level: Level) -> Result<(), String> {
         if let (Level::PlannerAction, Some(planner)) = (self.own(level), &self.planner) {
             return planner.finalize(core);
+        }
+        if level == Level::Own
+            && matches!(
+                self.kind,
+                ActionKind::CombatAttack | ActionKind::DangerReact
+            )
+            && let Some(npc) = self.object()
+            && let Ok(mut o) = npc.try_borrow_mut()
+        {
+            if o.person.item_action == 6 {
+                o.person.item_action = 9; // object.idle
+            }
+            o.person.sight_object = 0xFFFF;
+            o.person.body_state = 1;
+            o.person.mental_state = 1;
         }
         Ok(())
     }
@@ -969,9 +1053,18 @@ impl Core {
             ScriptEvaluator::new(who.clone(), "is_alive", EvaluatorKind::Alive),
             None,
         )?;
-        // No memory of enemies, dangers, anomalies near or items to pick up yet.
-        planner.add_evaluator(self, ids.property_enemy, constant(false), None)?;
-        planner.add_evaluator(self, ids.property_danger, constant(false), None)?;
+        planner.add_evaluator(
+            self,
+            ids.property_enemy,
+            ScriptEvaluator::new(who.clone(), "is_there_enemy", EvaluatorKind::Enemy),
+            None,
+        )?;
+        planner.add_evaluator(
+            self,
+            ids.property_danger,
+            ScriptEvaluator::new(who.clone(), "is_there_danger", EvaluatorKind::Danger),
+            None,
+        )?;
         planner.add_evaluator(self, ids.property_anomaly, constant(false), None)?;
         planner.add_evaluator(self, ids.property_items, constant(false), None)?;
         // `add_actions`.
@@ -999,12 +1092,10 @@ impl Core {
         action.condition(ids.property_puzzle_solved, false);
         action.effect(ids.property_puzzle_solved, true);
         planner.add_action(self, ids.action_alife_planner, action, None)?;
-        // The combat, danger and anomaly planners: the scripts add their actions and
-        // evaluators to them, and the engine's own aren't ported.
         let action = ScriptAction::new(
             who.clone(),
             "combat_planner",
-            ActionKind::Base,
+            ActionKind::CombatPlanner,
             Some(ScriptPlanner::new()),
         );
         action.condition(ids.property_alive, true);
@@ -1015,7 +1106,7 @@ impl Core {
         let action = ScriptAction::new(
             who.clone(),
             "danger_planner",
-            ActionKind::Base,
+            ActionKind::DangerPlanner,
             Some(ScriptPlanner::new()),
         );
         action.condition(ids.property_alive, true);
@@ -1139,6 +1230,58 @@ fn alife_planner(
     planner.add_action(core, ids.action_solve_zone_puzzle, action, None)
 }
 
+/// `CStalkerCombatPlanner`'s default setup: engages `best_enemy` whenever
+/// engine combat is active (`script_combat == false`).
+fn combat_planner(
+    core: &Core,
+    planner: &Rc<ScriptPlanner>,
+    object: Option<&ObjectRef>,
+) -> Result<(), String> {
+    let ids = core.stalker_ids();
+    planner.clear(core);
+    planner.add_evaluator(
+        core,
+        ids.property_enemy,
+        ScriptEvaluator::new(object.cloned(), "is_there_enemy", EvaluatorKind::Enemy),
+        None,
+    )?;
+    let attack = ScriptAction::new(
+        object.cloned(),
+        "kill_enemy",
+        ActionKind::CombatAttack,
+        None,
+    );
+    attack.condition(ids.property_enemy, true);
+    attack.effect(ids.property_enemy, false);
+    planner.add_action(core, 0, attack, None)
+}
+
+/// `CStalkerDangerPlanner`'s default setup: crouches and looks toward
+/// `best_danger` while `property_danger` holds.
+fn danger_planner(
+    core: &Core,
+    planner: &Rc<ScriptPlanner>,
+    object: Option<&ObjectRef>,
+) -> Result<(), String> {
+    let ids = core.stalker_ids();
+    planner.clear(core);
+    planner.add_evaluator(
+        core,
+        ids.property_danger,
+        ScriptEvaluator::new(object.cloned(), "is_there_danger", EvaluatorKind::Danger),
+        None,
+    )?;
+    let react = ScriptAction::new(
+        object.cloned(),
+        "danger_look_around",
+        ActionKind::DangerReact,
+        None,
+    );
+    react.condition(ids.property_danger, true);
+    react.effect(ids.property_danger, false);
+    planner.add_action(core, 0, react, None)
+}
+
 impl Core {
     /// Pushes a planner's storage for the scripts (a `property_storage`).
     pub(crate) fn push_storage(&self, storage: &StorageRef) {
@@ -1245,6 +1388,7 @@ mod tests {
                 id: 2,
                 name: "rex".into(),
                 section: "dog".into(),
+                position: [0.0, 0.0, -10.0],
                 ..ObjectSpawn::default()
             })
             .unwrap();
@@ -1355,6 +1499,34 @@ mod tests {
         engine.lua().run_str("logic.wanted = false").unwrap();
         engine.core().scheduled_update(1, 100);
         assert_eq!(took(&mut engine), "end");
+        // Hostile monster enters line of sight: combat planner engages, then clears.
+        engine
+            .core()
+            .find_object(2)
+            .unwrap()
+            .borrow_mut()
+            .desc
+            .position = [0.0, 0.0, 8.0];
+        engine.core().scheduled_update(1, 100);
+        assert_eq!(
+            numbers(run(
+                &mut engine,
+                "return manager:current_action_id(), cast_planner(manager:action(89)):current_action_id()"
+            )),
+            vec![89.0, 0.0]
+        );
+        engine
+            .core()
+            .find_object(2)
+            .unwrap()
+            .borrow_mut()
+            .desc
+            .position = [0.0, 0.0, -10.0];
+        engine.core().scheduled_update(1, 100);
+        assert_eq!(
+            numbers(run(&mut engine, "return manager:current_action_id()")),
+            vec![60.0]
+        );
         // Dead: the death planner, dying and then dead.
         engine.core().level_object_died(1, 0xFFFF);
         engine.core().scheduled_update(1, 100);

@@ -2,7 +2,6 @@
 //! effectors, hits, and scripted monster actions exposed on `game_object` and
 //! `level`.
 
-use crate::alife::Arg;
 use crate::engine::{Core, LogLevel, SoundPlay};
 use crate::engine_class::{ClassBuilder, ScriptClass};
 use crate::exports::{QUIET, quiet};
@@ -1092,37 +1091,21 @@ impl<T> OptionReplaceExt<T> for Option<T> {
 fn apply_hit(stack: &mut Stack) -> Result<i32, String> {
     let (core, victim) = this_core(stack)?;
     let h = stack.get::<ScriptHit>(2).map_err(q)?;
+    let who_id = h
+        .draftsman
+        .as_ref()
+        .and_then(|d| d.try_borrow().ok().map(|o| o.desc.id))
+        .unwrap_or(0xFFFF);
     let (victim_id, invulnerable) = {
-        let mut v = victim.try_borrow_mut().map_err(q)?;
-        let who_id = h
-            .draftsman
-            .as_ref()
-            .and_then(|d| d.try_borrow().ok().map(|o| o.desc.id))
-            .unwrap_or(0xFFFF);
-        v.world.last_hit_who = who_id;
-        v.world.last_hit_time = core.host().time_global();
-        v.world.last_hit_dir = h.direction;
+        let v = victim.try_borrow().map_err(q)?;
         (v.desc.id, v.invulnerable)
     };
-    let who_obj = h.draftsman.clone();
-    let hit_dir = h.direction;
-    let push_dir = || {
-        let _ = Stack { l: core.state() }.push_object(hit_dir);
-    };
-    let hit_cb = core.script_callback_id("hit");
-    if hit_cb >= 0 && victim.try_borrow().is_ok_and(|o| o.has_callback(hit_cb)) {
-        core.object_callback(
-            &victim,
-            hit_cb,
-            &[
-                Arg::GameObject(Some(&victim)),
-                Arg::Number(f64::from(h.power)),
-                Arg::Push(&push_dir),
-                Arg::GameObject(who_obj.as_ref()),
-                Arg::Number(0.0),
-            ],
-        );
-    }
+    core.notify_creature_hit(
+        victim_id,
+        h.power,
+        [h.direction.x, h.direction.y, h.direction.z],
+        who_id,
+    );
     if invulnerable || h.power <= 0.0 {
         return Ok(0);
     }
@@ -1142,14 +1125,10 @@ fn apply_hit(stack: &mut Stack) -> Result<i32, String> {
         };
         if is_creature {
             if next_health <= 0.0 {
-                let killer_id = who_obj
-                    .as_ref()
-                    .and_then(|d| d.try_borrow().ok().map(|o| o.desc.id))
-                    .unwrap_or(0xFFFF);
                 if let Ok(mut v) = victim.try_borrow_mut() {
                     v.world.death_time_ms = core.host().time_global();
                 }
-                core.alife_died(victim_id, killer_id);
+                core.alife_died(victim_id, who_id);
             } else {
                 alife.set_health(victim_id, next_health);
             }
@@ -1694,15 +1673,52 @@ pub(crate) fn add_world(class: ClassBuilder<'_, ObjectHandle>) -> ClassBuilder<'
         .function(
             "at_home",
             f!(|s| {
-                this(s)?;
-                boolean(s, true)
+                let (core, object) = this_core(s)?;
+                let (pos, home) = {
+                    let o = object.try_borrow().map_err(q)?;
+                    (o.position(), o.world.home.clone())
+                };
+                let inside = match home {
+                    None => true,
+                    Some(home) => {
+                        let center = if let Some(vid) = home
+                            .path
+                            .strip_prefix("vertex_")
+                            .and_then(|v| v.parse::<u32>().ok())
+                        {
+                            core.with_level_graph(|g| {
+                                g.filter(|g| g.valid_vertex_id(vid)).map(|g| {
+                                    let p = g.position(vid);
+                                    Fvector::new(p[0], p[1], p[2])
+                                })
+                            })
+                        } else {
+                            core.spawn().and_then(|sp| {
+                                sp.patrols()
+                                    .get(&home.path)
+                                    .and_then(|p| p.points.first())
+                                    .map(|pt| {
+                                        Fvector::new(pt.position[0], pt.position[1], pt.position[2])
+                                    })
+                            })
+                        };
+                        center.is_none_or(|c| pos.distance_to(c) <= home.max_radius.max(1.0))
+                    }
+                };
+                boolean(s, inside)
             }),
         )
         .function(
             "get_enemy",
             f!(|s| {
-                this(s)?;
-                nil(s)
+                let (core, object) = this_core(s)?;
+                match core.best_enemy_of(&object) {
+                    Some(enemy) => {
+                        s.push_object(ObjectHandle(enemy))?;
+                        Ok(1)
+                    }
+                    None => nil(s),
+                }
             }),
         )
         .function(
@@ -1812,8 +1828,42 @@ pub(crate) fn add_world(class: ClassBuilder<'_, ObjectHandle>) -> ClassBuilder<'
                 write(s, |o| o.world.visual_memory_enabled = v)
             }),
         )
-        .function("enable_memory_object", nothing)
-        .function("make_object_visible_somewhen", nothing)
+        .function(
+            "enable_memory_object",
+            f!(|s| {
+                let object = this(s)?;
+                let Some(target) = object_arg(s, 2) else {
+                    return Ok(0);
+                };
+                let target_id = target.try_borrow().map_err(q)?.desc.id;
+                let enable = s.boolean(3);
+                let mut o = object.try_borrow_mut().map_err(q)?;
+                if enable {
+                    o.person.disabled_memories.remove(&target_id);
+                } else {
+                    o.person.disabled_memories.insert(target_id);
+                }
+                Ok(0)
+            }),
+        )
+        .function(
+            "make_object_visible_somewhen",
+            f!(|s| {
+                let (core, object) = this_core(s)?;
+                let Some(target) = object_arg(s, 2) else {
+                    return Ok(0);
+                };
+                let target_id = target.try_borrow().map_err(q)?.desc.id;
+                let now = core.host().time_global();
+                object
+                    .try_borrow_mut()
+                    .map_err(q)?
+                    .person
+                    .forced_visible
+                    .insert(target_id, now);
+                Ok(0)
+            }),
+        )
 }
 
 // ---- Class registrations ----

@@ -321,6 +321,11 @@ fn update_actor(
     };
     let feet = place.translation - Vec3::Y * player.rules.half_height();
     game.update_actor(core, dt, xray(feet), player.rules.yaw, motion);
+    if let Some(core) = core {
+        for hit in core.take_actor_hits() {
+            game.hit_actor(Some(core), &hit);
+        }
+    }
     let status = game.actor_status();
     let dialog_open = game_ui.is_some_and(|ui| ui.dialog_open);
     player

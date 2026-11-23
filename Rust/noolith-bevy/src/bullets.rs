@@ -22,7 +22,9 @@ use noolith_game::bullets::{Creature, Flights, Met, Tracer};
 use crate::game::{Game, GameFrame, WeaponFrame};
 use crate::models::AnimatedModel;
 use crate::particles::PlayParticles;
-use crate::people::{Flesh, Hurt};
+use crate::people::{Flesh, Hurt, People};
+use crate::player::Player;
+use crate::scripts::Scripts;
 use crate::sound::{LevelSurfaces, PlaySound};
 use crate::{AppState, space};
 
@@ -48,18 +50,35 @@ impl Plugin for BulletsPlugin {
     }
 }
 
-/// The frame's shots leave the barrel. The player has no body in the
-/// physics for them to meet.
-fn fire(game: Option<NonSend<Game>>, frame: Res<WeaponFrame>, mut bullets: ResMut<Bullets>) {
+/// The frame's shots leave the barrel (both the player's and online NPCs').
+fn fire(
+    game: Option<NonSend<Game>>,
+    scripts: Option<NonSend<Scripts>>,
+    people: Option<Res<People>>,
+    players: Query<Entity, With<Player>>,
+    frame: Res<WeaponFrame>,
+    mut bullets: ResMut<Bullets>,
+) {
     let Some(game) = game else { return };
+    let ballistics = game.player.ballistics();
+    let player_bits = players.single().ok().map(Entity::to_bits);
     if !frame.0.shots.is_empty() {
-        bullets
-            .0
-            .fire(&frame.0.shots, game.player.ballistics(), None);
+        bullets.0.fire(&frame.0.shots, ballistics, player_bits);
+    }
+    if let Some(scripts) = scripts {
+        scripts.engine.set_external_ballistics(true);
+        for (shot, shooter_id) in scripts.engine.take_npc_shots() {
+            let shooter = people
+                .as_ref()
+                .and_then(|p| p.walker_entity(shooter_id))
+                .map(Entity::to_bits);
+            bullets.0.fire(&[shot], ballistics, shooter);
+        }
     }
 }
 
-/// Avian's rays as the bullets' tracer, with what each collider is of.
+/// Avian's rays as the bullets' tracer, with what each collider is of, plus
+/// exact ray-capsule intersection against the player.
 #[derive(SystemParam)]
 struct Rays<'w, 's> {
     query: SpatialQuery<'w, 's>,
@@ -68,6 +87,55 @@ struct Rays<'w, 's> {
     flesh: Query<'w, 's, &'static Flesh>,
     models: Query<'w, 's, &'static AnimatedModel>,
     places: Query<'w, 's, &'static GlobalTransform>,
+    players: Query<'w, 's, (Entity, &'static Player, &'static Transform)>,
+}
+
+/// Ray against a vertical capsule centered at `center` with total `half_height`
+/// and `radius`. Returns `(distance, outward_normal)` if hit in `0..=max_dist`.
+fn ray_capsule_hit(
+    from: Vec3,
+    dir: Vec3,
+    max_dist: f32,
+    center: Vec3,
+    half_height: f32,
+    radius: f32,
+) -> Option<(f32, Vec3)> {
+    let seg_half = (half_height - radius).max(0.0);
+    let mut best: Option<(f32, Vec3)> = None;
+    let mut consider = |t: f32, normal: Vec3| {
+        if (0.0..=max_dist).contains(&t) && best.is_none_or(|(bt, _)| t < bt) {
+            best = Some((t, normal));
+        }
+    };
+    let rel = from - center;
+    let a = dir.x * dir.x + dir.z * dir.z;
+    if a > 1e-8 && seg_half > 0.0 {
+        let b = rel.x * dir.x + rel.z * dir.z;
+        let c = rel.x * rel.x + rel.z * rel.z - radius * radius;
+        let disc = b * b - a * c;
+        if disc >= 0.0 {
+            let t = (-b - disc.sqrt()) / a;
+            let y = rel.y + dir.y * t;
+            if y.abs() <= seg_half {
+                let p = rel + dir * t;
+                let n = Vec3::new(p.x, 0.0, p.z).normalize_or_zero();
+                consider(t, n);
+            }
+        }
+    }
+    for cap_y in [-seg_half, seg_half] {
+        let cap = center + Vec3::Y * cap_y;
+        let oc = from - cap;
+        let b = oc.dot(dir);
+        let c = oc.length_squared() - radius * radius;
+        let disc = b * b - c;
+        if disc >= 0.0 {
+            let t = -b - disc.sqrt();
+            let p = from + dir * t;
+            consider(t, (p - cap).normalize_or_zero());
+        }
+    }
+    best
 }
 
 impl Rays<'_, '_> {
@@ -103,9 +171,34 @@ impl Tracer for Rays<'_, '_> {
                 .iter()
                 .filter_map(|&bits| Entity::try_from_bits(bits)),
         );
-        let hit = self
-            .query
-            .cast_ray(from, direction, stretch, true, &filter)?;
+        let world_hit = self.query.cast_ray(from, direction, stretch, true, &filter);
+        let max_player_dist = world_hit.map_or(stretch, |h| h.distance);
+        if let Ok((player_entity, player, player_place)) = self.players.single()
+            && !player.rules.dead
+            && !player.rules.waiting
+            && !ignored.contains(&player_entity.to_bits())
+            && let Some((t, normal)) = ray_capsule_hit(
+                from,
+                *direction,
+                max_player_dist,
+                player_place.translation,
+                player.rules.half_height(),
+                noolith_game::player::RADIUS,
+            )
+        {
+            let point = from + *direction * t;
+            return Some(Met {
+                point: space::xray_position(point),
+                normal: space::xray_position(normal),
+                body: player_entity.to_bits(),
+                level: false,
+                creature: Some(Creature {
+                    material: "creatures\\actor",
+                    bone: "bip01_spine1".to_owned(),
+                }),
+            });
+        }
+        let hit = world_hit?;
         let body = self.body(hit.entity);
         let point = from + *direction * hit.distance;
         let creature = self.flesh.get(body).ok().map(|flesh| Creature {
@@ -129,6 +222,8 @@ impl Tracer for Rays<'_, '_> {
 #[allow(clippy::too_many_arguments)]
 fn fly(
     time: Res<Time>,
+    game: Option<NonSend<Game>>,
+    scripts: Option<NonSend<Scripts>>,
     mut bullets: ResMut<Bullets>,
     mut level: Option<ResMut<LevelSurfaces>>,
     mut rays: Rays,
@@ -140,6 +235,7 @@ fn fly(
     if bullets.0.is_empty() {
         return;
     }
+    let core = scripts.as_deref().map(|s| s.engine.core());
     let surfaces = level.as_mut().map(|level| level.surfaces());
     let struck = bullets.0.step(time.delta_secs(), &mut rays, surfaces);
     for hit in struck {
@@ -154,16 +250,21 @@ fn fly(
         }
         if let Some(hurt) = hit.hit.clone()
             && let Some(body) = Entity::try_from_bits(hit.body)
-            && let Ok(flesh) = rays.flesh.get(body)
         {
-            debug!(
-                "Noolith: a bullet hit {} on {:?}: {}",
-                flesh.id, hurt.bone, hurt.power
-            );
-            hurts.write(Hurt {
-                id: flesh.id,
-                hit: hurt,
-            });
+            if rays.players.get(body).is_ok() {
+                if let Some(game) = &game {
+                    game.player.hit_actor(core, &hurt);
+                }
+            } else if let Ok(flesh) = rays.flesh.get(body) {
+                debug!(
+                    "Noolith: a bullet hit {} on {:?}: {}",
+                    flesh.id, hurt.bone, hurt.power
+                );
+                hurts.write(Hurt {
+                    id: flesh.id,
+                    hit: hurt,
+                });
+            }
         }
         if let Some(sound) = &hit.sound {
             sounds.write(PlaySound::at(sound, point));
@@ -327,5 +428,47 @@ mod tests {
         assert_eq!(taken[0].id, 42);
         assert!(taken[0].hit.power > 0.0);
         assert!(taken[0].hit.bone.is_empty(), "no bones to be nearest");
+    }
+
+    #[test]
+    fn an_npc_bullet_hits_the_player_unless_a_wall_stops_it() {
+        let (mut app, _, _) = world();
+        let mut rules = noolith_game::player::Player::facing(0.0, 0.0);
+        rules.place(true);
+        // Place player 8 m ahead along X-Ray +Z (Bevy -Z).
+        app.world_mut()
+            .spawn((Player::new(rules), Transform::from_xyz(0.0, 1.0, -8.0)));
+        let before = app
+            .world()
+            .non_send::<Game>()
+            .player
+            .actor_for(None)
+            .borrow()
+            .condition
+            .health;
+        // Fire an NPC shot (not from player entity) along +Z from origin.
+        let ballistics = *app.world().non_send::<Game>().player.ballistics();
+        app.world_mut().resource_mut::<Bullets>().0.fire(
+            &[Shot {
+                origin: [0.0, 1.2, 0.0],
+                direction: [0.0, 0.0, 1.0],
+                speed: 550.0,
+                power: 0.4,
+                impulse: 80.0,
+                max_distance: 200.0,
+                who: 77,
+                ..Shot::default()
+            }],
+            &ballistics,
+            None,
+        );
+        for _ in 0..8 {
+            app.update();
+        }
+        let after = app.world().non_send::<Game>().player.actor_status().health;
+        assert!(
+            after < before,
+            "NPC bullet damaged player ({before} -> {after})"
+        );
     }
 }

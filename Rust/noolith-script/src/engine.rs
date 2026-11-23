@@ -553,6 +553,12 @@ pub struct Core {
     pub(crate) planner_missing: RefCell<BTreeSet<u32>>,
     /// The game's stalker_ids, read once.
     pub(crate) stalker_ids: Cell<Option<crate::planner::StalkerIds>>,
+    /// Ballistic shots emitted by online NPCs this frame (`(shot, shooter_id)`).
+    pub(crate) npc_shots: RefCell<Vec<(noolith_data::game::weapon::Shot, u16)>>,
+    /// Melee or headless hits dealt to the actor since last frame.
+    pub(crate) pending_actor_hits: RefCell<Vec<noolith_data::game::combat::Hit>>,
+    /// True when the front end traces `npc_shots` through 3D colliders (`BulletsPlugin`).
+    pub(crate) external_ballistics: Cell<bool>,
 }
 
 unsafe fn pop_string(l: *mut lua_State) -> String {
@@ -816,6 +822,25 @@ impl Core {
 
     pub fn game_actor(&self) -> Option<Rc<RefCell<noolith_data::game::actor::Actor>>> {
         self.game_actor.borrow().clone()
+    }
+
+    /// Enables or disables external 3D ballistics consumption (`BulletsPlugin`).
+    pub fn set_external_ballistics(&self, enabled: bool) {
+        self.external_ballistics.set(enabled);
+    }
+
+    pub fn external_ballistics(&self) -> bool {
+        self.external_ballistics.get()
+    }
+
+    /// Drains ballistic shots fired by online NPCs since the last call.
+    pub fn take_npc_shots(&self) -> Vec<(noolith_data::game::weapon::Shot, u16)> {
+        std::mem::take(&mut *self.npc_shots.borrow_mut())
+    }
+
+    /// Drains melee or direct hits dealt to the actor since the last call.
+    pub fn take_actor_hits(&self) -> Vec<noolith_data::game::combat::Hit> {
+        std::mem::take(&mut *self.pending_actor_hits.borrow_mut())
     }
 
     /// Returns whether the UI's context (its fonts, textures and string table) has
@@ -1533,6 +1558,9 @@ impl Engine {
             actor_items: RefCell::default(),
             planner_missing: RefCell::default(),
             stalker_ids: Cell::new(None),
+            npc_shots: RefCell::default(),
+            pending_actor_hits: RefCell::default(),
+            external_ballistics: Cell::new(false),
         });
         let _ = core.self_weak.set(Rc::downgrade(&core));
         let core_ptr = Rc::as_ptr(&core);
