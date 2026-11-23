@@ -826,7 +826,7 @@ impl Core {
         }
         let online_objects: Vec<ObjectRef> = self.objects.borrow().values().cloned().collect();
         for obj in &online_objects {
-            self.save_binder_data(obj);
+            self.save_binder_data(obj, false);
         }
         self.destroy_all_objects();
         let _ = self.run_string(
@@ -1865,6 +1865,47 @@ pub fn register_world(lua: &mut Lua) -> Result<(), String> {
         }
         Ok(0)
     });
+    // `ChangeLevel(position, level_vertex_id, game_vertex_id, direction)`: OpenXRay's
+    // script-driven silent level transition (`xrGame/level_script.cpp`).
+    lua.register("ChangeLevel", |s| {
+        let Some(core) = s.core() else {
+            return Ok(0);
+        };
+        let Ok(pos) = s.get::<Fvector>(1) else {
+            return Ok(0);
+        };
+        let level_vertex_id = f64_to_u32(s.number_lenient(2));
+        let game_vertex_id = f64_to_u32(s.number_lenient(3)) as u16;
+        let dir = s.get::<Fvector>(4).unwrap_or_default();
+        let heading = (-dir.x).atan2(dir.z);
+        let pitch = dir.y.clamp(-1.0, 1.0).asin();
+        let dest_level = {
+            let mut graphs = core.graphs().borrow_mut();
+            graphs.game().and_then(|gg| {
+                if !gg.valid_vertex_id(u32::from(game_vertex_id)) {
+                    return None;
+                }
+                let lid = gg.vertices()[game_vertex_id as usize].level_id;
+                gg.levels()
+                    .values()
+                    .find(|l| l.id == lid)
+                    .map(|l| lower(&l.name))
+            })
+        };
+        if let Some(dest_level) = dest_level.filter(|n| !n.is_empty()) {
+            *core.pending_level_change.borrow_mut() = Some(LevelChange {
+                changer_id: 0xFFFF,
+                dest_level,
+                game_vertex_id,
+                level_vertex_id,
+                position: [pos.x, pos.y, pos.z],
+                angles: [pitch, heading, 0.0],
+                silent: true,
+                invitation: String::new(),
+            });
+        }
+        Ok(0)
+    });
 
     lua.class::<CoverPoint>("cover_point")
         .function(
@@ -2864,6 +2905,33 @@ mod tests {
                 Value::Number(12345.0),
                 Value::Bool(true),
             ]
+        );
+    }
+
+    #[test]
+    fn net_packet_r_vec3_mutates_destination_vector_in_place() {
+        let (mut eng, log) = engine(&[
+            ("configs/system.ltx", "[actor]\nclass = O_ACTOR\n"),
+            ("configs/alife.ltx", "[alife]\n"),
+            ("scripts/lua_help.script", ""),
+            ("scripts/_g.script", "function start_game_callback() end"),
+        ]);
+        eng.start();
+        assert!(log.borrow().is_empty(), "{:?}", log.borrow());
+        let seen = eng
+            .lua()
+            .run_str(
+                "local p = net_packet()
+                 p:w_vec3(vector():set(1.5, -2.0, 3.25))
+                 p:r_seek(0)
+                 local out = vector()
+                 p:r_vec3(out)
+                 return out.x, out.y, out.z",
+            )
+            .unwrap();
+        assert_eq!(
+            seen,
+            vec![Value::Number(1.5), Value::Number(-2.0), Value::Number(3.25),]
         );
     }
 }

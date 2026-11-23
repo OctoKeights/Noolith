@@ -1967,14 +1967,32 @@ fn register_windows(lua: &mut Lua) -> Result<(), String> {
         .function(
             "ShowDialog",
             of!(DialogWndData, |s, w| {
+                let current = current_dialog_holder();
+                if current.is_none()
+                    && let Some(core) = s.core()
+                    && core.is_game_ui_active()
+                    && !core.is_main_menu_active()
+                {
+                    set_current_dialog_holder(Some(&core.game_ui().holder));
+                }
                 w.show_dialog(s.boolean(2));
+                set_current_dialog_holder(current.as_ref());
                 nothing()
             }),
         )
         .function(
             "HideDialog",
-            of!(DialogWndData, |_s, w| {
+            of!(DialogWndData, |s, w| {
+                let current = current_dialog_holder();
+                if current.is_none()
+                    && let Some(core) = s.core()
+                    && core.is_game_ui_active()
+                    && !core.is_main_menu_active()
+                {
+                    set_current_dialog_holder(Some(&core.game_ui().holder));
+                }
                 w.hide_dialog();
+                set_current_dialog_holder(current.as_ref());
                 nothing()
             }),
         )

@@ -388,6 +388,7 @@ pub fn register_net_packet(lua: &mut Lua) -> Result<(), String> {
     reader!(b, "r_tell", r_tell);
     b = b.method("r_vec3", |this, stack| {
         let v = this.0.borrow_mut().r_vec3();
+        let _ = stack.put(2, v);
         stack.push_object(v)?;
         Ok(1)
     });
@@ -425,11 +426,13 @@ pub fn register_net_packet(lua: &mut Lua) -> Result<(), String> {
     reader!(b, "r_angle8", r_angle8);
     b = b.method("r_dir", |this, stack| {
         let v = this.0.borrow_mut().r_dir();
+        let _ = stack.put(2, v);
         stack.push_object(v)?;
         Ok(1)
     });
     b = b.method("r_sdir", |this, stack| {
         let v = this.0.borrow_mut().r_sdir();
+        let _ = stack.put(2, v);
         stack.push_object(v)?;
         Ok(1)
     });

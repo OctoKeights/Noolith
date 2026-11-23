@@ -585,15 +585,22 @@ impl Core {
             // the simulator. Saved binder bytes (`object_binder:load`) restore before
             // `net_spawn` runs.
             let server = self.alife().and_then(|alife| alife.object(id));
-            if let Some(bytes) = server
-                .as_ref()
-                .map(|s| s.borrow().script_data.clone())
-                .filter(|b| !b.is_empty())
-            {
-                let reader = crate::net_packet::ScriptPacket(Rc::new(RefCell::new(
-                    crate::net_packet::NetPacket::new(bytes),
-                )));
-                self.call_binder(&object, "load", &[Arg::Packet(&reader)], Wanted::Nothing)?;
+            if let Some(server_ref) = &server {
+                let bytes = server_ref.borrow().script_data.clone();
+                if !bytes.is_empty() {
+                    let keep = id != 0
+                        && matches!(
+                            self.virtual_bool(server_ref, "keep_saved_data_anyway"),
+                            Ok(true)
+                        );
+                    if !keep {
+                        server_ref.borrow_mut().script_data.clear();
+                    }
+                    let reader = crate::net_packet::ScriptPacket(Rc::new(RefCell::new(
+                        crate::net_packet::NetPacket::new(bytes),
+                    )));
+                    self.call_binder(&object, "load", &[Arg::Packet(&reader)], Wanted::Nothing)?;
+                }
             }
             match self.call_binder(
                 &object,
@@ -668,9 +675,14 @@ impl Core {
         self.binder_update(object, delta_ms);
     }
 
-    /// Writes an online object's `object_binder:save` packet onto its server object
-    /// when `id == 0` (`actor_binder`) or `net_save_relevant()` returns true.
-    pub fn save_binder_data(&self, object: &ObjectRef) {
+    /// Writes an online object's `object_binder:save` packet onto its server object.
+    /// During full game saves (`for_full_save == true`), saves whenever `id == 0`
+    /// (`actor_binder`) or `net_save_relevant()` returns true. During offline switches
+    /// or level transitions (`for_full_save == false`), non-actor objects keep saved
+    /// client data only when `keep_saved_data_anyway()` returns true (restrictors,
+    /// physics objects, lamps, helicopters), while stalkers and monsters clear stale
+    /// client bytes and rely on `db.offline_objects`.
+    pub fn save_binder_data(&self, object: &ObjectRef, for_full_save: bool) {
         let (id, has_binder, failed, name) = {
             let o = object.borrow();
             (
@@ -679,6 +691,9 @@ impl Core {
                 o.binder_failed,
                 o.desc.name.clone(),
             )
+        };
+        let Some(server) = self.alife().and_then(|alife| alife.object(id)) else {
+            return;
         };
         if !has_binder || failed {
             return;
@@ -689,14 +704,18 @@ impl Core {
             matches!(
                 self.call_binder(object, "net_save_relevant", &[], Wanted::Bool),
                 Ok(Given::Bool(true))
-            )
+            ) && (for_full_save
+                || matches!(
+                    self.virtual_bool(&server, "keep_saved_data_anyway"),
+                    Ok(true)
+                ))
         };
         if !relevant {
+            if !for_full_save && id != 0 {
+                server.borrow_mut().script_data.clear();
+            }
             return;
         }
-        let Some(server) = self.alife().and_then(|alife| alife.object(id)) else {
-            return;
-        };
         let packet = crate::net_packet::ScriptPacket(Rc::new(RefCell::new(
             crate::net_packet::NetPacket::default(),
         )));
@@ -843,7 +862,7 @@ impl Core {
                     }
                 }
                 (false, Some(existing), _) => {
-                    self.save_binder_data(&existing);
+                    self.save_binder_data(&existing, false);
                     self.destroy_item_objects_of(id);
                     self.destroy_object(&existing);
                 }
