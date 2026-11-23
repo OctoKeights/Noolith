@@ -102,12 +102,19 @@ impl Core {
         game.init();
         game.set_actor(self.game_actor());
         game.hud_visible.set(self.hud_visible());
-        let core = CorePtr::new(self);
+        let core_nv = CorePtr::new(self);
         *game.on_night_vision.borrow_mut() = Some(Rc::new(move || {
-            if let Some(core) = core.upgrade() {
+            if let Some(core) = core_nv.upgrade() {
                 core.switch_night_vision();
             }
         }));
+        let core_eat = CorePtr::new(self);
+        *game.on_use_item.borrow_mut() =
+            Some(Rc::new(move |item: &noolith_data::game::actor::Item| {
+                if let Some(core) = core_eat.upgrade() {
+                    core.notify_actor_used_player_item(item.id);
+                }
+            }));
         if let Some(warnings) = with_ui(|ui| ui.warnings().to_vec()) {
             for warning in warnings {
                 self.log(LogLevel::Detail, &format!("UI: {warning}"));

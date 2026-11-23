@@ -40,7 +40,7 @@ use crate::console::ConsoleState;
 use crate::game_menu::GameMenu;
 use crate::game_ui::{GamePaused, GameUiState};
 use crate::level::LevelPart;
-use crate::scripts::PlayerInput;
+use crate::scripts::{PlayerInput, Scripts};
 use crate::shell::Shell;
 use crate::test_run::{TestRun, TestSequence, is_unattended};
 use crate::{AppState, space};
@@ -530,6 +530,7 @@ type ViewQuery<'w, 's> = Query<
 pub fn follow_player(
     time: Res<Time>,
     shell: Res<Shell>,
+    scripts: Option<NonSend<Scripts>>,
     mut players: Query<(&mut Player, &Transform), Without<Camera3d>>,
     mut cameras: ViewQuery,
 ) {
@@ -543,11 +544,26 @@ pub fn follow_player(
     let view = space::xray_direction(player.rules.view());
     for (mut transform, mut projection) in &mut cameras {
         *transform = Transform::from_translation(eyes).looking_to(view, Vec3::Y);
-        if let Projection::Perspective(perspective) = &mut *projection {
-            let vertical = rules::vertical_fov(fov, perspective.aspect_ratio);
-            if (perspective.fov - vertical).abs() > 1e-5 {
-                perspective.fov = vertical;
+        let aspect = match &*projection {
+            Projection::Perspective(perspective) => perspective.aspect_ratio,
+            _ => 16.0 / 9.0,
+        };
+        let mut vertical = rules::vertical_fov(fov, aspect);
+        if let Some(scripts) = scripts.as_deref()
+            && scripts.engine.has_cam_effectors()
+        {
+            let base = space::to_xray_camera(&transform, vertical.to_degrees());
+            let applied = scripts.engine.apply_cam_effectors(base);
+            let (cam_transform, fov_deg) = space::from_xray_camera(&applied);
+            *transform = cam_transform;
+            if fov_deg > 0.0 {
+                vertical = fov_deg.to_radians();
             }
+        }
+        if let Projection::Perspective(perspective) = &mut *projection
+            && (perspective.fov - vertical).abs() > 1e-5
+        {
+            perspective.fov = vertical;
         }
     }
 }

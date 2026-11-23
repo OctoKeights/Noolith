@@ -734,6 +734,8 @@ pub struct ActorMenuData {
     /// An item dropped out of the inventory (as it was: its rounds, condition), for
     /// the world.
     pub on_drop: RefCell<Option<DropFn>>,
+    /// An item about to be consumed from the inventory (`CActor::UseInventoryItem`).
+    pub on_use_item: RefCell<Option<DropFn>>,
     /// The inventory key (a DIK code), which closes it too.
     pub inventory_key: Cell<i32>,
     actor: RefCell<Option<ActorRef>>,
@@ -803,6 +805,7 @@ impl Default for ActorMenuData {
             show_message: RefCell::new(None),
             play_sound: RefCell::new(None),
             on_drop: RefCell::new(None),
+            on_use_item: RefCell::new(None),
             inventory_key: Cell::new(0),
             actor: RefCell::new(None),
             lists: Default::default(),
@@ -1600,6 +1603,18 @@ fn use_item(this: &dyn Window, item: &ItemRef) -> bool {
     let Some(actor) = d.actor.borrow().clone() else {
         return false;
     };
+    let copy = item.borrow().clone();
+    if copy
+        .info
+        .as_ref()
+        .is_none_or(|i| i.kind != ItemKind::Eatable)
+        || copy.portions <= 0
+    {
+        return false;
+    }
+    if let Some(on_use_item) = d.on_use_item.borrow().clone() {
+        on_use_item(&copy);
+    }
     if !actor.borrow_mut().use_item(Some(item)) {
         return false;
     }

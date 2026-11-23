@@ -19,11 +19,10 @@
 //!   `SSndChannel::load`).
 //! - The game clock of alife.ltx (`time_factor`, `start_time`).
 //!
-//! Blending ([`WeatherCycle`]): `CEnvironment::SelectEnvs`, `TimeWeight` and
-//! `CEnvDescriptorMixer::lerp`, with the sun from
-//! `CEnvDescriptorMixer::calculate_dynamic_sun_dir`. The levels' environment
-//! modifiers (level.env_mod, `CEnvModifier`) and weather effects
-//! (`CEnvironment::SetWeatherFX`) are not here.
+//! Blending ([`WeatherCycle`]): `CEnvironment::SelectEnvs`, `TimeWeight`,
+//! `SetWeatherFX` / `StartWeatherFXFromTime` and `CEnvDescriptorMixer::lerp`,
+//! with the sun from `CEnvDescriptorMixer::calculate_dynamic_sun_dir`. The
+//! levels' environment modifiers (level.env_mod, `CEnvModifier`) are not here.
 //!
 //! Names and values out of the configs are game strings, as the ini has them.
 
@@ -570,6 +569,93 @@ impl Default for WeatherMix {
     }
 }
 
+#[derive(Clone, Debug)]
+struct ActiveWeatherFx {
+    name: String,
+    keys: Vec<WeatherKey>,
+    time: f32,
+    end_time: f32,
+}
+
+fn mix_keys(a: &WeatherKey, b: &WeatherKey, f: f32, game_time: f32) -> WeatherMix {
+    let mut m = WeatherMix {
+        time: game_time,
+        clouds_color: lerp4(&a.clouds_color, &b.clouds_color, f),
+        sky_rotation: lerp(a.sky_rotation, b.sky_rotation, f),
+        clouds_rotation: lerp(a.clouds_rotation, b.clouds_rotation, f),
+        far_plane: lerp(a.far_plane, b.far_plane, f),
+        fog_color: lerp3(&a.fog_color, &b.fog_color, f),
+        fog_density: lerp(a.fog_density, b.fog_density, f),
+        fog_distance: lerp(a.fog_distance, b.fog_distance, f),
+        rain_density: lerp(a.rain_density, b.rain_density, f),
+        sky_color: lerp3(&a.sky_color, &b.sky_color, f),
+        ambient_color: lerp3(&a.ambient_color, &b.ambient_color, f),
+        hemi_color: lerp3(&a.hemi_color, &b.hemi_color, f),
+        sun_color: lerp3(&a.sun_color, &b.sun_color, f),
+        sun_azimuth: lerp(a.sun_azimuth, b.sun_azimuth, f),
+        blend: f,
+        ambient: if f < 0.5 {
+            a.ambient.clone()
+        } else {
+            b.ambient.clone()
+        },
+        ..Default::default()
+    };
+    m.fog_near = (1.0 - m.fog_density) * 0.85 * m.fog_distance;
+    m.fog_far = 0.99 * m.fog_distance;
+    if a.own_sun_dir && b.own_sun_dir {
+        m.sun_dir = normalize(lerp3(&a.sun_dir, &b.sun_dir, f));
+    } else {
+        let (direction, blend) = dynamic_sun_direction(game_time, m.sun_azimuth);
+        m.sun_dir = direction;
+        m.sun_color.x *= blend;
+        m.sun_color.y *= blend;
+        m.sun_color.z *= blend;
+    }
+    let pair = |x: &str, y: &str| -> [String; 2] {
+        if !x.is_empty() && !y.is_empty() {
+            [x.to_string(), y.to_string()]
+        } else {
+            let nearer = if f < 0.5 { x } else { y };
+            [nearer.to_string(), nearer.to_string()]
+        }
+    };
+    m.sky_texture = pair(&a.sky_texture, &b.sky_texture);
+    m.clouds_texture = pair(&a.clouds_texture, &b.clouds_texture);
+    m
+}
+
+fn key_from_mix(time: f32, m: &WeatherMix, template: &WeatherKey) -> WeatherKey {
+    let pick = |pair: &[String; 2]| {
+        if m.blend < 0.5 {
+            pair[0].clone()
+        } else {
+            pair[1].clone()
+        }
+    };
+    WeatherKey {
+        time,
+        sun_color: m.sun_color,
+        hemi_color: m.hemi_color,
+        ambient_color: m.ambient_color,
+        sky_color: m.sky_color,
+        fog_color: m.fog_color,
+        fog_density: m.fog_density,
+        fog_distance: m.fog_distance,
+        far_plane: m.far_plane,
+        rain_density: m.rain_density,
+        sky_rotation: m.sky_rotation,
+        clouds_rotation: m.clouds_rotation,
+        clouds_color: m.clouds_color,
+        sun_azimuth: m.sun_azimuth,
+        own_sun_dir: template.own_sun_dir,
+        sun_dir: m.sun_dir,
+        sky_texture: pick(&m.sky_texture),
+        clouds_texture: pick(&m.clouds_texture),
+        ambient: m.ambient.clone(),
+    }
+}
+
 /// `CEnvironment`'s weather state: the current weather, and the two hours it is
 /// blending between. Weather changes made with `forced` = false keep the hours
 /// being blended, and the new weather's take over as the clock passes the next
@@ -582,6 +668,7 @@ pub struct WeatherCycle {
     /// weather).
     current: [WeatherKey; 2],
     selected: bool,
+    fx: Option<ActiveWeatherFx>,
 }
 
 impl WeatherCycle {
@@ -597,6 +684,70 @@ impl WeatherCycle {
         if forced {
             self.selected = false;
         }
+    }
+
+    /// `CEnvironment::StartWeatherFXFromTime` / `SetWeatherFX`: plays a one-shot
+    /// weather effect (`fx_surge_day_3`, ...) starting `from_time` game seconds in.
+    pub fn start_weather_fx(
+        &mut self,
+        name: &str,
+        mut keys: Vec<WeatherKey>,
+        from_time: f32,
+        game_time: f32,
+    ) -> bool {
+        if keys.is_empty() || !from_time.is_finite() || from_time < 0.0 {
+            return false;
+        }
+        let end_time = keys.last().map_or(0.0, |k| k.time);
+        if end_time <= 0.0 || from_time >= end_time {
+            return false;
+        }
+        if from_time == 0.0 && !self.keys.is_empty() && keys.len() >= 2 && keys[1].time > 0.0 {
+            self.fx = None;
+            let now = self.evaluate(game_time);
+            keys[0] = key_from_mix(0.0, &now, &keys[0]);
+        }
+        self.fx = Some(ActiveWeatherFx {
+            name: name.to_string(),
+            keys,
+            time: from_time,
+            end_time,
+        });
+        true
+    }
+
+    /// `CEnvironment::StopWFX`: ends any playing weather effect and resumes the
+    /// regular weather cycle.
+    pub fn stop_weather_fx(&mut self) {
+        if self.fx.take().is_some() {
+            self.selected = false;
+        }
+    }
+
+    /// Advances an active weather effect by `game_seconds`, stopping it once it
+    /// reaches its final key.
+    pub fn advance_fx(&mut self, game_seconds: f32) {
+        let finished = if let Some(fx) = &mut self.fx {
+            fx.time += game_seconds.max(0.0);
+            fx.time >= fx.end_time
+        } else {
+            false
+        };
+        if finished {
+            self.stop_weather_fx();
+        }
+    }
+
+    pub fn is_wfx_playing(&self) -> bool {
+        self.fx.is_some()
+    }
+
+    pub fn wfx_time(&self) -> f32 {
+        self.fx.as_ref().map_or(0.0, |fx| fx.time)
+    }
+
+    pub fn fx_name(&self) -> Option<&str> {
+        self.fx.as_ref().map(|fx| fx.name.as_str())
     }
 
     /// `CEnvironment::Invalidate`: the hours are chosen again, after the clock
@@ -657,63 +808,30 @@ impl WeatherCycle {
     /// (Call of Pripyat, OpenXRay's `dynamic_sun_dir`). Without a weather, the
     /// defaults.
     pub fn evaluate(&mut self, game_time: f32) -> WeatherMix {
-        let mut m = WeatherMix {
-            time: game_time,
-            ..Default::default()
-        };
+        if let Some(fx) = &self.fx {
+            let at = first_at_or_after(&fx.keys, fx.time);
+            let (a, b, f) = if at == 0 {
+                (&fx.keys[0], &fx.keys[0], 0.0)
+            } else if at >= fx.keys.len() {
+                let last = &fx.keys[fx.keys.len() - 1];
+                (last, last, 1.0)
+            } else {
+                let (a, b) = (&fx.keys[at - 1], &fx.keys[at]);
+                let span = (b.time - a.time).max(EPS);
+                (a, b, clamp_f32((fx.time - a.time) / span, 0.0, 1.0))
+            };
+            return mix_keys(a, b, f, game_time);
+        }
         if self.keys.is_empty() {
-            return m;
+            return WeatherMix {
+                time: game_time,
+                ..Default::default()
+            };
         }
         self.select(game_time);
         let (a, b) = (&self.current[0], &self.current[1]);
         let f = weather_time_weight(game_time, a.time, b.time);
-
-        m.clouds_color = lerp4(&a.clouds_color, &b.clouds_color, f);
-        m.sky_rotation = lerp(a.sky_rotation, b.sky_rotation, f);
-        m.clouds_rotation = lerp(a.clouds_rotation, b.clouds_rotation, f);
-        m.far_plane = lerp(a.far_plane, b.far_plane, f);
-        m.fog_color = lerp3(&a.fog_color, &b.fog_color, f);
-        m.fog_density = lerp(a.fog_density, b.fog_density, f);
-        m.fog_distance = lerp(a.fog_distance, b.fog_distance, f);
-        m.fog_near = (1.0 - m.fog_density) * 0.85 * m.fog_distance;
-        m.fog_far = 0.99 * m.fog_distance;
-        m.rain_density = lerp(a.rain_density, b.rain_density, f);
-        m.sky_color = lerp3(&a.sky_color, &b.sky_color, f);
-        m.ambient_color = lerp3(&a.ambient_color, &b.ambient_color, f);
-        m.hemi_color = lerp3(&a.hemi_color, &b.hemi_color, f);
-        m.sun_color = lerp3(&a.sun_color, &b.sun_color, f);
-        m.sun_azimuth = lerp(a.sun_azimuth, b.sun_azimuth, f);
-
-        if a.own_sun_dir && b.own_sun_dir {
-            m.sun_dir = normalize(lerp3(&a.sun_dir, &b.sun_dir, f));
-        } else {
-            // X-Ray passes the mixer's `exec_time`, the hours' times blended: the game
-            // time, except between the last hour and midnight, when the blend runs
-            // backwards through the day.
-            let (direction, blend) = dynamic_sun_direction(game_time, m.sun_azimuth);
-            m.sun_dir = direction;
-            m.sun_color.x *= blend;
-            m.sun_color.y *= blend;
-            m.sun_color.z *= blend;
-        }
-
-        m.ambient = if f < 0.5 {
-            a.ambient.clone()
-        } else {
-            b.ambient.clone()
-        };
-        m.blend = f;
-        let pair = |x: &str, y: &str| -> [String; 2] {
-            if !x.is_empty() && !y.is_empty() {
-                [x.to_string(), y.to_string()]
-            } else {
-                let nearer = if f < 0.5 { x } else { y };
-                [nearer.to_string(), nearer.to_string()]
-            }
-        };
-        m.sky_texture = pair(&a.sky_texture, &b.sky_texture);
-        m.clouds_texture = pair(&a.clouds_texture, &b.clouds_texture);
-        m
+        mix_keys(a, b, f, game_time)
     }
 }
 
@@ -730,6 +848,8 @@ pub struct WeatherConfigs {
     /// environment/weathers/*.ltx: each file's name, and its name as a game string
     /// (its bytes).
     new_style_files: Vec<(String, String)>,
+    /// environment/weather_effects/*.ltx (Call of Pripyat).
+    effect_files: Vec<(String, String)>,
 }
 
 impl WeatherConfigs {
@@ -742,14 +862,18 @@ impl WeatherConfigs {
         let ambients = Ini::load_file(&format!("{config_dir}/environment/ambients.ltx"));
         let sound_channels =
             Ini::load_file(&format!("{config_dir}/environment/sound_channels.ltx"));
-        let new_style_files: Vec<(String, String)> = DiskFiles
-            .list(&format!("{config_dir}/environment/weathers"), "*.ltx")
-            .into_iter()
-            .map(|file| {
-                let game = from_game_bytes(file.as_bytes());
-                (file, game)
-            })
-            .collect();
+        let list_ltx = |sub: &str| -> Vec<(String, String)> {
+            DiskFiles
+                .list(&format!("{config_dir}/{sub}"), "*.ltx")
+                .into_iter()
+                .map(|file| {
+                    let game = from_game_bytes(file.as_bytes());
+                    (file, game)
+                })
+                .collect()
+        };
+        let new_style_files = list_ltx("environment/weathers");
+        let effect_files = list_ltx("environment/weather_effects");
         // Call of Pripyat still ships the older games' weathers\environment.ltx, but
         // its system.ltx doesn't include it, and `CEnvironment` reads only
         // $game_weathers$. With weathers there, the old list (whose "default" names a
@@ -765,6 +889,7 @@ impl WeatherConfigs {
             ambients,
             sound_channels,
             new_style_files,
+            effect_files,
         }
     }
 
@@ -775,6 +900,68 @@ impl WeatherConfigs {
             .iter()
             .find(|(_, game)| lower(game) == wanted)
             .map(|(file, _)| format!("{}/environment/weathers/{file}", self.config_dir))
+    }
+
+    /// Returns the file of a Call of Pripyat weather effect (`fx_surge_day_3`).
+    fn effect_file(&self, effect: &str) -> Option<String> {
+        let wanted = format!("{}.ltx", lower(effect));
+        self.effect_files
+            .iter()
+            .find(|(_, game)| lower(game) == wanted)
+            .map(|(file, _)| format!("{}/environment/weather_effects/{file}", self.config_dir))
+    }
+
+    /// Returns the weather effect names of both formats, in lower case and sorted.
+    pub fn effect_names(&self) -> Vec<String> {
+        let mut names = Vec::new();
+        if let Some(list) = self.old_style.find_section("weather_effects") {
+            names.extend(list.data.iter().map(|item| lower(&item.name)));
+        }
+        for (_, game) in &self.effect_files {
+            let length = game.chars().count();
+            if length > 4 {
+                names.push(lower(&game.chars().take(length - 4).collect::<String>()));
+            }
+        }
+        names.sort();
+        names.dedup();
+        names
+    }
+
+    /// Loads a weather effect's keys sorted by `exec_time` (`CEnvironment::load_weather_effects`).
+    pub fn load_effect(&self, effect: &str) -> Vec<WeatherKey> {
+        let mut keys = Vec::new();
+        let wanted = lower(effect);
+        if let Some(list) = self.old_style.find_section("weather_effects")
+            && let Some(item) = list
+                .data
+                .iter()
+                .find(|item| lower(&item.name) == wanted && item.has_value)
+            && let Some(cycle) = self.old_style.find_section(&item.value)
+        {
+            for hour in &cycle.data {
+                let section = if hour.has_value {
+                    self.old_style.find_section(&hour.value)
+                } else {
+                    None
+                };
+                if let (Some(section), Some(time)) = (section, parse_game_time(&hour.name)) {
+                    keys.push(make_key(time, section, true));
+                }
+            }
+        }
+        if keys.is_empty()
+            && let Some(file) = self.effect_file(effect)
+        {
+            let config = Ini::load_file(&file);
+            for section in config.sections() {
+                if let Some(time) = parse_game_time(&section.name) {
+                    keys.push(make_key(time, section, false));
+                }
+            }
+        }
+        sort_keys(&mut keys);
+        keys
     }
 
     /// Returns the weathers of both formats, in lower case and sorted
@@ -1264,6 +1451,42 @@ mod tests {
         let clock = soc.clock();
         assert!(near(clock.time_factor, 12.0) && near(clock.start_time, 6.5 * 3600.0));
         assert!(soc.dynamic_weather_graph().is_empty());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn weather_effects_blend_and_finish() {
+        let root = test_folder("weather_fx");
+        let write =
+            |name: &str, text: &str| write_file_atomic(&root.join(name), text.as_bytes()).unwrap();
+        write(
+            "configs/environment/weathers/default_clear.ltx",
+            "[00:00:00]\nsky_texture = sky\\clear\nfog_distance = 800\n\
+             [12:00:00]\nsky_texture = sky\\clear\nfog_distance = 800\n",
+        );
+        write(
+            "configs/environment/weather_effects/fx_surge_day_3.ltx",
+            "[00:00:00]\nsky_texture = sky\\surge0\nfog_distance = 400\n\
+             [00:10:00]\nsky_texture = sky\\surge1\nfog_distance = 200\n\
+             [00:20:00]\nsky_texture = sky\\surge2\nfog_distance = 100\n",
+        );
+        let cfg = WeatherConfigs::new(&format!("{}/configs", root.to_string_lossy()));
+        assert_eq!(cfg.effect_names(), ["fx_surge_day_3"]);
+        let mut cycle = WeatherCycle::default();
+        cycle.set_weather("default_clear", cfg.load("default_clear"), true);
+        let fx_keys = cfg.load_effect("FX_SURGE_DAY_3");
+        assert_eq!(fx_keys.len(), 3);
+        assert!(cycle.start_weather_fx("fx_surge_day_3", fx_keys, 0.0, 9.0 * 3600.0));
+        assert!(cycle.is_wfx_playing());
+        assert_eq!(cycle.fx_name(), Some("fx_surge_day_3"));
+        // At t = 0, blends smoothly from current weather (fog 800) toward [00:10:00] (fog 200).
+        assert!(near(cycle.evaluate(9.0 * 3600.0).fog_distance, 800.0));
+        cycle.advance_fx(300.0);
+        assert!(near(cycle.wfx_time(), 300.0));
+        assert!(near(cycle.evaluate(9.0 * 3600.0).fog_distance, 500.0));
+        cycle.advance_fx(1000.0);
+        assert!(!cycle.is_wfx_playing());
+        assert!(near(cycle.evaluate(9.0 * 3600.0).fog_distance, 800.0));
         let _ = std::fs::remove_dir_all(&root);
     }
 }

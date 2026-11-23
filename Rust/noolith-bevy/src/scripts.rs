@@ -52,16 +52,26 @@ const ACTOR: u16 = 0;
 /// How often the debug log has what A-Life holds (ms of the scripts' clock).
 const ALIFE_REPORT: u32 = 30_000;
 
+#[derive(Clone, Debug)]
+enum AskedWeatherFx {
+    Start(String, f32),
+    Stop,
+}
+
 /// What the host asks of the front end, and what the scripts asked for.
 #[derive(Default)]
 pub struct Front {
     /// The view this frame.
     camera: RefCell<FrameInfo>,
-    /// The game's weathers, and the one on now.
+    /// The game's weathers, weather effects, and the one on now.
     weathers: RefCell<Vec<String>>,
+    fx_weathers: RefCell<Vec<String>>,
     weather: RefCell<String>,
+    base_weather: RefCell<String>,
     /// `level.set_weather`s asked for since the last frame.
     asked_weather: RefCell<Vec<(String, bool)>>,
+    /// `level.set_weather_fx` / `stop_weather_fx` calls since the last frame.
+    asked_wfx: RefCell<Vec<AskedWeatherFx>>,
     /// `level.disable_input()` and `enable_input()`.
     input_enabled: Cell<Option<bool>>,
     /// `db.actor:set_actor_position` / `set_actor_direction` requests since last frame.
@@ -74,6 +84,8 @@ pub struct Front {
     torch_on: Cell<bool>,
     asked_torch: Cell<Option<bool>>,
     wfx_playing: Cell<bool>,
+    wfx_time: Cell<f32>,
+    rain_factor: Cell<f32>,
     /// The scripts' sounds and particles.
     sounds: SoundBoard,
     particles: ParticleBoard,
@@ -128,7 +140,10 @@ impl Host for BevyFront {
                 .asked_weather
                 .borrow_mut()
                 .push((name.to_owned(), now));
-            *self.0.weather.borrow_mut() = name.to_owned();
+            *self.0.base_weather.borrow_mut() = name.to_owned();
+            if !self.0.wfx_playing.get() {
+                *self.0.weather.borrow_mut() = name.to_owned();
+            }
         }
         known
     }
@@ -243,22 +258,38 @@ impl Host for BevyFront {
         self.0.torch_on.set(enabled);
         self.0.asked_torch.set(Some(enabled));
     }
-    fn set_weather_fx(&self, name: &str, _from_time: f32) -> bool {
-        let ok = !name.is_empty();
-        self.0.wfx_playing.set(ok);
+    fn set_weather_fx(&self, name: &str, from_time: f32) -> bool {
+        if name.is_empty() || !from_time.is_finite() || from_time < 0.0 {
+            return false;
+        }
+        let fx_list = self.0.fx_weathers.borrow();
+        let ok = fx_list.is_empty() || fx_list.iter().any(|fx| fx.eq_ignore_ascii_case(name));
+        drop(fx_list);
         if ok {
+            self.0.wfx_playing.set(true);
+            self.0.wfx_time.set(from_time);
+            *self.0.weather.borrow_mut() = name.to_owned();
             self.0
-                .asked_weather
+                .asked_wfx
                 .borrow_mut()
-                .push((name.to_owned(), false));
+                .push(AskedWeatherFx::Start(name.to_owned(), from_time));
         }
         ok
     }
     fn stop_weather_fx(&self) {
         self.0.wfx_playing.set(false);
+        self.0.wfx_time.set(0.0);
+        *self.0.weather.borrow_mut() = self.0.base_weather.borrow().clone();
+        self.0.asked_wfx.borrow_mut().push(AskedWeatherFx::Stop);
     }
     fn is_wfx_playing(&self) -> bool {
         self.0.wfx_playing.get()
+    }
+    fn wfx_time(&self) -> f32 {
+        self.0.wfx_time.get()
+    }
+    fn rain_factor(&self) -> f32 {
+        self.0.rain_factor.get()
     }
 }
 
@@ -601,20 +632,25 @@ fn bring_actor(world: &mut World) {
         }
     }
     let saved = world.remove_resource::<LoadedSave>();
-    let (weathers, weather, time_of_day) = match world.get_resource::<LevelEnvironment>() {
-        Some(environment) => (
-            environment.weathers(),
-            environment.weather_name().to_owned(),
-            Some(environment.time()),
-        ),
-        None => (Vec::new(), String::new(), None),
-    };
+    let (weathers, fx_weathers, weather, base_weather, time_of_day) =
+        match world.get_resource::<LevelEnvironment>() {
+            Some(environment) => (
+                environment.weathers(),
+                environment.fx_weathers(),
+                environment.weather_name().to_owned(),
+                environment.base_weather_name().to_owned(),
+                Some(environment.time()),
+            ),
+            None => (Vec::new(), Vec::new(), String::new(), String::new(), None),
+        };
     let Some(mut scripts) = world.remove_non_send::<Scripts>() else {
         return;
     };
     if !scripts.actor {
         *scripts.front.weathers.borrow_mut() = weathers;
+        *scripts.front.fx_weathers.borrow_mut() = fx_weathers;
         *scripts.front.weather.borrow_mut() = weather;
+        *scripts.front.base_weather.borrow_mut() = base_weather;
         if pending_change.is_some() {
             let kept_tod = scripts.clock.time_of_day();
             if let Some(mut environment) = world.get_resource_mut::<LevelEnvironment>() {
@@ -729,12 +765,17 @@ fn run_scripts(
 
     if !is_paused {
         scripts.clock.advance(time.delta_secs());
-        if let Some(environment) = environment.as_deref() {
+        if let Some(environment) = environment.as_deref_mut() {
             scripts.clock.set_time_of_day(environment.time());
             scripts
                 .front
                 .time_factor
                 .set(environment.time_factor(&shell));
+            scripts.front.wfx_playing.set(environment.is_wfx_playing());
+            scripts.front.wfx_time.set(environment.wfx_time());
+            scripts.front.rain_factor.set(environment.rain_factor());
+            *scripts.front.weather.borrow_mut() = environment.weather_name().to_owned();
+            *scripts.front.base_weather.borrow_mut() = environment.base_weather_name().to_owned();
         }
         if let Some(torch) = torch.as_deref() {
             scripts.front.torch_on.set(torch.is_on());
@@ -793,6 +834,7 @@ fn run_scripts(
     let added_seconds = scripts.front.added_time_seconds.replace(0.0);
     // The scripts' weather manager drives the weather from here on.
     let asked: Vec<(String, bool)> = scripts.front.asked_weather.borrow_mut().drain(..).collect();
+    let asked_wfx: Vec<AskedWeatherFx> = scripts.front.asked_wfx.borrow_mut().drain(..).collect();
     if let Some(environment) = environment.as_deref_mut() {
         if added_seconds > 0.0 {
             let next_tod = (environment.time() + added_seconds).rem_euclid(86_400.0);
@@ -802,7 +844,19 @@ fn run_scripts(
         for (weather, now) in asked {
             environment.set_script_weather(&weather, now);
         }
+        for wfx in asked_wfx {
+            match wfx {
+                AskedWeatherFx::Start(name, from_time) => {
+                    environment.start_weather_fx(&name, from_time);
+                }
+                AskedWeatherFx::Stop => environment.stop_weather_fx(),
+            }
+        }
         *scripts.front.weather.borrow_mut() = environment.weather_name().to_owned();
+        *scripts.front.base_weather.borrow_mut() = environment.base_weather_name().to_owned();
+        scripts.front.wfx_playing.set(environment.is_wfx_playing());
+        scripts.front.wfx_time.set(environment.wfx_time());
+        scripts.front.rain_factor.set(environment.rain_factor());
     }
     if let Some(enabled) = scripts.front.input_enabled.take()
         && input.enabled != enabled
@@ -857,6 +911,9 @@ fn check_level_change(world: &mut World) {
         scripts.front.sounds.clear();
         scripts.front.particles.clear();
         scripts.front.asked_weather.borrow_mut().clear();
+        scripts.front.asked_wfx.borrow_mut().clear();
+        scripts.front.wfx_playing.set(false);
+        scripts.front.wfx_time.set(0.0);
         scripts.front.actor_teleport.set(None);
         scripts.front.actor_heading.set(None);
         scripts.front.script_paused.set(false);

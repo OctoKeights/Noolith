@@ -64,6 +64,8 @@ pub struct GameUi {
     pub hud_visible: Cell<bool>,
     /// An item thrown out of the inventory, for the world (its section).
     pub on_drop_item: RefCell<Option<crate::ui::actor_menu::DropFn>>,
+    /// An item about to be consumed (`CActor::UseInventoryItem`).
+    pub on_use_item: RefCell<Option<crate::ui::actor_menu::DropFn>>,
     /// kUSE (the use key): pick up what the player looks at, open a box, or talk
     /// (the host decides).
     pub on_use: Callback,
@@ -107,6 +109,7 @@ impl GameUi {
             holder: Rc::new(DialogHolder::default()),
             hud_visible: Cell::new(true),
             on_drop_item: RefCell::new(None),
+            on_use_item: RefCell::new(None),
             on_use: RefCell::new(None),
             on_night_vision: RefCell::new(None),
             on_search_closed: RefCell::new(None),
@@ -152,12 +155,24 @@ impl GameUi {
         if !actor_menu.init_actor_menu() {
             replace(&self.actor_menu, None);
         } else {
-            let this = self.this.clone();
+            let this_drop = self.this.clone();
             *actor_menu.am().on_drop.borrow_mut() = Some(Rc::new(move |item: &Item| {
-                let Some(this) = this.upgrade() else { return };
+                let Some(this) = this_drop.upgrade() else {
+                    return;
+                };
                 let on_drop_item = this.on_drop_item.borrow().clone();
                 if let Some(on_drop_item) = on_drop_item {
                     on_drop_item(item);
+                }
+            }));
+            let this_use = self.this.clone();
+            *actor_menu.am().on_use_item.borrow_mut() = Some(Rc::new(move |item: &Item| {
+                let Some(this) = this_use.upgrade() else {
+                    return;
+                };
+                let on_use_item = this.on_use_item.borrow().clone();
+                if let Some(on_use_item) = on_use_item {
+                    on_use_item(item);
                 }
             }));
         }
@@ -490,9 +505,16 @@ impl GameUi {
             if (0..4).contains(&index) {
                 // `CActor::IR_OnKeyboardPress`: what was used, on the HUD ("Item used: ...").
                 let item = actor.borrow().quick_slot_item(index);
-                let name = item
-                    .and_then(|item| item.borrow().info.as_ref().map(|info| info.name.clone()))
+                let copy = item.as_ref().map(|i| i.borrow().clone());
+                let name = copy
+                    .as_ref()
+                    .and_then(|item| item.info.as_ref().map(|info| info.name.clone()))
                     .unwrap_or_default();
+                if let (Some(copy), Some(on_use_item)) =
+                    (copy.as_ref(), self.on_use_item.borrow().clone())
+                {
+                    on_use_item(copy);
+                }
                 let used = actor.borrow_mut().use_quick_slot(index);
                 if used {
                     let message = self.add_custom_static("item_used", true);

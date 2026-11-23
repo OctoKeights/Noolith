@@ -249,6 +249,10 @@ pub fn register_core(lua: &mut Lua) {
         s.push_bool(true);
         Ok(1)
     });
+    lua.register("verify_if_thread_is_running", |s| {
+        s.push_bool(true);
+        Ok(1)
+    });
     // The option to save at important moments (`psActorFlags`' `AF_IMPORTANT_SAVE`,
     // `g_important_save`).
     lua.register("IsImportantSave", |s| {

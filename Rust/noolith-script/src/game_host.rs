@@ -464,6 +464,14 @@ impl<F: Host> Host for GameHost<F> {
     fn is_wfx_playing(&self) -> bool {
         self.front.is_wfx_playing()
     }
+
+    fn wfx_time(&self) -> f32 {
+        self.front.wfx_time()
+    }
+
+    fn rain_factor(&self) -> f32 {
+        self.front.rain_factor()
+    }
 }
 
 #[cfg(test)]

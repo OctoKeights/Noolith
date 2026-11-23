@@ -9,6 +9,7 @@
 
 use bevy::math::{EulerRot, Mat3, Mat4, Quat, Vec3};
 use bevy::prelude::{GlobalTransform, Transform};
+use noolith_data::anm::CameraPose;
 use noolith_data::level_spawn::{xray_angles_to_unreal, xray_rotations_to_unreal};
 
 /// A direction, from Unreal space to Bevy's.
@@ -67,6 +68,38 @@ pub fn xray_view_offset(view: [f32; 3], offset: [f32; 3]) -> Vec3 {
 pub fn xray_view(position: [f32; 3], yaw: f32, pitch: f32) -> Transform {
     let rotation = Quat::from_euler(EulerRot::YXZ, -yaw.to_radians(), pitch.to_radians(), 0.0);
     Transform::from_translation(from_xray_position(position)).with_rotation(rotation)
+}
+
+/// Converts a Bevy camera transform and vertical FOV (degrees) into X-Ray's
+/// [`CameraPose`] (`SCamEffectorInfo`).
+pub fn to_xray_camera(view: &Transform, fov_deg: f32) -> CameraPose {
+    CameraPose {
+        position: xray_position(view.translation),
+        right: to_xray_direction(*view.right()),
+        up: to_xray_direction(*view.up()),
+        forward: to_xray_direction(*view.forward()),
+        fov: fov_deg,
+    }
+}
+
+/// Converts an X-Ray [`CameraPose`] back into a Bevy camera transform and
+/// vertical FOV (degrees), preserving pitch, yaw, and roll/bank.
+pub fn from_xray_camera(pose: &CameraPose) -> (Transform, f32) {
+    let back = (-xray_direction(pose.forward))
+        .try_normalize()
+        .unwrap_or(Vec3::Z);
+    let raw_up = xray_direction(pose.up).try_normalize().unwrap_or(Vec3::Y);
+    let right = raw_up
+        .cross(back)
+        .try_normalize()
+        .or_else(|| xray_direction(pose.right).try_normalize())
+        .unwrap_or(Vec3::X);
+    let up = back.cross(right).try_normalize().unwrap_or(Vec3::Y);
+    let rotation = Quat::from_mat3(&Mat3::from_cols(right, up, back)).normalize();
+    (
+        Transform::from_translation(from_xray_position(pose.position)).with_rotation(rotation),
+        pose.fov,
+    )
 }
 
 /// A rotation (x, y, z, w), from Unreal space to Bevy's: what turns a
@@ -254,5 +287,22 @@ mod tests {
         for (a, b) in xray.iter().zip(back.iter()) {
             assert!((a - b).abs() < 1e-3, "{xray:?} != {back:?}");
         }
+    }
+
+    #[test]
+    fn camera_pose_round_trips_with_pitch_yaw_and_roll() {
+        let original = Transform::from_xyz(3.0, 1.7, -8.5).with_rotation(Quat::from_euler(
+            EulerRot::YXZ,
+            -0.6,
+            0.25,
+            0.35,
+        ));
+        let pose = to_xray_camera(&original, 55.0);
+        let (round, fov) = from_xray_camera(&pose);
+        assert!(near(round.translation, original.translation));
+        assert!(near(*round.forward(), *original.forward()));
+        assert!(near(*round.up(), *original.up()));
+        assert!(near(*round.right(), *original.right()));
+        assert_eq!(fov, 55.0);
     }
 }

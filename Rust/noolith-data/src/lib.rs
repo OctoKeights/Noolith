@@ -12,6 +12,7 @@
 pub mod action_planner;
 pub mod ai_graph;
 pub mod animation;
+pub mod anm;
 pub mod archive;
 pub mod chunks;
 pub mod compression;

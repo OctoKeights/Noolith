@@ -126,8 +126,19 @@ impl Environment {
         self.configs.names()
     }
 
-    /// The weather now.
+    /// The game's weather effects (`fx_surge_day_3`, ...), in lower case and sorted.
+    pub fn fx_names(&self) -> Vec<String> {
+        self.configs.effect_names()
+    }
+
+    /// The weather now (`CEnvironment::CurrentWeatherName`): the active weather
+    /// effect while one plays, and otherwise the regular weather.
     pub fn weather(&self) -> &str {
+        self.cycle.fx_name().unwrap_or(&self.weather)
+    }
+
+    /// The regular weather beneath any active weather effect.
+    pub fn base_weather(&self) -> &str {
         &self.weather
     }
 
@@ -171,6 +182,32 @@ impl Environment {
         self.change_weather(name, !now)
     }
 
+    /// Starts a one-shot weather effect (`level.set_weather_fx` /
+    /// `level.start_weather_fx_from_time`).
+    pub fn start_weather_fx(&mut self, name: &str, from_time: f32) -> bool {
+        let name = name.to_lowercase();
+        let keys = self.configs.load_effect(&name);
+        self.cycle
+            .start_weather_fx(&name, keys, from_time, self.time)
+    }
+
+    /// Stops any active weather effect (`level.stop_weather_fx`).
+    pub fn stop_weather_fx(&mut self) {
+        self.cycle.stop_weather_fx();
+    }
+
+    pub fn is_wfx_playing(&self) -> bool {
+        self.cycle.is_wfx_playing()
+    }
+
+    pub fn wfx_time(&self) -> f32 {
+        self.cycle.wfx_time()
+    }
+
+    pub fn rain_factor(&mut self) -> f32 {
+        self.mix().rain_density
+    }
+
     /// `CEnvironment::SetWeather`: at once (forced), or blending on from the
     /// hour being blended to into the new weather's next one.
     fn change_weather(&mut self, name: &str, smooth: bool) -> bool {
@@ -191,6 +228,7 @@ impl Environment {
         let previous = self.time;
         let game_seconds = seconds * self.time_factor(settings);
         self.time = (self.time + game_seconds).rem_euclid(WEATHER_DAY_LENGTH);
+        self.cycle.advance_fx(game_seconds);
         if self.graph.is_empty()
             || self.scripted
             || !settings.dynamic_weather
@@ -341,5 +379,33 @@ mod tests {
         assert!(rolls.iter().all(|roll| (0.0..1.0).contains(roll)));
         let mean = rolls.iter().sum::<f32>() / rolls.len() as f32;
         assert!((mean - 0.5).abs() < 0.05);
+    }
+
+    #[test]
+    fn weather_fx_overrides_weather_and_restores_when_finished() {
+        let root = game("wfx", "");
+        let effects = root.join("configs/environment/weather_effects");
+        fs::create_dir_all(&effects).unwrap();
+        fs::write(
+            effects.join("fx_surge_day_3.ltx"),
+            "[00:00:00]\nsky_texture = sky\\surge0\nrain_density = 0.2\n\
+             [00:10:00]\nsky_texture = sky\\surge1\nrain_density = 0.8\n",
+        )
+        .unwrap();
+        let mut env = Environment::new(&root, 1).unwrap();
+        assert_eq!(env.fx_names(), ["fx_surge_day_3"]);
+        assert!(env.start_weather_fx("fx_surge_day_3", 0.0));
+        assert!(env.is_wfx_playing());
+        assert_eq!(env.weather(), "fx_surge_day_3");
+        assert_eq!(env.base_weather(), "default_clear");
+        // 25 real seconds at x12 = 300 game seconds (halfway to 600s).
+        env.advance(25.0, ClockSettings::default());
+        assert!((env.wfx_time() - 300.0).abs() < 1e-3);
+        assert!((env.rain_factor() - 0.4).abs() < 1e-2);
+        // Past 600 game seconds: stops automatically and restores regular weather.
+        env.advance(30.0, ClockSettings::default());
+        assert!(!env.is_wfx_playing());
+        assert_eq!(env.weather(), "default_clear");
+        fs::remove_dir_all(root).unwrap();
     }
 }

@@ -860,6 +860,7 @@ fn eat(stack: &mut Stack) -> Result<i32, String> {
     let (id, item) = (id_of(&this)?, id_of(&item)?);
     if id == ACTOR {
         core.sync_actor_inventory();
+        core.notify_actor_used_server_item(item);
         if let (Some(player), Some(carried)) = (core.game_actor(), core.player_item(item)) {
             player.borrow_mut().use_item(Some(&carried));
         }
@@ -1689,6 +1690,46 @@ impl Core {
             .borrow()
             .clone()
             .map(|s| s as Rc<dyn SearchPartner>)
+    }
+
+    /// Fires `callback.use_object(item, actor)` on the actor's `game_object` before
+    /// an inventory consumable (`drug_anabiotic`, etc.) is eaten and released.
+    pub fn notify_actor_used_player_item(&self, player_item_id: u32) {
+        self.sync_actor_inventory();
+        let server_id = self
+            .actor_items
+            .borrow()
+            .server_of
+            .get(&player_item_id)
+            .copied();
+        if let Some(sid) = server_id.filter(|&sid| sid != NO_OWNER) {
+            self.notify_actor_used_server_item(sid);
+        }
+    }
+
+    pub fn notify_actor_used_server_item(&self, server_id: u16) {
+        let Some(actor_obj) = self.find_object(ACTOR) else {
+            return;
+        };
+        let Some(item_obj) = self.carried_object(server_id) else {
+            return;
+        };
+        let callback = self.script_callback_id("use_object");
+        if callback < 0
+            || !actor_obj
+                .try_borrow()
+                .is_ok_and(|o| o.has_callback(callback))
+        {
+            return;
+        }
+        self.object_callback(
+            &actor_obj,
+            callback,
+            &[
+                Arg::GameObject(Some(&item_obj)),
+                Arg::GameObject(Some(&actor_obj)),
+            ],
+        );
     }
 
     /// Fires an object's `callback.use_object(object, actor)` when the player

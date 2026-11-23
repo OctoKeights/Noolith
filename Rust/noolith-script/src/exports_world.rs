@@ -11,6 +11,7 @@ use crate::game_object::{GameObject, ObjectRef};
 use crate::math::Fvector;
 use crate::server_objects::Kind;
 use crate::state::{Lua, Stack, Value};
+use noolith_data::anm::{CameraEffectors, CameraPose, ObjectMotion};
 use noolith_data::cpp::{f64_to_i32, f64_to_u32};
 use noolith_data::game::shapes::RestrictorShapes;
 use noolith_data::ini::Ini;
@@ -18,6 +19,7 @@ use noolith_data::text::lower;
 use std::collections::BTreeMap;
 use std::f32::consts::FRAC_PI_2;
 use std::ffi::c_int;
+use std::rc::Rc;
 
 /// Per-object runtime state for world props, zones, doors, helicopters, and
 /// scripted monster control.
@@ -232,6 +234,8 @@ pub struct LevelChange {
 /// Active camera (`.anm`) and complex (`postprocess.ltx`) effectors.
 #[derive(Default)]
 pub struct EffectorStore {
+    pub files: BTreeMap<String, Option<Rc<ObjectMotion>>>,
+    pub playing: CameraEffectors,
     pub cam: BTreeMap<i32, CamEffector>,
     pub complex: BTreeMap<i32, ComplexEffector>,
 }
@@ -861,6 +865,7 @@ impl Core {
             post.night_vision = false;
         }
         if let Ok(mut cam) = self.cam_effectors.try_borrow_mut() {
+            cam.playing.clear();
             cam.cam.clear();
             for (_, entry) in std::mem::take(&mut cam.complex) {
                 if entry.sound_handle != 0 {
@@ -903,6 +908,28 @@ impl Core {
         })
     }
 
+    fn load_cam_motion(&self, file: &str) -> Option<Rc<ObjectMotion>> {
+        let key = lower(&file.replace('\\', "/"));
+        if let Some(known) = self.cam_effectors.borrow().files.get(&key).cloned() {
+            return known;
+        }
+        let base = format!("{}/anims/{key}", self.data_dir());
+        let bytes = self.host().read_file(&base).or_else(|| {
+            (!key.ends_with(".anm"))
+                .then(|| self.host().read_file(&format!("{base}.anm")))
+                .flatten()
+        });
+        let motion = bytes.and_then(|bytes| {
+            let mut motion = ObjectMotion::default();
+            motion.load(&bytes).then(|| Rc::new(motion))
+        });
+        self.cam_effectors
+            .borrow_mut()
+            .files
+            .insert(key, motion.clone());
+        motion
+    }
+
     pub fn add_cam_effector(
         &self,
         id: i32,
@@ -912,8 +939,15 @@ impl Core {
         global_cam: bool,
         fov: f32,
     ) {
-        let duration = 1.5;
-        self.cam_effectors.borrow_mut().cam.insert(
+        let motion = self.load_cam_motion(file);
+        let duration = motion.as_ref().map_or(1.5, |m| m.duration().max(0.05));
+        let mut store = self.cam_effectors.borrow_mut();
+        if let Some(motion) = motion {
+            store.playing.add(id, motion, looped, global_cam, fov);
+        } else {
+            store.playing.remove(id);
+        }
+        store.cam.insert(
             id,
             CamEffector {
                 file: file.to_string(),
@@ -927,7 +961,23 @@ impl Core {
     }
 
     pub fn remove_cam_effector(&self, id: i32) {
-        self.cam_effectors.borrow_mut().cam.remove(&id);
+        let mut store = self.cam_effectors.borrow_mut();
+        store.playing.remove(id);
+        store.cam.remove(&id);
+    }
+
+    /// Returns whether any `.anm` camera spline is currently active.
+    pub fn has_cam_effectors(&self) -> bool {
+        self.cam_effectors
+            .try_borrow()
+            .is_ok_and(|store| !store.playing.is_empty())
+    }
+
+    /// Evaluates all active `.anm` camera effectors onto `base` in X-Ray space.
+    pub fn apply_cam_effectors(&self, base: CameraPose) -> CameraPose {
+        self.cam_effectors
+            .try_borrow()
+            .map_or(base, |store| store.playing.apply(base))
     }
 
     pub fn add_complex_effector(&self, section: &str, id: i32, factor: f32) {
@@ -1002,7 +1052,7 @@ impl Core {
         }
     }
 
-    fn update_cam_effectors(&self, dt: f32) {
+    pub(crate) fn update_cam_effectors(&self, dt: f32) {
         if dt <= 0.0 {
             return;
         }
@@ -1011,6 +1061,7 @@ impl Core {
             let Ok(mut store) = self.cam_effectors.try_borrow_mut() else {
                 return;
             };
+            store.playing.step(dt);
             let mut finished = Vec::new();
             for (&id, eff) in &mut store.cam {
                 if !eff.looped {
@@ -2983,5 +3034,99 @@ mod tests {
             seen,
             vec![Value::Number(1.5), Value::Number(-2.0), Value::Number(3.25),]
         );
+    }
+
+    #[test]
+    fn cam_effectors_load_anm_evaluate_pose_and_fire_callback() {
+        use crate::engine::{DiskHost, Engine};
+        use noolith_data::anm::CameraPose;
+        use noolith_data::file_io::write_file_atomic;
+        use noolith_data::game::post_process::SHAPE_LINE;
+
+        let root = std::env::temp_dir().join(format!("noolith-cam-eff-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let write_str = |p: &str, s: &str| write_file_atomic(&root.join(p), s.as_bytes()).unwrap();
+        write_str("configs/system.ltx", "[actor]\nclass = O_ACTOR\n");
+        write_str("configs/alife.ltx", "[alife]\n");
+        write_str("scripts/lua_help.script", "");
+        write_str(
+            "scripts/_g.script",
+            "done_count = 0 function start_game_callback() end function on_cam_done() done_count = done_count + 1 end",
+        );
+
+        let mut inner = Vec::new();
+        inner.extend_from_slice(b"cutscene\0");
+        inner.extend_from_slice(&0i32.to_le_bytes());
+        inner.extend_from_slice(&30i32.to_le_bytes());
+        inner.extend_from_slice(&30.0f32.to_le_bytes());
+        inner.extend_from_slice(&5u16.to_le_bytes());
+        for &target in &[4.0f32, 6.0, 8.0, 0.0, 0.0, 0.0] {
+            inner.push(1);
+            inner.push(1);
+            inner.extend_from_slice(&2u16.to_le_bytes());
+            for &(t, v) in &[(0.0f32, 0.0f32), (1.0, target)] {
+                inner.extend_from_slice(&v.to_le_bytes());
+                inner.extend_from_slice(&t.to_le_bytes());
+                inner.push(SHAPE_LINE);
+                for _ in 0..7 {
+                    inner.extend_from_slice(&32768u16.to_le_bytes());
+                }
+            }
+        }
+        let mut anm = Vec::new();
+        anm.extend_from_slice(&0x1100u32.to_le_bytes());
+        anm.extend_from_slice(&(inner.len() as u32).to_le_bytes());
+        anm.extend_from_slice(&inner);
+        write_file_atomic(&root.join("anims/camera_effects/test_cut.anm"), &anm).unwrap();
+
+        let host = DiskHost::default();
+        let mut eng = Engine::new(Box::new(host), &root.to_string_lossy());
+        eng.start();
+        assert_eq!(eng.start_game(), Ok(()));
+        let actor = eng
+            .spawn_object(ObjectSpawn {
+                id: 0,
+                name: "actor".into(),
+                section: "actor".into(),
+                ..ObjectSpawn::default()
+            })
+            .unwrap();
+
+        let res = eng
+            .lua()
+            .run_str(
+                "level.set_weather('default_clear', true)
+                 local ok = level.start_weather_fx_from_time('fx_surge_day_3', 420.5)
+                 level.add_cam_effector2('camera_effects\\\\test_cut.anm', 210408, false, 'on_cam_done', 48)
+                 return ok, level.is_wfx_playing(), level.get_weather(), level.get_wfx_time(), level.game_id(), verify_if_thread_is_running()",
+            )
+            .unwrap();
+        assert_eq!(
+            res,
+            vec![
+                Value::Bool(true),
+                Value::Bool(true),
+                Value::Str("fx_surge_day_3".into()),
+                Value::Number(420.5),
+                Value::Number(1.0),
+                Value::Bool(true),
+            ]
+        );
+        assert!(eng.has_cam_effectors());
+        let _ = actor;
+        eng.update_alife(250);
+        eng.update_alife(250);
+        let mid = eng.apply_cam_effectors(CameraPose::default());
+        assert!((mid.position[0] - 2.0).abs() < 1e-3 && (mid.position[2] - 4.0).abs() < 1e-3);
+        assert_eq!(mid.fov, 48.0);
+        for _ in 0..3 {
+            eng.update_alife(200);
+        }
+        assert!(!eng.has_cam_effectors());
+        assert_eq!(
+            eng.lua().run_str("return done_count").unwrap(),
+            vec![Value::Number(1.0)]
+        );
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

@@ -108,15 +108,45 @@ impl LevelEnvironment {
         self.environment.names()
     }
 
-    /// The weather now.
+    /// The game's weather effects (`fx_surge_day_3`, ...), by name.
+    pub fn fx_weathers(&self) -> Vec<String> {
+        self.environment.fx_names()
+    }
+
+    /// The weather now (`CurrentWeatherName`: active FX if playing, else regular weather).
     pub fn weather_name(&self) -> &str {
         self.environment.weather()
+    }
+
+    /// The regular weather beneath any active weather effect.
+    pub fn base_weather_name(&self) -> &str {
+        self.environment.base_weather()
     }
 
     /// The scripts' `level.set_weather`: from the first, the game's own
     /// weather manager chooses the weather.
     pub fn set_script_weather(&mut self, name: &str, now: bool) -> bool {
         self.environment.set_script_weather(name, now)
+    }
+
+    pub fn start_weather_fx(&mut self, name: &str, from_time: f32) -> bool {
+        self.environment.start_weather_fx(name, from_time)
+    }
+
+    pub fn stop_weather_fx(&mut self) {
+        self.environment.stop_weather_fx();
+    }
+
+    pub fn is_wfx_playing(&self) -> bool {
+        self.environment.is_wfx_playing()
+    }
+
+    pub fn wfx_time(&self) -> f32 {
+        self.environment.wfx_time()
+    }
+
+    pub fn rain_factor(&mut self) -> f32 {
+        self.environment.rain_factor()
     }
 
     /// Sets the time of day in seconds since midnight (`noolith.Time`).

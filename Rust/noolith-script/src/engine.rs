@@ -163,6 +163,12 @@ pub trait Host {
     fn is_wfx_playing(&self) -> bool {
         false
     }
+    fn wfx_time(&self) -> f32 {
+        0.0
+    }
+    fn rain_factor(&self) -> f32 {
+        0.0
+    }
 }
 
 /// A world sound the scripts play (`sound_object`, X-Ray's `CScriptSound` and
@@ -257,7 +263,11 @@ pub struct DiskHost {
     pub time_factor_val: Cell<f32>,
     pub sound_vol: Cell<f32>,
     pub torch_on: Cell<bool>,
+    pub base_weather: RefCell<String>,
+    pub wfx_name: RefCell<String>,
     pub wfx_playing: Cell<bool>,
+    pub wfx_time_val: Cell<f32>,
+    pub rain_factor_val: Cell<f32>,
     pub teleported_pos: Rc<Cell<Option<[f32; 3]>>>,
     pub teleported_heading: Rc<Cell<Option<f32>>>,
     /// Takes a sound set the data hasn't got as present (its first file), as the
@@ -279,7 +289,11 @@ impl Default for DiskHost {
             time_factor_val: Cell::new(10.0),
             sound_vol: Cell::new(1.0),
             torch_on: Cell::new(false),
+            base_weather: RefCell::new(String::new()),
+            wfx_name: RefCell::new(String::new()),
             wfx_playing: Cell::new(false),
+            wfx_time_val: Cell::new(0.0),
+            rain_factor_val: Cell::new(0.0),
             teleported_pos: Rc::default(),
             teleported_heading: Rc::default(),
             assume_sounds: Cell::new(false),
@@ -387,16 +401,42 @@ impl Host for DiskHost {
     fn set_torch_enabled(&self, enabled: bool) {
         self.torch_on.set(enabled);
     }
-    fn set_weather_fx(&self, name: &str, _from_time: f32) -> bool {
-        let ok = !name.is_empty();
+    fn set_weather(&self, name: &str, _now: bool) -> bool {
+        if name.is_empty() {
+            return false;
+        }
+        *self.base_weather.borrow_mut() = name.to_string();
+        true
+    }
+    fn weather_name(&self) -> String {
+        if self.wfx_playing.get() {
+            self.wfx_name.borrow().clone()
+        } else {
+            self.base_weather.borrow().clone()
+        }
+    }
+    fn set_weather_fx(&self, name: &str, from_time: f32) -> bool {
+        let ok = !name.is_empty() && from_time >= 0.0;
         self.wfx_playing.set(ok);
+        if ok {
+            *self.wfx_name.borrow_mut() = name.to_string();
+            self.wfx_time_val.set(from_time);
+        }
         ok
     }
     fn stop_weather_fx(&self) {
         self.wfx_playing.set(false);
+        self.wfx_name.borrow_mut().clear();
+        self.wfx_time_val.set(0.0);
     }
     fn is_wfx_playing(&self) -> bool {
         self.wfx_playing.get()
+    }
+    fn wfx_time(&self) -> f32 {
+        self.wfx_time_val.get()
+    }
+    fn rain_factor(&self) -> f32 {
+        self.rain_factor_val.get()
     }
     fn set_actor_position(&self, position: [f32; 3]) {
         self.teleported_pos.set(Some(position));

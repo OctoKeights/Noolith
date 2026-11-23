@@ -785,6 +785,9 @@ impl Core {
             server.borrow_mut().position = Fvector::new(position[0], position[1], position[2]);
         }
         self.binder_update(object, delta_ms);
+        if id == 0 && self.alife().is_none() {
+            self.update_cam_effectors((delta_ms as f32 / 1000.0).clamp(0.0, 0.25));
+        }
     }
 
     /// Runs `object_binder:save` on an online object and returns the written
@@ -959,7 +962,7 @@ impl Core {
 
     /// Runs the people's and monsters' level objects: the ones that came online or
     /// went offline this frame, then the frame of those on the level.
-    pub(crate) fn update_level_objects(&self) {
+    pub(crate) fn update_level_objects(&self, delta_ms: u32) {
         let Some(alife) = self.alife() else { return };
         // X-Ray's client objects for the people and monsters the simulator switched
         // online (`CAI_Stalker` and the monsters, from their server objects), bound to
@@ -1046,7 +1049,12 @@ impl Core {
         // monster at the camera to every 625 ms from 200 m away, the longest overdue
         // first, for as long as the frame's time allows.
         let frame = self.host().frame();
-        self.update_world_objects(frame.delta_ms);
+        let step_ms = if frame.delta_ms > 0 {
+            frame.delta_ms
+        } else {
+            delta_ms
+        };
+        self.update_world_objects(step_ms);
         let camera = Fvector::new(
             frame.camera_position[0],
             frame.camera_position[1],

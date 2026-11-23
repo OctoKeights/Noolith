@@ -245,6 +245,7 @@ impl Console {
         self.register_bool("g_important_save", true);
         self.register_bool("g_always_run", true);
         self.register_bool("g_autopickup", true);
+        self.register_int("g_sleep_time", 1, 1, 24);
     }
 
     /// Controls: the mouse.
@@ -521,6 +522,7 @@ mod tests {
         // X-Ray's defaults, in their types.
         assert_eq!(console.float_range("mouse_sens"), (0.12, 0.001, 0.6));
         assert_eq!(console.int_range("r__tf_aniso"), (4, 1, 16));
+        assert_eq!(console.int_range("g_sleep_time"), (1, 1, 24));
         assert!(
             console.get_bool("rs_fullscreen")
                 && !console.get_bool("mouse_invert")

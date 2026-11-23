@@ -274,5 +274,15 @@ pub fn register_level(lua: &mut Lua) -> Result<(), String> {
         }
         Ok(0)
     });
+    namespace_function(lua, "level", "get_wfx_time", |s| {
+        let v = s.core().map_or(0.0, |core| core.host().wfx_time());
+        push_number(s, f64::from(v))
+    });
+    namespace_function(lua, "level", "rain_factor", |s| {
+        let v = s.core().map_or(0.0, |core| core.host().rain_factor());
+        push_number(s, f64::from(v))
+    });
+    // `eGameIDSingle` = 1 (`xrServer_Objects_Abstract.h`).
+    namespace_function(lua, "level", "game_id", |s| push_number(s, 1.0));
     Ok(())
 }
