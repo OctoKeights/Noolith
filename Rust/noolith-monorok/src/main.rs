@@ -16,19 +16,40 @@
 
 #![forbid(unsafe_code)]
 
+pub mod benchmark;
+pub mod console;
+pub mod game_menu;
 pub mod keys;
+pub mod loading;
 pub mod log;
+pub mod menu;
+pub mod shell;
 pub mod space;
+pub mod test_run;
+pub mod ui;
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Instant;
 
 use monorok::core::Vec3;
 use monorok::ecs::Transform;
+use monorok::input::{KeyCode, MouseButton};
 use monorok::platform::WindowConfig;
+use monorok::ui::UiNodeId;
 use monorok::{DisplayTonemap, Engine, EngineContext, Game as MonorokGame};
-use noolith_game::installs;
-use noolith_game::settings;
+use noolith_game::installs::{self, ConvertRequest};
+use noolith_game::settings::{self, setting};
+
+use benchmark::{Benchmark, BenchmarkState};
+use console::{ConsoleEffect, ConsoleState};
+use game_menu::GameMenu;
+use loading::{LoadedLevelManifest, LoadingState};
+use menu::MenuState;
+use shell::{Installed, Shell};
+use test_run::{DEFAULT_WAIT, PendingShots, TestRun, TestSequence, is_unattended};
+use ui::{UiAction, UiDriver, add_label};
 
 const USAGE: &str = "usage: noolith-monorok [--raster] [--data <folder>] [<game> <level>]
        noolith-monorok [--raster] <converted game folder> <level>
@@ -51,6 +72,8 @@ const USAGE: &str = "usage: noolith-monorok [--raster] [--data <folder>] [<game>
   --test <spec>                 run an unattended noolith.Test specification
   --benchmark <seconds>         time the level's frames for so long, log how fast they were,
                                 then quit";
+
+static EXIT_FAILED: AtomicBool = AtomicBool::new(false);
 
 /// Where the game is: Noolith's menu, a level loading, or a level.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -205,22 +228,119 @@ pub fn choice(place: &str, level: &str, data_root: &Path) -> LevelChoice {
     }
 }
 
-struct NoolithBootstrap {
-    options: Options,
+struct NoolithApp {
+    shell: Shell,
+    installed: Installed,
+    ui_driver: UiDriver,
+    menu: MenuState,
+    game_menu: GameMenu,
+    loading: LoadingState,
+    console: ConsoleState,
+    shots: PendingShots,
+    test_run: Option<TestRun>,
+    test_seq: Option<TestSequence>,
+    benchmark: Option<Benchmark>,
+    bench_state: BenchmarkState,
     state: AppState,
-    start_camera: Option<Transform>,
+    active_choice: Option<LevelChoice>,
+    loaded_manifest: Option<LoadedLevelManifest>,
+    camera_view: Option<Transform>,
     elapsed: f32,
-    shot_requested: bool,
+    last_escape_down: bool,
 }
 
-impl MonorokGame for NoolithBootstrap {
+impl NoolithApp {
+    fn enter_loading(&mut self, next_choice: LevelChoice) {
+        self.game_menu.open = false;
+        self.loaded_manifest = None;
+        self.loading.start(&next_choice, &self.shell);
+        self.active_choice = Some(next_choice);
+        self.state = AppState::Loading;
+    }
+
+    fn return_to_menu(&mut self) {
+        self.game_menu.open = false;
+        self.loading.clear();
+        self.loaded_manifest = None;
+        self.active_choice = None;
+        self.state = AppState::Menu;
+    }
+
+    fn apply_ui_actions(&mut self, actions: Vec<(UiAction, f32)>, ctx: &mut EngineContext) {
+        for (action, slider_t) in actions {
+            match action {
+                UiAction::SwitchPage(page) => {
+                    self.menu.page = page;
+                    self.menu.folder_focused = false;
+                    self.ui_driver.scroll_offset = 0;
+                    if page == menu::Page::Install {
+                        self.menu.request_rescan();
+                    }
+                }
+                UiAction::StartLevel(lvl) => {
+                    self.shell.save_settings();
+                    self.enter_loading(lvl);
+                }
+                UiAction::OpenGameMainMenu { game, game_dir } => {
+                    self.shell.save_settings();
+                    log_info!(
+                        "Noolith: opening main menu for {game} ({})",
+                        game_dir.display()
+                    );
+                }
+                UiAction::ConvertGame(target) => {
+                    self.shell.convert(&target, ConvertRequest::default());
+                }
+                UiAction::FocusFolderBox(focused) => {
+                    self.menu.folder_focused = focused;
+                }
+                UiAction::SubmitFolderBox => {
+                    self.menu.submit_folder(&mut self.shell);
+                }
+                UiAction::ToggleBoolSetting(name) => {
+                    let next = if self.shell.settings.is_on(name) {
+                        0.0
+                    } else {
+                        1.0
+                    };
+                    self.shell.settings.set(name, next);
+                    self.shell.save_settings();
+                }
+                UiAction::DragFloatSetting {
+                    name,
+                    min,
+                    max,
+                    integer,
+                } => {
+                    if let Some(spec) = setting(name) {
+                        let mut v = min + (max - min) * slider_t;
+                        if integer {
+                            v = v.round();
+                        }
+                        self.shell.settings.set(spec.name, v);
+                        self.shell.save_settings();
+                    }
+                }
+                UiAction::OpenSettingsOverlay => self.game_menu.open = true,
+                UiAction::CloseSettingsOverlay => self.game_menu.open = false,
+                UiAction::ReturnToMenu => self.return_to_menu(),
+                UiAction::QuitApp => {
+                    self.shell.save_settings();
+                    ctx.request_quit();
+                }
+            }
+        }
+    }
+}
+
+impl MonorokGame for NoolithApp {
     fn setup(ctx: &mut EngineContext) -> Self {
         let opts = ctx.world.resources.remove::<Options>().unwrap_or_default();
         let data_root = opts
             .data_root
             .clone()
             .unwrap_or_else(installs::default_data_root);
-        let _settings_path = settings::default_path();
+        let shell = Shell::new(settings::default_path(), data_root.clone());
         log_info!(
             "Noolith (Monorok): converted games in {}",
             data_root.display()
@@ -230,14 +350,39 @@ impl MonorokGame for NoolithBootstrap {
             .level
             .as_ref()
             .map(|(place, level)| choice(place, level, &data_root));
-        let start_camera = opts
+        let camera_view = opts
             .camera
             .map(|[x, y, z, yaw, pitch]| space::xray_view([x, y, z], yaw, pitch));
+
+        let mut console = ConsoleState::default();
+        if let Some(ref spec) = opts.test {
+            console.queue(format!("noolith.Test {spec}"));
+        }
+        for cmd in &opts.commands {
+            if start.is_some() {
+                console.queue_on_play(cmd.clone());
+            } else {
+                console.queue(cmd.clone());
+            }
+        }
+
+        let test_run = opts.screenshot.clone().map(|shot| {
+            TestRun::new(
+                shot,
+                opts.screenshot_after.unwrap_or(DEFAULT_WAIT),
+                if start.is_some() {
+                    AppState::Playing
+                } else {
+                    AppState::Menu
+                },
+            )
+        });
+        let benchmark = opts.benchmark.map(|seconds| Benchmark { seconds });
 
         ctx.environment.tonemap_mode = DisplayTonemap::AcesFitted;
         ctx.environment.enable_rt_reflections = !opts.raster;
         ctx.environment.enable_volumetric_god_rays = !opts.raster;
-        if let Some(cam) = start_camera {
+        if let Some(cam) = camera_view {
             ctx.environment.camera_eye = cam.position;
             ctx.environment.camera_target = cam.position + cam.forward();
         } else {
@@ -246,37 +391,212 @@ impl MonorokGame for NoolithBootstrap {
         }
         let _ = ctx.spawn_lit_mesh(Vec3::new(0.0, 0.5, 0.0), 1);
 
-        let state = if start.is_some() {
-            AppState::Loading
-        } else {
-            AppState::Menu
-        };
-        Self {
-            options: opts,
-            state,
-            start_camera,
+        let mut app = Self {
+            shell,
+            installed: Installed::default(),
+            ui_driver: UiDriver::default(),
+            menu: MenuState::default(),
+            game_menu: GameMenu::default(),
+            loading: LoadingState::default(),
+            console,
+            shots: PendingShots::default(),
+            test_run,
+            test_seq: None,
+            benchmark,
+            bench_state: BenchmarkState::default(),
+            state: AppState::Menu,
+            active_choice: None,
+            loaded_manifest: None,
+            camera_view,
             elapsed: 0.0,
-            shot_requested: false,
+            last_escape_down: false,
+        };
+        if let Some(initial_choice) = start {
+            app.enter_loading(initial_choice);
         }
+        app
     }
 
     fn update(&mut self, ctx: &mut EngineContext, frame_dt: f32) {
-        if self.state == AppState::Loading {
-            self.state = AppState::Playing;
+        let sys_start = Instant::now();
+        self.elapsed += frame_dt;
+        let viewport = ctx.window_size();
+        let events = ctx.input_events().to_vec();
+        let cursor = ctx.cursor_position_px();
+        let lmb = ctx.is_mouse_down(MouseButton::Left);
+        let esc_down = ctx.is_key_down(KeyCode::Escape);
+        let esc_just_pressed = esc_down && !self.last_escape_down;
+        self.last_escape_down = esc_down;
+
+        // 1. Console input and scheduled commands.
+        self.console.handle_input(&events);
+        if !self.console.open && self.state == AppState::Menu && self.menu.folder_focused {
+            match ui::apply_text_box_events(&mut self.menu.folder_input, &events) {
+                Some(true) => self.menu.submit_folder(&mut self.shell),
+                Some(false) => self.menu.folder_focused = false,
+                None => {}
+            }
+        } else if !self.console.open && self.state == AppState::Playing && esc_just_pressed {
+            self.game_menu.open = !self.game_menu.open;
         }
-        if let Some(cam) = self.start_camera {
+
+        let effects = self.console.step(
+            frame_dt,
+            self.state,
+            self.active_choice.as_ref(),
+            &mut self.shell,
+            &mut self.menu,
+            &mut self.shots,
+            &mut self.test_seq,
+            &mut ctx.assets,
+        );
+        for eff in effects {
+            match eff {
+                ConsoleEffect::LoadLevel(lvl) => self.enter_loading(lvl),
+                ConsoleEffect::ReturnToMenu => self.return_to_menu(),
+                ConsoleEffect::QuitApp => {
+                    self.shell.save_settings();
+                    ctx.request_quit();
+                }
+                ConsoleEffect::TeleportCamera(pos, angles) => {
+                    let (yaw, pitch) = angles.unwrap_or((0.0, 0.0));
+                    let tr = space::xray_view(pos, yaw, pitch);
+                    self.camera_view = Some(tr);
+                }
+            }
+        }
+
+        // 2. State transitions (`Loading -> Playing | Menu`).
+        if self.state == AppState::Loading
+            && let Some(cur_choice) = self.active_choice.clone()
+            && let Some((next_state, manifest)) =
+                self.loading.poll_finish(&cur_choice, &mut self.shell)
+        {
+            self.state = next_state;
+            self.loaded_manifest = manifest;
+            if next_state == AppState::Playing {
+                self.console.flush_on_play();
+            }
+        }
+
+        if let Some(cam) = self.camera_view {
             ctx.environment.camera_eye = cam.position;
             ctx.environment.camera_target = cam.position + cam.forward();
         }
-        self.elapsed += frame_dt;
-        if let Some(ref shot_path) = self.options.screenshot {
-            let wait = self.options.screenshot_after.unwrap_or(8.0);
-            if !self.shot_requested && self.elapsed >= wait {
-                ctx.request_screenshot(shot_path.clone());
-                self.shot_requested = true;
-            } else if self.shot_requested {
-                ctx.request_quit();
+
+        // 3. Cursor lock: locked only in live interactive `Playing` with no UI open.
+        let unattended = is_unattended(self.test_run.as_ref(), self.test_seq.as_ref());
+        let lock_cursor = self.state == AppState::Playing
+            && !self.game_menu.open
+            && !self.console.open
+            && !unattended;
+        ctx.set_cursor_locked(lock_cursor);
+
+        // 4. Build UI tree for the active state and process pointer interactions.
+        self.ui_driver.begin_frame(&mut ctx.ui_tree);
+        if self.console.open {
+            self.console
+                .build_console_ui(&mut ctx.ui_tree, &mut ctx.sprite_batcher, viewport);
+        } else {
+            match self.state {
+                AppState::Menu => {
+                    menu::build_launcher_ui(
+                        &mut ctx.ui_tree,
+                        &mut self.ui_driver,
+                        &mut ctx.sprite_batcher,
+                        &mut self.menu,
+                        &self.shell,
+                        &mut self.installed,
+                        viewport,
+                    );
+                }
+                AppState::Loading => {
+                    if let Some(ref ch) = self.active_choice {
+                        self.loading.build_loading_ui(
+                            &mut ctx.ui_tree,
+                            &mut ctx.sprite_batcher,
+                            ch,
+                            &self.shell,
+                            viewport,
+                        );
+                    }
+                }
+                AppState::Playing => {
+                    let label = self.active_choice.as_ref().map_or_else(
+                        || "Level".to_owned(),
+                        |ch| {
+                            if let Some(ref m) = self.loaded_manifest {
+                                format!("{} / {} ({} cells)", ch.game, ch.level, m.cell_count)
+                            } else {
+                                format!("{} / {}", ch.game, ch.level)
+                            }
+                        },
+                    );
+                    game_menu::build_in_level_overlay(
+                        &mut ctx.ui_tree,
+                        &mut self.ui_driver,
+                        &mut ctx.sprite_batcher,
+                        &self.game_menu,
+                        &label,
+                        &self.shell,
+                        viewport,
+                    );
+                    self.loading
+                        .tick_fade(frame_dt, &mut ctx.sprite_batcher, viewport);
+                }
             }
+            // Show `ShownTexture` preview even when the console is closed.
+            self.console
+                .build_console_ui(&mut ctx.ui_tree, &mut ctx.sprite_batcher, viewport);
+
+            if self.state != AppState::Loading {
+                for (line, _kind) in self.shell.visible_screen_lines() {
+                    add_label(&mut ctx.ui_tree, UiNodeId(0), line, 18.0);
+                }
+            }
+        }
+
+        if !self.console.open && !unattended {
+            let ui_actions =
+                self.ui_driver
+                    .process_input(&mut ctx.ui_tree, cursor, lmb, &events, viewport);
+            self.apply_ui_actions(ui_actions, ctx);
+        } else {
+            ctx.ui_tree
+                .compute_layout(viewport.0 as f32, viewport.1 as f32);
+        }
+
+        // 5. Unattended screenshots, `noolith.Test` sequence, and `--benchmark`.
+        self.shots.step(frame_dt, ctx);
+        if let Some(ref mut tr) = self.test_run
+            && let Some(failed) = tr.step(self.state, self.elapsed, ctx)
+            && failed
+        {
+            EXIT_FAILED.store(true, Ordering::SeqCst);
+        }
+        if let Some(mut seq) = self.test_seq.take() {
+            let (transition, done) = seq.step(
+                self.state,
+                self.elapsed,
+                &self.shell,
+                &mut self.console,
+                &mut self.shots,
+                ctx,
+            );
+            match transition {
+                Some(Some(next_choice)) => self.enter_loading(next_choice),
+                Some(None) => self.return_to_menu(),
+                None => {}
+            }
+            if !done {
+                self.test_seq = Some(seq);
+            }
+        }
+
+        let sys_took = sys_start.elapsed().as_secs_f32();
+        if let Some(bench) = self.benchmark {
+            self.bench_state
+                .step(bench, self.state, self.elapsed, frame_dt, sys_took, ctx);
         }
     }
 }
@@ -294,6 +614,7 @@ fn main() -> ExitCode {
         }
     };
 
+    EXIT_FAILED.store(false, Ordering::SeqCst);
     let unattended = parsed.screenshot.is_some() || parsed.test.is_some();
     let engine = Engine {
         window: WindowConfig {
@@ -307,10 +628,10 @@ fn main() -> ExitCode {
         ..Engine::default()
     };
 
-    // Seed startup CLI options for `NoolithBootstrap::setup` via a thread-local or headless/windowed run.
     BOOTSTRAP_OPTIONS.with(|slot| *slot.borrow_mut() = Some(parsed));
     match engine.run_windowed::<NoolithRunner>(!unattended, None) {
-        Ok(_) => ExitCode::SUCCESS,
+        Ok(_) if !EXIT_FAILED.load(Ordering::SeqCst) => ExitCode::SUCCESS,
+        Ok(_) => ExitCode::FAILURE,
         Err(err) => {
             log_warn!("Noolith: {err}");
             ExitCode::FAILURE
@@ -322,14 +643,14 @@ std::thread_local! {
     static BOOTSTRAP_OPTIONS: std::cell::RefCell<Option<Options>> = const { std::cell::RefCell::new(None) };
 }
 
-struct NoolithRunner(NoolithBootstrap);
+struct NoolithRunner(NoolithApp);
 
 impl MonorokGame for NoolithRunner {
     fn setup(ctx: &mut EngineContext) -> Self {
         if let Some(opts) = BOOTSTRAP_OPTIONS.with(|slot| slot.borrow_mut().take()) {
             ctx.world.insert_resource(opts);
         }
-        Self(NoolithBootstrap::setup(ctx))
+        Self(NoolithApp::setup(ctx))
     }
 
     fn fixed_update(&mut self, ctx: &mut EngineContext, fixed_dt: f32) {
@@ -413,7 +734,7 @@ mod tests {
     }
 
     #[test]
-    fn headless_monorok_bootstrap_runs_cleanly() {
+    fn headless_monorok_launcher_and_ui_run_cleanly() {
         let summary = Engine::default().run_headless::<NoolithRunner>(4);
         assert_eq!(summary.frames_rendered, 4);
         assert!(summary.extracted_instances >= 1);
