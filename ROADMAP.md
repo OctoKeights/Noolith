@@ -27,15 +27,18 @@
   8. particles;
   9. tools.
 
-  As of 24 November 2026, all nine stages (1 to 9) of the Bevy port and the *Call of Pripyat*
-  vertical slice are in place: the game shell, levels and Solari path tracing, skinned models and
-  Avian physics, the player, weapons and 3D reverb sound, LuaJIT scripting, persistent A-Life
-  across level changers, SavedGame v2 serialization, online NPC and monster AI, anomalies,
-  detectors, bolts, hand grenades, technician upgrades, the games' UI, videos, GPU compute / CPU
-  fallback particles, and Stage 9's developer console, `ShowTexture` viewer, unattended
-  `noolith.Test` runner, `LoadTimes` and WGSL GPU texture enhancing. In-game *Call of Pripyat*
-  playthrough verification comes next, followed by *Clear Sky*, *Shadow of Chernobyl* and
-  *Anomaly* (see below).
+  As of 25 November 2026, all nine stages (1 to 9) of the Bevy port and all five post-port game
+  and polish stages (*Call of Pripyat*, *Clear Sky*, *Shadow of Chernobyl*, *Anomaly* and physics
+  / world polish) are in place: the game shell, levels and Solari path tracing, skinned models and
+  Avian physics with `gamemtl.xr` friction, bounce, impact sounds/marks, breakable joints,
+  `O_BRKBL` shattering glass panes and `CPHDestroyable` crates, the player, weapons, custom
+  `wallmark.wesl` static/dynamic decals, `level.hom` view occlusion and `level.som` 3D sound
+  occlusion with reverb, LuaJIT scripting across all three trilogy games and Anomaly, persistent
+  A-Life across level changers, SavedGame v2 serialization, online NPC and monster AI, anomalies,
+  detectors, bolts, hand and launched grenades, technician upgrades, the games' UI, videos, GPU
+  compute / CPU fallback particles, and Stage 9's developer console, `ShowTexture` viewer,
+  unattended `noolith.Test` runner, `LoadTimes` and WGSL GPU texture enhancing. Full end-to-end
+  in-game playthrough testing across the trilogy and Anomaly comes next.
 
 ## What the Unreal version had (to 19 November 2026)
 
@@ -534,6 +537,23 @@ proceeds game by game in order of closeness to a full loop (`docs/PLAYTHROUGH_GA
    `CActorCondition`, `ScriptLight`, `ScriptGlow`, `ray_pick`, `cast_*`, belt/ruck/slot/ammo/uses
    helpers, `main_hud_shown`, `weather`, `hud_adjust`, `game.*`, `level.*`, and
    `alife_simulator:clone_weapon`/`objects`/`children`).
-5. **Physics and world polish:** game materials on physics bodies (friction, bounce, impact
-   sounds), breakable joints and objects, wallmark/decal shaders, and `level.hom`/`level.som`
-   occlusion.
+5. **Physics and world polish:** implemented across `noolith-data`, `noolith-game`, `noolith-script`
+   and `noolith-bevy`:
+   - `gamemtl.xr` physics on static level collision cells (split per `gamemtl:<id>`) and dynamic
+     rigid bodies (`fPHFriction`, `BOUNCEABLE`-gated `fPHBouncing`, `SGameMtlPair` speed-scaled
+     impact sounds, particles and surface marks, plus bullet material resolution on dynamic props
+     and static panes);
+   - breakable joints (`break_force`, `break_torque`, `remove_after_break`, and scripted
+     `is_breakable`/`is_breaking`/`block_breaking`/`unblock_breaking`), shattering `O_BRKBL`
+     window panes (`CSE_ALifeObjectBreakable`) into timed dynamic shards, and destroyable
+     `CPHDestroyable` crates/objects (`OGF_S_USERDATA` `[destroyed]` debris parts, `[immunities]`,
+     `[collision_damage]`, and `callback.hit`/`callback.death` item drops via
+     `bind_physic_object.script`);
+   - custom `shaders/wallmark.wesl` (`WallmarkMaterial`) for both static level wallmarks
+     (`effects\wallmark*`, `MATERIAL_MODULATE`) and dynamic `WallmarksEngine` bullet holes,
+     modulated blast scorch marks, `[bloody_marks]` splatters and physics collision scuffs with
+     GPU lifetime fade-out, grazing-angle/rim softening and depth bias;
+   - `level.hom` CPU `1/w` depth-buffer rasterizer (`HomRasterizer`, `160x90` with `8x8` min-depth
+     tiles) culling occluded static pieces and animated props while keeping `RaytracingMesh3d`
+     intact in Solari's TLAS, and `level.som` (`SomMesh`) + static-wall `GameMaterial`
+     `sound_occlusion` muffling on 3D spatial sounds.

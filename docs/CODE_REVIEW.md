@@ -31,6 +31,32 @@ only.
 
 ### Fixed during the Bevy port
 
+- **Physics and world polish — Stage 5** (24–25 November):
+  - **Game materials on physics bodies:** `GAMEMTL_CHUNK_PHYSICS` reads all five fields
+    (`friction`, `damping`, `spring`, `bounce_start_velocity`, `bouncing`); level collision cells
+    split solid triangles per `gamemtl:<id>`; static and dynamic Avian colliders attach `BodyMaterial`,
+    `Friction` and `BOUNCEABLE`-gated `Restitution` (with `CollisionEventsEnabled` inserted before
+    `Collider` so `ColliderTrees` enables contact events); and `physics_impacts` plays speed-scaled
+    `SGameMtlPair` impact sounds, particles and collide marks.
+  - **Breakable joints, `O_BRKBL` panes, and `CPHDestroyable` props:** `BreakableJoint` monitors
+    Avian `JointForces` against `break_force`/`break_torque`, honouring `remove_after_break` and
+    scripted `block_breaking`/`unblock_breaking`/`is_breakable`/`is_breaking`; `O_BRKBL` glass
+    panes (`BreakableObjectState`) shatter from static colliders into timed dynamic shards; and
+    `CPHDestroyable` crates (`DestroyableConfig` from `OGF_S_USERDATA`) take typed hit/blast/strike
+    damage, fire `Core::damage_world_object` so `bind_physic_object.script` spawns `[drop_box]`
+    loot, and burst into timed `[destroyed]` debris models.
+  - **Wallmark and decal shader (`shaders/wallmark.wesl`):** `WallmarkMaterial` renders static
+    level wallmarks (`effects\wallmark*`, `MATERIAL_MODULATE`) and dynamic bullet holes, modulated
+    blast scorch marks, `[bloody_marks]` splatters behind struck creatures and impact scuffs with
+    unlit premultiplied `AlphaMode::Multiply` modulation, wet/matte PBR alpha modes, GPU end-of-life
+    fade-out via `globals.time`, radial quad-edge and grazing-angle softening, and depth bias.
+  - **`level.hom` and `level.som` occlusion (`noolith-data::occlusion`):** `HomRasterizer`
+    rasterizes `level.hom` occluder triangles into a `160x90` `1/w` depth buffer with `8x8` tile
+    minima to toggle `Visibility` on occluded pieces and props (restoring `Visibility::Inherited`
+    when no occluders are in view and leaving `RaytracingMesh3d` in Solari's TLAS); and `SomMesh`
+    (`level.som`) plus static-wall `GameMaterial::sound_occlusion` raycasts smoothly muffle
+    occluded 3D spatial sounds.
+
 - ***Call of Pripyat* polish, *Clear Sky*, *Shadow of Chernobyl*, and *Anomaly* extensions**
   (24 November):
   - **Unified server entity decoding:** `CSE_Shape` and zone state (`CustomZone`,
