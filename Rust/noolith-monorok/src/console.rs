@@ -3,18 +3,20 @@
 //! `NoolithTestBootstrap.cpp`, `NoolithDebugHUD.cpp` on `unreal-last`) and
 //! `console.rs` (on `bevy-last`).
 
-use std::collections::VecDeque;
-use std::path::PathBuf;
+use std::collections::{BTreeMap, VecDeque};
+use std::path::{Path, PathBuf};
 
 use monorok::EngineAssetStore;
 use monorok::core::{Vec2, Vec4};
 use monorok::input::InputEvent;
 use monorok::ui::{FlexDirection, Sprite, SpriteBatcher, UiNodeId, UiStyle, UiTree};
 use noolith_data::texture_enhance::decode_ntex;
+use noolith_data::ui::input::key_code_from_name;
 use noolith_game::console::{
-    COMMANDS, audit_textures, complete_prefix, longest_common_prefix, parse_end_play, parse_later,
-    parse_shot, parse_test_args, split_command,
+    COMMANDS, audit_textures, complete_prefix, longest_common_prefix, parse_end_play, parse_goto,
+    parse_later, parse_shot, parse_test_args, split_command,
 };
+use noolith_game::game_ui::{UiCommand, parse_console_command};
 use noolith_game::games::{list_game_levels, list_levels, unconverted};
 use noolith_game::installs::{self, ConvertRequest};
 use noolith_game::materials::texture_key;
@@ -41,22 +43,39 @@ pub struct ShownTexture {
     pub label: String,
     pub width: u32,
     pub height: u32,
+    pub alpha: bool,
     pub texture_id: u32,
 }
 
-/// Immediate host actions requested by console commands during `step_console`.
+/// Immediate host actions requested by console commands during `ConsoleState::step`.
 #[derive(Clone, Debug, PartialEq)]
 pub enum ConsoleEffect {
     LoadLevel(LevelChoice),
     ReturnToMenu,
     QuitApp,
+    MainMenu(Option<String>),
+    SetFly(Option<bool>),
+    SetNoclip(Option<bool>),
     TeleportCamera([f32; 3], Option<(f32, f32)>),
+    ShowPosition,
     TimeCommand(String),
     WeatherCommand(String),
+    PlaySound(String),
+    SoundEnv,
     SpawnStaticModel(String),
     SpawnCharacter(String, String),
     PlayMotion(String),
+    PlayParticles(String),
     ClearRuntimeCache,
+    RunLua(String),
+    CheckScripts(bool),
+    ScriptReport,
+    ScriptProfileNow(f32),
+    ALifeReport,
+    ResetScripts,
+    PressKey(i32),
+    UiQuads,
+    UiCommand(UiCommand),
 }
 
 #[derive(Debug, Default)]
@@ -71,6 +90,21 @@ pub struct ConsoleState {
     later: Vec<(f32, String)>,
     end_play: Option<(f32, bool)>,
     pub shown_texture: Option<ShownTexture>,
+}
+
+fn resolve_ntex_path(game_dir: &Path, raw: &str) -> Option<(String, PathBuf)> {
+    let key = texture_key(raw)?;
+    let direct = game_dir.join(format!("{key}.ntex"));
+    if direct.is_file() {
+        return Some((key, direct));
+    }
+    if !key.starts_with("textures/") {
+        let under = game_dir.join(format!("textures/{key}.ntex"));
+        if under.is_file() {
+            return Some((format!("textures/{key}"), under));
+        }
+    }
+    Some((key, direct))
 }
 
 impl ConsoleState {
@@ -186,6 +220,7 @@ impl ConsoleState {
         dt: f32,
         state: AppState,
         active_choice: Option<&LevelChoice>,
+        scripts_game: Option<(&str, &Path)>,
         shell: &mut Shell,
         menu: &mut MenuState,
         shots: &mut PendingShots,
@@ -193,6 +228,10 @@ impl ConsoleState {
         assets: &mut EngineAssetStore,
     ) -> Vec<ConsoleEffect> {
         let mut effects = Vec::new();
+
+        if state == AppState::Playing {
+            self.flush_on_play();
+        }
 
         if !self.later.is_empty() {
             let mut ready = Vec::new();
@@ -227,6 +266,7 @@ impl ConsoleState {
                 &raw,
                 state,
                 active_choice,
+                scripts_game,
                 shell,
                 menu,
                 shots,
@@ -245,6 +285,7 @@ impl ConsoleState {
         raw: &str,
         _state: AppState,
         active_choice: Option<&LevelChoice>,
+        scripts_game: Option<(&str, &Path)>,
         shell: &mut Shell,
         menu: &mut MenuState,
         shots: &mut PendingShots,
@@ -258,38 +299,116 @@ impl ConsoleState {
         let name = parsed.command.as_str();
         let rest = parsed.raw_args.as_str();
 
+        let active_game_info = || -> Option<(String, PathBuf)> {
+            if let Some(ch) = active_choice {
+                return Some((ch.game.clone(), ch.game_dir.clone()));
+            }
+            scripts_game.map(|(g, d)| (g.to_owned(), d.to_path_buf()))
+        };
+
         // Check if `name` is a setting (`noolith.*` in `SETTINGS`).
         if let Some(spec) = setting(name) {
-            if rest.is_empty() {
-                let val = shell.settings.get(spec.name);
-                let msg = format!("{} = {val} ({})", spec.name, spec.label);
-                log_info!("{msg}");
-                self.log(ConsoleTone::Info, msg);
-            } else if let Ok(v) = rest.parse::<f32>() {
-                shell.settings.set(spec.name, v);
-                shell.save_settings();
-                let actual = shell.settings.get(spec.name);
-                let msg = format!("{} = {actual}", spec.name);
-                log_info!("{msg}");
-                self.log(ConsoleTone::Info, msg);
+            if let Some(first) = parsed.args.first() {
+                let parsed_val = match first.to_ascii_lowercase().as_str() {
+                    "on" | "true" => Some(1.0),
+                    "off" | "false" => Some(0.0),
+                    _ => first.parse::<f32>().ok().filter(|v| v.is_finite()),
+                };
+                if let Some(v) = parsed_val {
+                    shell.settings.set(spec.name, v);
+                    shell
+                        .load_times
+                        .set_enabled(shell.settings.is_on("noolith.LoadTimes"));
+                    shell.save_settings();
+                    let actual = shell.settings.get(spec.name);
+                    let msg = format!("{} = {actual} ({})", spec.name, spec.label);
+                    log_info!("{msg}");
+                    self.log(ConsoleTone::Info, msg);
+                } else {
+                    self.log(
+                        ConsoleTone::Warn,
+                        format!(
+                            "Usage: {} <number> (range {}..{})",
+                            spec.name, spec.min, spec.max
+                        ),
+                    );
+                }
             } else {
-                self.log(
-                    ConsoleTone::Warn,
-                    format!("{}: invalid number '{rest}'", spec.name),
-                );
+                let val = shell.settings.get(spec.name);
+                let range = if spec.toggle {
+                    format!("0|1, default {}", spec.default)
+                } else {
+                    format!("{}..{}, default {}", spec.min, spec.max, spec.default)
+                };
+                let msg = format!("{} = {val} ({}; {range})", spec.name, spec.label);
+                log_info!("{msg}");
+                self.log(ConsoleTone::Info, msg);
             }
             return;
         }
 
         match name.to_ascii_lowercase().as_str() {
-            "noolith.help" | "help" => {
+            "noolith.help" | "help" | "?" => {
+                let needle = parsed
+                    .args
+                    .first()
+                    .map_or("", String::as_str)
+                    .trim()
+                    .to_ascii_lowercase();
+                let mut count = 0usize;
                 for cmd in COMMANDS {
-                    self.log(ConsoleTone::Info, format!("{}: {}", cmd.usage, cmd.summary));
+                    if needle.is_empty()
+                        || cmd.name.to_ascii_lowercase().contains(&needle)
+                        || cmd.summary.to_ascii_lowercase().contains(&needle)
+                    {
+                        self.log(
+                            ConsoleTone::Info,
+                            format!("  {:<28} - {}", cmd.usage, cmd.summary),
+                        );
+                        count += 1;
+                    }
+                }
+                for spec in all_settings() {
+                    if needle.is_empty()
+                        || spec.name.to_ascii_lowercase().contains(&needle)
+                        || spec.label.to_ascii_lowercase().contains(&needle)
+                    {
+                        self.log(
+                            ConsoleTone::Info,
+                            format!(
+                                "  {:<28} = {} ({})",
+                                spec.name,
+                                shell.settings.get(spec.name),
+                                spec.label
+                            ),
+                        );
+                        count += 1;
+                    }
+                }
+                if count == 0 {
+                    self.log(
+                        ConsoleTone::Info,
+                        format!("No commands or settings matching '{rest}'."),
+                    );
                 }
             }
-            "noolith.clear" | "clear" => self.clear_lines(),
+            "noolith.clear" | "clear" | "cls" => self.clear_lines(),
             "noolith.quit" | "quit" | "exit" => effects.push(ConsoleEffect::QuitApp),
             "noolith.menu" => effects.push(ConsoleEffect::ReturnToMenu),
+            "noolith.mainmenu" => {
+                let arg = parsed.args.first().cloned();
+                effects.push(ConsoleEffect::MainMenu(arg));
+            }
+            "noolith.dataroot" => {
+                let trimmed = rest.trim().trim_matches('"');
+                if !trimmed.is_empty() {
+                    shell.data_root = PathBuf::from(trimmed);
+                    menu.request_rescan();
+                }
+                let msg = format!("noolith.DataRoot = {}", shell.data_root.display());
+                log_info!("{msg}");
+                self.log(ConsoleTone::Info, msg);
+            }
             "noolith.settings" => {
                 for spec in all_settings() {
                     let val = shell.settings.get(spec.name);
@@ -305,106 +424,261 @@ impl ConsoleState {
                 shell.save_settings();
                 self.log(ConsoleTone::Info, "Reset settings to defaults");
             }
+            "noolith.levels" => {
+                let converted = list_levels(&shell.data_root);
+                let mut by_game: BTreeMap<String, Vec<String>> = BTreeMap::new();
+                for (g, l) in converted {
+                    by_game.entry(g).or_default().push(l);
+                }
+                if by_game.is_empty() {
+                    self.log(
+                        ConsoleTone::Info,
+                        format!("No converted levels in {}.", shell.data_root.display()),
+                    );
+                } else {
+                    for (g, lvls) in &by_game {
+                        self.log(
+                            ConsoleTone::Info,
+                            format!("  {g} ({}): {}", lvls.len(), lvls.join(", ")),
+                        );
+                    }
+                }
+                let detected =
+                    installs::installed_names(&installs::detect(shell.settings.game_folders()));
+                let missing = unconverted(&shell.data_root, &detected);
+                if !missing.is_empty() {
+                    self.log(
+                        ConsoleTone::Info,
+                        format!("Installed, not yet converted: {}", missing.join(", ")),
+                    );
+                }
+            }
             "noolith.listlevels" => {
-                let items = if rest.is_empty() {
-                    list_levels(&shell.data_root)
-                        .into_iter()
-                        .map(|(g, l)| format!("{g} {l}"))
-                        .collect::<Vec<_>>()
+                if !rest.is_empty() {
+                    let dir = shell.game_dir(rest);
+                    let lvls = list_game_levels(&dir);
+                    for l in &lvls {
+                        self.log(ConsoleTone::Info, format!("  {l}"));
+                    }
+                    self.log(
+                        ConsoleTone::Info,
+                        format!("{} levels in {} ({rest})", lvls.len(), dir.display()),
+                    );
+                } else if let Some((game, game_dir)) = active_game_info() {
+                    let lvls = list_game_levels(&game_dir);
+                    for l in &lvls {
+                        self.log(ConsoleTone::Info, format!("  {l}"));
+                    }
+                    self.log(
+                        ConsoleTone::Info,
+                        format!("{} levels in {} ({game})", lvls.len(), game_dir.display()),
+                    );
                 } else {
-                    list_game_levels(&shell.game_dir(rest))
-                };
-                if items.is_empty() {
-                    self.log(ConsoleTone::Info, "No converted levels found.");
-                } else {
-                    for item in items {
-                        self.log(ConsoleTone::Info, item);
+                    let items = list_levels(&shell.data_root);
+                    if items.is_empty() {
+                        self.log(ConsoleTone::Info, "No converted levels found.");
+                    } else {
+                        for (g, l) in items {
+                            self.log(ConsoleTone::Info, format!("{g} {l}"));
+                        }
                     }
                 }
             }
-            "noolith.levels" | "noolith.detectgames" | "noolith.listgames" => {
+            "noolith.detectgames" | "noolith.listgames" => {
                 let found = installs::detect(shell.settings.game_folders());
-                for inst in &found {
+                if found.is_empty() {
                     self.log(
                         ConsoleTone::Info,
-                        format!("{}: {}", inst.name(), inst.root.display()),
+                        "Noolith: no S.T.A.L.K.E.R. installs found (add one with noolith.AddGame <folder>).",
                     );
-                }
-                let names = installs::installed_names(&found);
-                for missing in unconverted(&shell.data_root, &names) {
-                    self.log(ConsoleTone::Info, format!("unconverted: {missing}"));
+                } else {
+                    for inst in &found {
+                        self.log(
+                            ConsoleTone::Info,
+                            format!(
+                                "  {:<16} {} — {}",
+                                inst.name(),
+                                installs::describe(inst),
+                                inst.root.display()
+                            ),
+                        );
+                    }
                 }
             }
-            "noolith.addgame" => match installs::add_game_folder(&mut shell.settings, rest) {
-                Ok(game_name) => {
-                    shell.save_settings();
-                    menu.request_rescan();
-                    self.log(ConsoleTone::Info, format!("Added {game_name}"));
-                }
-                Err(err) => self.log(ConsoleTone::Warn, err),
-            },
-            "noolith.removegame" => {
-                if shell.settings.remove_game_folder(rest) {
-                    shell.save_settings();
-                    menu.request_rescan();
-                    self.log(ConsoleTone::Info, format!("Removed {rest}"));
+            "noolith.addgame" => {
+                let folder = if parsed.args.len() == 1 {
+                    parsed.args[0].as_str()
                 } else {
-                    self.log(ConsoleTone::Warn, format!("Folder not listed: {rest}"));
+                    rest.trim()
+                };
+                if folder.is_empty() {
+                    self.log(ConsoleTone::Warn, "Usage: noolith.AddGame <folder>");
+                    return;
+                }
+                match installs::add_game_folder(&mut shell.settings, folder) {
+                    Ok(game_name) => {
+                        shell.save_settings();
+                        menu.request_rescan();
+                        let msg = format!(
+                            "Noolith: added {folder} as {game_name}. Convert it with: noolith.Convert {game_name}"
+                        );
+                        shell.report(&msg, false);
+                        self.log(ConsoleTone::Info, msg);
+                    }
+                    Err(err) => {
+                        let msg = format!("Noolith: {err}");
+                        shell.report(&msg, true);
+                        self.log(ConsoleTone::Warn, msg);
+                    }
+                }
+            }
+            "noolith.removegame" => {
+                let folder = if parsed.args.len() == 1 {
+                    parsed.args[0].as_str()
+                } else {
+                    rest.trim()
+                };
+                if folder.is_empty() {
+                    self.log(ConsoleTone::Warn, "Usage: noolith.RemoveGame <folder>");
+                    return;
+                }
+                if shell.settings.remove_game_folder(folder) {
+                    shell.save_settings();
+                    menu.request_rescan();
+                    self.log(ConsoleTone::Info, format!("Noolith: removed {folder}"));
+                } else {
+                    self.log(
+                        ConsoleTone::Warn,
+                        format!("Noolith: {folder} wasn't in the added game folders"),
+                    );
                 }
             }
             "noolith.convert" => {
-                let mut words = parsed.args.iter().map(String::as_str);
-                let target = words.next().unwrap_or("all");
-                let (req, warnings) = ConvertRequest::from_words(words);
+                let Some(target) = parsed.args.first() else {
+                    self.log(
+                        ConsoleTone::Warn,
+                        "Usage: noolith.Convert <name|folder|all> [glb] [enhance=0] [level=<name>] [steps=...]",
+                    );
+                    return;
+                };
+                let (req, warnings) =
+                    ConvertRequest::from_words(parsed.args[1..].iter().map(String::as_str));
                 for w in warnings {
-                    self.log(ConsoleTone::Warn, w);
+                    self.log(ConsoleTone::Warn, format!("Noolith: {w}"));
                 }
                 if shell.convert(target, req) {
                     self.log(ConsoleTone::Info, format!("Converting {target}..."));
                 }
             }
-            "noolith.loadlevel" => {
-                let mut parts = rest.split_whitespace();
-                match (parts.next(), parts.next()) {
-                    (Some(g), Some(l)) => {
-                        effects.push(ConsoleEffect::LoadLevel(choice(g, l, &shell.data_root)));
-                    }
-                    (Some(l), None) if active_choice.is_some() => {
-                        if let Some(cur) = active_choice {
-                            effects.push(ConsoleEffect::LoadLevel(LevelChoice {
-                                game: cur.game.clone(),
-                                game_dir: cur.game_dir.clone(),
-                                level: l.to_owned(),
-                            }));
-                        }
-                    }
-                    _ => self.log(ConsoleTone::Warn, "usage: noolith.LoadLevel <game> <level>"),
+            "noolith.loadlevel" => match (parsed.args.first(), parsed.args.get(1)) {
+                (Some(g), Some(l)) => {
+                    effects.push(ConsoleEffect::LoadLevel(choice(g, l, &shell.data_root)));
                 }
+                (Some(l), None) => {
+                    if let Some((cur_game, cur_dir)) = active_game_info() {
+                        effects.push(ConsoleEffect::LoadLevel(LevelChoice {
+                            game: cur_game,
+                            game_dir: cur_dir,
+                            level: l.to_ascii_lowercase(),
+                        }));
+                    } else {
+                        self.log(
+                            ConsoleTone::Warn,
+                            "Usage: noolith.LoadLevel <game> <level> (no game is open yet)",
+                        );
+                    }
+                }
+                _ => self.log(ConsoleTone::Warn, "Usage: noolith.LoadLevel [game] <level>"),
+            },
+            "noolith.fly" => {
+                let want = parsed.args.first().map(|a| {
+                    a != "0" && !a.eq_ignore_ascii_case("off") && !a.eq_ignore_ascii_case("false")
+                });
+                effects.push(ConsoleEffect::SetFly(want));
             }
+            "noolith.noclip" => {
+                let want = parsed.args.first().map(|a| {
+                    a != "0" && !a.eq_ignore_ascii_case("off") && !a.eq_ignore_ascii_case("false")
+                });
+                effects.push(ConsoleEffect::SetNoclip(want));
+            }
+            "noolith.goto" => match parse_goto(&parsed.args) {
+                Some(target) => {
+                    let angles = match (target.yaw_deg, target.pitch_deg) {
+                        (Some(y), Some(p)) => Some((y, p)),
+                        (Some(y), None) => Some((y, 0.0)),
+                        _ => None,
+                    };
+                    effects.push(ConsoleEffect::TeleportCamera(target.position, angles));
+                }
+                None => {
+                    if parsed.args.is_empty() {
+                        effects.push(ConsoleEffect::ShowPosition);
+                    } else {
+                        self.log(
+                            ConsoleTone::Warn,
+                            "Usage: noolith.Goto <x> <y> <z> [yaw] [pitch]",
+                        );
+                    }
+                }
+            },
             "noolith.later" => match parse_later(rest) {
-                Ok((secs, inner)) => self.queue_later(secs, inner),
+                Ok((secs, inner)) => {
+                    self.queue_later(secs, inner.clone());
+                    self.log(
+                        ConsoleTone::Info,
+                        format!("Noolith: in {secs:.1} s -> {inner}"),
+                    );
+                }
                 Err(err) => self.log(ConsoleTone::Warn, err),
             },
             "noolith.endplay" => {
                 let args = parse_end_play(&parsed.args);
-                self.end_play = Some((args.delay, args.quit));
+                if args.delay <= 0.0 {
+                    effects.push(if args.quit {
+                        ConsoleEffect::QuitApp
+                    } else {
+                        ConsoleEffect::ReturnToMenu
+                    });
+                } else {
+                    self.end_play = Some((args.delay, args.quit));
+                    let action = if args.quit { "quitting" } else { "ending play" };
+                    self.log(
+                        ConsoleTone::Info,
+                        format!("Noolith: {action} in {:.1} s", args.delay),
+                    );
+                }
             }
             "noolith.shot" => {
                 let args = parse_shot(&parsed.args);
-                let filename = args.name.map_or_else(
-                    || PathBuf::from("Screenshots/shot.png"),
-                    |s| {
-                        if s.ends_with(".png") {
-                            PathBuf::from(s)
+                let filename = match args.name {
+                    Some(name) => {
+                        let p = PathBuf::from(&name);
+                        if p.extension().is_some() {
+                            if p.parent().is_some_and(|d| !d.as_os_str().is_empty()) {
+                                p
+                            } else {
+                                PathBuf::from("Screenshots").join(p)
+                            }
                         } else {
-                            PathBuf::from(format!("Screenshots/{s}.png"))
+                            PathBuf::from("Screenshots").join(format!("{name}.png"))
                         }
-                    },
-                );
+                    }
+                    None => {
+                        let stamp = std::time::SystemTime::now()
+                            .duration_since(std::time::UNIX_EPOCH)
+                            .map_or(0, |d| d.as_secs());
+                        let prefix = active_choice.map_or_else(
+                            || "menu".to_owned(),
+                            |c| format!("{}_{}", c.game, c.level),
+                        );
+                        PathBuf::from("Screenshots").join(format!("{prefix}_{stamp}.png"))
+                    }
+                };
                 shots.enqueue(filename.clone(), args.delay, false);
                 self.log(
                     ConsoleTone::Info,
-                    format!("Queued screenshot {}", filename.display()),
+                    format!("Noolith: screenshot -> {}", filename.display()),
                 );
             }
             "noolith.test" => match parse_test_args(&parsed.args) {
@@ -416,40 +690,38 @@ impl ConsoleState {
                     }
                     Err(err) => {
                         log_warn!("Noolith: {err}");
-                        self.log(ConsoleTone::Warn, err);
+                        self.log(ConsoleTone::Warn, format!("Noolith: {err}"));
                     }
                 },
                 Err(err) => self.log(ConsoleTone::Warn, err),
             },
-            "noolith.goto" => match noolith_game::console::parse_goto(&parsed.args) {
-                Some(target) => {
-                    let angles = match (target.yaw_deg, target.pitch_deg) {
-                        (Some(y), Some(p)) => Some((y, p)),
-                        (Some(y), None) => Some((y, 0.0)),
-                        _ => None,
-                    };
-                    effects.push(ConsoleEffect::TeleportCamera(target.position, angles));
-                }
-                None => self.log(
-                    ConsoleTone::Warn,
-                    "usage: noolith.Goto <x> <y> <z> [yaw] [pitch]",
-                ),
-            },
             "noolith.showtexture" => {
-                if rest.is_empty() || rest.eq_ignore_ascii_case("off") {
+                let clear = parsed.args.is_empty()
+                    || parsed.args[0].eq_ignore_ascii_case("off")
+                    || parsed.args[0].eq_ignore_ascii_case("none")
+                    || parsed.args[0] == "0";
+                if clear {
                     self.shown_texture = None;
                     return;
                 }
-                let Some(cur) = active_choice else {
-                    self.log(ConsoleTone::Warn, "Load a level or game first.");
+                let Some((_, game_dir)) = active_game_info() else {
+                    self.log(
+                        ConsoleTone::Warn,
+                        "noolith.ShowTexture needs an active game or loaded level.",
+                    );
                     return;
                 };
-                let tex_arg = parsed.args.first().map_or(rest, String::as_str);
-                let Some(key) = texture_key(tex_arg) else {
-                    self.log(ConsoleTone::Warn, "Invalid texture name.");
+                let Some((label, path)) = resolve_ntex_path(&game_dir, &parsed.args[0]) else {
+                    self.log(
+                        ConsoleTone::Warn,
+                        "Usage: noolith.ShowTexture <path> [alpha]",
+                    );
                     return;
                 };
-                let path = cur.game_dir.join(format!("{key}.ntex"));
+                let alpha = parsed
+                    .args
+                    .get(1)
+                    .is_some_and(|a| a.eq_ignore_ascii_case("alpha") || a == "1");
                 match std::fs::read(&path)
                     .map_err(|e| e.to_string())
                     .and_then(|b| decode_ntex(&b).map_err(|e| e.to_string()))
@@ -460,47 +732,91 @@ impl ConsoleState {
                             .as_chunks::<4>()
                             .0
                             .iter()
-                            .flat_map(|p| [p[2], p[1], p[0], p[3]])
+                            .flat_map(|p| [p[2], p[1], p[0], if alpha { p[3] } else { 255 }])
                             .collect();
                         let tex_id =
                             assets.register_rgba8_texture(decoded.width, decoded.height, rgba);
                         let msg = format!(
-                            "{key}: {}x{} ({:?})",
-                            decoded.width, decoded.height, decoded.role
+                            "Noolith: showing {label} ({}x{}{})",
+                            decoded.width,
+                            decoded.height,
+                            if alpha { ", alpha" } else { "" }
                         );
                         self.shown_texture = Some(ShownTexture {
-                            label: msg.clone(),
+                            label,
                             width: decoded.width,
                             height: decoded.height,
+                            alpha,
                             texture_id: tex_id,
                         });
                         self.log(ConsoleTone::Info, msg);
                     }
-                    Err(err) => self.log(ConsoleTone::Warn, format!("{}: {err}", path.display())),
+                    Err(err) => self.log(
+                        ConsoleTone::Warn,
+                        format!("Texture {}: {err}", path.display()),
+                    ),
                 }
             }
             "noolith.hidetexture" => self.shown_texture = None,
             "noolith.testtextures" | "noolith.audittextures" => {
-                let Some(cur) = active_choice else {
-                    self.log(ConsoleTone::Warn, "Load a level or game first.");
+                let Some((_, game_dir)) = active_game_info() else {
+                    self.log(
+                        ConsoleTone::Warn,
+                        "noolith.TestTextures needs an active game or loaded level.",
+                    );
                     return;
                 };
-                let audit = audit_textures(&cur.game_dir, rest, Some(&shell.progress));
-                let msg = format!("Textures: {}", audit.summary());
-                log_info!("Noolith: {msg}");
-                self.log(ConsoleTone::Info, msg);
+                let filter = parsed.args.first().map_or("", String::as_str);
+                let audit = audit_textures(&game_dir, filter, Some(&shell.progress));
+                if audit.loaded == 0 && audit.failed == 0 && audit.skipped == 0 {
+                    self.log(
+                        ConsoleTone::Warn,
+                        format!("No matching .ntex files in {}.", game_dir.display()),
+                    );
+                } else {
+                    let tone = if audit.failed > 0 {
+                        ConsoleTone::Warn
+                    } else {
+                        ConsoleTone::Info
+                    };
+                    let msg = format!("Noolith: {}", audit.summary());
+                    log_info!("{msg}");
+                    self.log(tone, msg);
+                }
             }
             "noolith.time" => {
-                effects.push(ConsoleEffect::TimeCommand(rest.to_owned()));
+                effects.push(ConsoleEffect::TimeCommand(
+                    parsed
+                        .args
+                        .first()
+                        .cloned()
+                        .unwrap_or_else(|| rest.to_owned()),
+                ));
             }
             "noolith.weather" => {
-                effects.push(ConsoleEffect::WeatherCommand(rest.to_owned()));
+                effects.push(ConsoleEffect::WeatherCommand(
+                    parsed
+                        .args
+                        .first()
+                        .cloned()
+                        .unwrap_or_else(|| rest.to_owned()),
+                ));
+            }
+            "noolith.playsound" => {
+                if let Some(snd) = parsed.args.first() {
+                    effects.push(ConsoleEffect::PlaySound(snd.clone()));
+                } else {
+                    self.log(ConsoleTone::Warn, "Usage: noolith.PlaySound <path>");
+                }
+            }
+            "noolith.soundenv" => {
+                effects.push(ConsoleEffect::SoundEnv);
             }
             "noolith.spawnmodel" => {
-                if rest.is_empty() {
-                    self.log(ConsoleTone::Warn, "usage: noolith.SpawnModel <path>");
+                if let Some(model) = parsed.args.first() {
+                    effects.push(ConsoleEffect::SpawnStaticModel(model.clone()));
                 } else {
-                    effects.push(ConsoleEffect::SpawnStaticModel(rest.to_owned()));
+                    self.log(ConsoleTone::Warn, "Usage: noolith.SpawnModel <path>");
                 }
             }
             "noolith.spawncharacter" => {
@@ -510,24 +826,84 @@ impl ConsoleState {
                 } else {
                     self.log(
                         ConsoleTone::Warn,
-                        "usage: noolith.SpawnCharacter <model> [motion]",
+                        "Usage: noolith.SpawnCharacter <model> [motion]",
                     );
                 }
             }
             "noolith.playmotion" => {
-                if rest.is_empty() {
-                    self.log(ConsoleTone::Warn, "usage: noolith.PlayMotion <motion>");
+                if let Some(motion) = parsed.args.first() {
+                    effects.push(ConsoleEffect::PlayMotion(motion.clone()));
                 } else {
-                    effects.push(ConsoleEffect::PlayMotion(rest.to_owned()));
+                    self.log(ConsoleTone::Warn, "Usage: noolith.PlayMotion <motion>");
+                }
+            }
+            "noolith.playparticles" => {
+                if let Some(effect) = parsed.args.first() {
+                    effects.push(ConsoleEffect::PlayParticles(effect.clone()));
+                } else {
+                    self.log(ConsoleTone::Warn, "Usage: noolith.PlayParticles <name>");
                 }
             }
             "noolith.clearcache" => {
                 effects.push(ConsoleEffect::ClearRuntimeCache);
             }
+            "noolith.lua" => {
+                if rest.is_empty() {
+                    self.log(ConsoleTone::Warn, "Usage: noolith.Lua <code>");
+                } else {
+                    effects.push(ConsoleEffect::RunLua(rest.to_owned()));
+                }
+            }
+            "noolith.checkscripts" => {
+                let run_top = parsed
+                    .args
+                    .first()
+                    .is_some_and(|a| a.eq_ignore_ascii_case("run"));
+                effects.push(ConsoleEffect::CheckScripts(run_top));
+            }
+            "noolith.scriptreport" => {
+                effects.push(ConsoleEffect::ScriptReport);
+            }
+            "noolith.scriptprofilenow" => {
+                let secs = parsed
+                    .args
+                    .first()
+                    .and_then(|s| s.parse::<f32>().ok())
+                    .filter(|s| s.is_finite())
+                    .map_or(10.0, |s| s.max(1.0));
+                effects.push(ConsoleEffect::ScriptProfileNow(secs));
+            }
+            "noolith.alifereport" => {
+                effects.push(ConsoleEffect::ALifeReport);
+            }
+            "noolith.resetscripts" => {
+                effects.push(ConsoleEffect::ResetScripts);
+            }
+            "noolith.key" => {
+                let Some(raw_key) = parsed.args.first() else {
+                    self.log(ConsoleTone::Warn, "Usage: noolith.Key <key>");
+                    return;
+                };
+                let upper = raw_key.to_ascii_uppercase();
+                let stripped = upper.strip_prefix("DIK_").unwrap_or(&upper);
+                let dik = key_code_from_name(stripped);
+                if dik == 0 {
+                    self.log(ConsoleTone::Warn, format!("Unknown X-Ray key '{raw_key}'."));
+                } else {
+                    effects.push(ConsoleEffect::PressKey(dik));
+                }
+            }
+            "noolith.uiquads" => {
+                effects.push(ConsoleEffect::UiQuads);
+            }
             _ => {
-                let msg = format!("Unknown command: {name}");
-                log_warn!("Noolith: {msg}");
-                self.log(ConsoleTone::Warn, msg);
+                if let Some(ui_cmd) = parse_console_command(raw) {
+                    effects.push(ConsoleEffect::UiCommand(ui_cmd));
+                } else {
+                    let msg = format!("Unknown command '{name}' (type 'help' to list commands).");
+                    log_warn!("Noolith: {msg}");
+                    self.log(ConsoleTone::Warn, msg);
+                }
             }
         }
     }
@@ -589,7 +965,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn console_executes_settings_later_and_tab_completion() {
+    fn console_executes_settings_later_fly_key_and_tab_completion() {
         let mut console = ConsoleState {
             draft: "noolith.LoadT".to_owned(),
             ..ConsoleState::default()
@@ -604,10 +980,13 @@ mod tests {
         let mut assets = EngineAssetStore::default();
 
         console.queue("noolith.Exposure 1.5");
+        console.queue("noolith.Fly on");
+        console.queue("noolith.Key DIK_F5");
         console.queue("noolith.Later 0.5 noolith.Quit");
         let fx0 = console.step(
             0.1,
-            AppState::Menu,
+            AppState::Playing,
+            None,
             None,
             &mut shell,
             &mut menu,
@@ -615,12 +994,19 @@ mod tests {
             &mut seq,
             &mut assets,
         );
-        assert!(fx0.is_empty());
+        assert_eq!(
+            fx0,
+            vec![
+                ConsoleEffect::SetFly(Some(true)),
+                ConsoleEffect::PressKey(key_code_from_name("F5")),
+            ]
+        );
         assert!((shell.settings.get("noolith.Exposure") - 1.5).abs() < 1e-5);
 
         let fx1 = console.step(
             0.6,
-            AppState::Menu,
+            AppState::Playing,
+            None,
             None,
             &mut shell,
             &mut menu,

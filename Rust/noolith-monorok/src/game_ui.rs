@@ -1,0 +1,1095 @@
+//! X-Ray's in-game UI (`1024x768`), HUD, inventory, PDA, talk/trade/search
+//! dialogs, tutorials, `.ogm` Theora videos, saved games, and scripted
+//! `MAIN_MNU` rendered onto Monorok's [`SpriteBatcher`]. Port of
+//! `SNoolithGameUi` & `UNoolithGameUiSubsystem` (`NoolithGameUi.cpp` on
+//! `unreal-last`) and `game_ui/` (on `bevy-last`).
+
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+
+use monorok::EngineContext;
+use monorok::core::{Vec2, Vec3, Vec4};
+use monorok::input::{InputEvent, KeyCode, MouseButton};
+use monorok::ui::Sprite;
+use noolith_data::game::combat::Difficulty;
+use noolith_data::saved_game::{SavedGame, last_saved_game, saved_game_extension};
+use noolith_data::text::lower;
+use noolith_data::ui::core::{
+    BASE_HEIGHT, BASE_WIDTH, DrawQuad, Rect, color_a, color_b, color_g, color_r,
+};
+use noolith_data::video::TheoraVideo;
+use noolith_game::game_ui::{
+    DeathMenuTimer, MenuMusic, USE_REACH, UiCommand, UsableTarget, new_game_level, now_timestamp,
+    saves_dir_for, usable_in_view,
+};
+use noolith_game::games::list_levels;
+use noolith_script::player::PlayerGame;
+
+use crate::environment::LevelEnvironment;
+use crate::game::{GameSession, StartWeapon};
+use crate::keys;
+use crate::people::PeopleState;
+use crate::player::LevelPlayer;
+use crate::scripts::Scripts;
+use crate::shell::Shell;
+use crate::sound::{PlaySound, SoundSystem};
+use crate::{AppState, LevelChoice, log_debug, log_info, log_warn, space, textures};
+
+/// Snapshot of what the game's scripted UI is showing this frame.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct GameUiState {
+    pub menu_active: bool,
+    pub dialog_open: bool,
+    pub captures_input: bool,
+    pub needs_cursor: bool,
+}
+
+/// Restored state of a saved game being loaded into `AppState::Playing`.
+#[derive(Clone, Debug)]
+pub struct LoadedSave {
+    pub feet: Vec3,
+    pub yaw: f32,
+    pub pitch: f32,
+    pub game_time: u64,
+    pub time_of_day: f32,
+    pub weather: String,
+    pub difficulty: i32,
+    pub engine: String,
+}
+
+/// High-level transition action requested by `UiCommand` execution in `main.rs`.
+#[derive(Clone, Debug)]
+pub enum GameUiTransition {
+    LoadLevel {
+        choice: LevelChoice,
+        loaded_save: Option<LoadedSave>,
+    },
+    ReturnToLauncher,
+}
+
+struct VideoEntry {
+    video: TheoraVideo,
+    start_secs: f64,
+    shown_secs: f64,
+}
+
+struct CachedUiTexture {
+    id: u32,
+    size: [f32; 2],
+    video: Option<VideoEntry>,
+}
+
+/// Caches `.ntex` UI atlases, `$white`, and `.ogm` `TheoraVideo` frames in
+/// `EngineAssetStore`.
+#[derive(Default)]
+pub struct UiTextureCache {
+    game_dir: Option<PathBuf>,
+    white_id: Option<u32>,
+    entries: HashMap<String, Option<CachedUiTexture>>,
+}
+
+impl UiTextureCache {
+    pub fn clear(&mut self) {
+        self.entries.clear();
+    }
+
+    pub fn set_game_dir(&mut self, dir: Option<&Path>) {
+        if self.game_dir.as_deref() == dir {
+            return;
+        }
+        self.game_dir = dir.map(Path::to_path_buf);
+        self.entries.clear();
+    }
+
+    fn ensure_white(&mut self, ctx: &mut EngineContext) -> (u32, [f32; 2]) {
+        let id = *self.white_id.get_or_insert_with(|| {
+            ctx.assets
+                .register_rgba8_texture(1, 1, vec![255, 255, 255, 255])
+        });
+        (id, [1.0, 1.0])
+    }
+
+    fn resolve(
+        &mut self,
+        name: &str,
+        now_secs: f64,
+        tutorial_video: Option<&str>,
+        updated_videos: &mut HashSet<String>,
+        ctx: &mut EngineContext,
+    ) -> Option<(u32, [f32; 2])> {
+        if name.is_empty() || name == "$white" {
+            return Some(self.ensure_white(ctx));
+        }
+        if !self.entries.contains_key(name) {
+            let loaded = self
+                .game_dir
+                .as_deref()
+                .and_then(|dir| load_ui_texture(dir, name, now_secs, ctx));
+            self.entries.insert(name.to_owned(), loaded);
+        }
+        let entry = self.entries.get_mut(name)?.as_mut()?;
+        if let Some(ref mut vid) = entry.video
+            && updated_videos.insert(name.to_owned())
+        {
+            if now_secs - vid.shown_secs > 0.5 {
+                vid.start_secs += now_secs - vid.shown_secs;
+            }
+            vid.shown_secs = now_secs;
+            let time_ms = ((now_secs - vid.start_secs).max(0.0) * 1000.0) as u32;
+            let looped = tutorial_video != Some(name);
+            if vid.video.update(time_ms, looped) {
+                let w = vid.video.surface_width().max(1) as u32;
+                let h = vid.video.surface_height().max(1) as u32;
+                let rgba = bgra_to_rgba(vid.video.bgra());
+                entry.id = ctx.assets.register_rgba8_texture(w, h, rgba);
+            }
+        }
+        Some((entry.id, entry.size))
+    }
+}
+
+fn bgra_to_rgba(bgra: &[u8]) -> Vec<u8> {
+    bgra.as_chunks::<4>()
+        .0
+        .iter()
+        .flat_map(|p| [p[2], p[1], p[0], p[3]])
+        .collect()
+}
+
+fn load_ui_texture(
+    game_dir: &Path,
+    texture: &str,
+    now_secs: f64,
+    ctx: &mut EngineContext,
+) -> Option<CachedUiTexture> {
+    let key = lower(&texture.replace('\\', "/"));
+    let key = key.trim_start_matches('/');
+    if key.is_empty() {
+        return None;
+    }
+    let base = game_dir.join("textures").join(key);
+    let ogm = base.with_extension("ogm");
+    if TheoraVideo::supported()
+        && let Ok(bytes) = std::fs::read(&ogm)
+    {
+        let mut video = TheoraVideo::new();
+        if video.open(&bytes).is_ok() {
+            let alpha_path = game_dir.join("textures").join(format!("{key}#alpha.ogm"));
+            if let Ok(alpha) = std::fs::read(alpha_path) {
+                video.open_alpha(&alpha);
+            }
+            let w = video.surface_width().max(1) as u32;
+            let h = video.surface_height().max(1) as u32;
+            let id = ctx
+                .assets
+                .register_rgba8_texture(w, h, bgra_to_rgba(video.bgra()));
+            return Some(CachedUiTexture {
+                id,
+                size: [w as f32, h as f32],
+                video: Some(VideoEntry {
+                    video,
+                    start_secs: now_secs,
+                    shown_secs: now_secs,
+                }),
+            });
+        }
+    }
+
+    let ntex_path = base.with_extension("ntex");
+    let bytes = std::fs::read(&ntex_path).ok()?;
+    let decoded = textures::decode_ntex_to_rgba8(&bytes, 4096)?;
+    let id = ctx
+        .assets
+        .register_rgba8_texture(decoded.width, decoded.height, decoded.rgba8);
+    Some(CachedUiTexture {
+        id,
+        size: [decoded.width as f32, decoded.height as f32],
+        video: None,
+    })
+}
+
+/// Clips `quad` in `1024x768` UI space against `quad.scissor` (when
+/// `quad.clipped` is set), interpolates its UVs, and converts into a Monorok
+/// [`Sprite`] scaled to `viewport`.
+#[must_use]
+pub fn quad_to_sprite(
+    quad: &DrawQuad,
+    texture_id: u32,
+    tex_size: [f32; 2],
+    viewport: (u32, u32),
+    layer: u8,
+    z_order: i16,
+) -> Option<Sprite> {
+    let tex_w = tex_size[0].max(1.0);
+    let tex_h = tex_size[1].max(1.0);
+    let (mut u1, mut u2) = if quad.texels.x1 < 0.0 || quad.texels.x2 < 0.0 {
+        if quad.texels.x1 < quad.texels.x2 {
+            (1.0, 0.0)
+        } else {
+            (0.0, 1.0)
+        }
+    } else {
+        (quad.texels.x1 / tex_w, quad.texels.x2 / tex_w)
+    };
+    let (mut v1, mut v2) = if quad.texels.y1 < 0.0 || quad.texels.y2 < 0.0 {
+        if quad.texels.y1 < quad.texels.y2 {
+            (1.0, 0.0)
+        } else {
+            (0.0, 1.0)
+        }
+    } else {
+        (quad.texels.y1 / tex_h, quad.texels.y2 / tex_h)
+    };
+
+    let mut sx1 = quad.screen.x1;
+    let mut sy1 = quad.screen.y1;
+    let mut sx2 = quad.screen.x2;
+    let mut sy2 = quad.screen.y2;
+    let w = sx2 - sx1;
+    let h = sy2 - sy1;
+    if w <= 1e-3 || h <= 1e-3 {
+        return None;
+    }
+
+    if quad.clipped {
+        let sc: Rect = quad.scissor;
+        if sc.x2 <= sc.x1 || sc.y2 <= sc.y1 {
+            return None;
+        }
+        let cx1 = sx1.max(sc.x1);
+        let cy1 = sy1.max(sc.y1);
+        let cx2 = sx2.min(sc.x2);
+        let cy2 = sy2.min(sc.y2);
+        if cx2 <= cx1 || cy2 <= cy1 {
+            return None;
+        }
+        let tx1 = (cx1 - sx1) / w;
+        let tx2 = (cx2 - sx1) / w;
+        let ty1 = (cy1 - sy1) / h;
+        let ty2 = (cy2 - sy1) / h;
+        let du = u2 - u1;
+        let dv = v2 - v1;
+        u2 = u1 + du * tx2;
+        u1 += du * tx1;
+        v2 = v1 + dv * ty2;
+        v1 += dv * ty1;
+        sx1 = cx1;
+        sy1 = cy1;
+        sx2 = cx2;
+        sy2 = cy2;
+    }
+
+    let scale_x = (viewport.0.max(1) as f32) / BASE_WIDTH;
+    let scale_y = (viewport.1.max(1) as f32) / BASE_HEIGHT;
+    let tint = Vec4::new(
+        f32::from(color_r(quad.color) as u8) / 255.0,
+        f32::from(color_g(quad.color) as u8) / 255.0,
+        f32::from(color_b(quad.color) as u8) / 255.0,
+        f32::from(color_a(quad.color) as u8) / 255.0,
+    );
+    if tint.w <= 1e-4 {
+        return None;
+    }
+
+    Some(Sprite {
+        position: Vec2::new(sx1 * scale_x, sy1 * scale_y),
+        size: Vec2::new((sx2 - sx1) * scale_x, (sy2 - sy1) * scale_y),
+        uv_min: Vec2::new(u1, v1),
+        uv_max: Vec2::new(u2, v2),
+        tint,
+        layer: i16::from(layer),
+        z_order: i32::from(z_order),
+        atlas_texture_id: texture_id,
+    })
+}
+
+#[must_use]
+pub fn sanitize_save_name(raw: &str, ext: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    let stripped = if trimmed.len() > ext.len()
+        && trimmed.is_char_boundary(trimmed.len() - ext.len())
+        && trimmed[trimmed.len() - ext.len()..].eq_ignore_ascii_case(ext)
+    {
+        trimmed[..trimmed.len() - ext.len()].trim()
+    } else {
+        trimmed
+    };
+    if stripped.is_empty()
+        || stripped == "."
+        || stripped == ".."
+        || stripped.contains('/')
+        || stripped.contains('\\')
+    {
+        return None;
+    }
+    let cleaned: String = stripped
+        .chars()
+        .map(|c| {
+            if matches!(c, '<' | '>' | ':' | '"' | '|' | '?' | '*') || c.is_control() {
+                '_'
+            } else {
+                c
+            }
+        })
+        .collect();
+    let cleaned = cleaned.trim_end_matches(['.', ' ']).trim();
+    if cleaned.is_empty() || cleaned == "." || cleaned == ".." {
+        None
+    } else {
+        Some(cleaned.to_owned())
+    }
+}
+
+fn difficulty_from_id(id: i32) -> Difficulty {
+    match id.clamp(0, 3) {
+        0 => Difficulty::Novice,
+        1 => Difficulty::Stalker,
+        2 => Difficulty::Veteran,
+        _ => Difficulty::Master,
+    }
+}
+
+fn current_context_info(
+    scripts: Option<&Scripts>,
+    active_choice: Option<&LevelChoice>,
+    shell: &Shell,
+) -> Option<(String, PathBuf, PathBuf)> {
+    if let Some(sc) = scripts {
+        return Some((
+            sc.game().to_owned(),
+            sc.game_dir().to_path_buf(),
+            sc.saves_dir().to_path_buf(),
+        ));
+    }
+    let ch = active_choice?;
+    let saves = saves_dir_for(shell.settings_path(), &ch.game_dir, &ch.game);
+    Some((ch.game.clone(), ch.game_dir.clone(), saves))
+}
+
+/// Persistent coordinator for X-Ray's scripted UI, main-menu music, death menu
+/// timer, and saved games.
+#[derive(Default)]
+pub struct GameUiManager {
+    pub state: GameUiState,
+    pub paused: bool,
+    pub textures: UiTextureCache,
+    pub queued_commands: Vec<UiCommand>,
+    held_keys: BTreeSet<i32>,
+    prev_mouse: BTreeSet<MouseButton>,
+    prev_keys: BTreeSet<KeyCode>,
+    music: MenuMusic,
+    music_end_secs: Option<f64>,
+    death: DeathMenuTimer,
+}
+
+impl GameUiManager {
+    pub fn reset_on_state_exit(&mut self, sound_sys: &SoundSystem, ctx: &mut EngineContext) {
+        if self.music_end_secs.take().is_some() {
+            sound_sys.stop_menu_music(ctx);
+        }
+        self.music.reset();
+        self.held_keys.clear();
+        self.prev_mouse.clear();
+        self.prev_keys.clear();
+        self.death.reset();
+        self.state = GameUiState::default();
+        self.paused = false;
+    }
+
+    /// Formats a grouped summary of active UI quads (`noolith.UiQuads`).
+    #[must_use]
+    pub fn describe_quads(scripts: Option<&Scripts>) -> Vec<String> {
+        let Some(sc) = scripts else {
+            return vec!["UI quads: 0 (no active UI context)".to_owned()];
+        };
+        let core = sc.engine.core();
+        if !core.has_ui_context() {
+            return vec!["UI quads: 0 (no active UI context)".to_owned()];
+        }
+        let ui_ctx = core.ui_context();
+        let quads = &ui_ctx.borrow().draw.quads;
+        let mut by_tex: BTreeMap<String, usize> = BTreeMap::new();
+        for q in quads {
+            let tex = if q.texture.is_empty() {
+                "$white".to_owned()
+            } else {
+                q.texture.clone()
+            };
+            *by_tex.entry(tex).or_default() += 1;
+        }
+        let mut out = vec![format!(
+            "UI quads: {} across {} textures",
+            quads.len(),
+            by_tex.len()
+        )];
+        for (tex, count) in by_tex {
+            out.push(format!("  {count:>5}  {tex}"));
+        }
+        out
+    }
+
+    #[must_use]
+    pub fn target_looked_at(
+        player: &LevelPlayer,
+        people: Option<&PeopleState>,
+        scripts: &Scripts,
+    ) -> u16 {
+        if player.rules.waiting || scripts.engine.alife().is_none() {
+            return 0xFFFF;
+        }
+        let eye = space::xray_position(player.eye());
+        let view = player.rules.view();
+        let creatures = people
+            .map(PeopleState::usable_targets)
+            .unwrap_or_default()
+            .into_iter();
+        let props = scripts
+            .engine
+            .usable_level_objects()
+            .into_iter()
+            .map(|(id, position)| UsableTarget {
+                id,
+                position,
+                creature: false,
+            });
+        usable_in_view(eye, view, USE_REACH, creatures.chain(props))
+    }
+
+    /// Lets `kUSE` talk to a stalker, search a corpse/stash, or use a scripted
+    /// object before `LevelItems` consumes it for floor pickup.
+    pub fn try_use_target(
+        player_game: &PlayerGame,
+        scripts: Option<&Scripts>,
+        people: Option<&PeopleState>,
+        player: &LevelPlayer,
+    ) {
+        let Some(sc) = scripts else {
+            return;
+        };
+        if !player_game.peek_use_request() || player_game.actor_status().dead {
+            return;
+        }
+        let looked_at = Self::target_looked_at(player, people, sc);
+        if looked_at == 0xFFFF {
+            return;
+        }
+        let core = sc.engine.core();
+        if core.start_talk(looked_at) || core.start_search(looked_at) || core.use_object(looked_at)
+        {
+            player_game.take_use_request();
+        }
+    }
+
+    /// Feeds input, steps `core.ui_frame`, updates menu music & UI sounds, and
+    /// emits `1024x768` quads into `ctx.sprite_batcher`.
+    #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+    pub fn step_and_draw(
+        &mut self,
+        dt: f32,
+        now_secs: f64,
+        app_state: AppState,
+        game_menu_open: bool,
+        console_open: bool,
+        unattended: bool,
+        events: &[InputEvent],
+        viewport: (u32, u32),
+        shell: &Shell,
+        player_game: Option<&Rc<PlayerGame>>,
+        scripts: Option<&Scripts>,
+        player: Option<&LevelPlayer>,
+        people: Option<&PeopleState>,
+        sound_sys: &mut SoundSystem,
+        ctx: &mut EngineContext,
+    ) {
+        let in_playing = app_state == AppState::Playing;
+        let Some(sc) = scripts else {
+            self.paused = in_playing && game_menu_open;
+            if self.music_end_secs.take().is_some() {
+                sound_sys.stop_menu_music(ctx);
+            }
+            self.held_keys.clear();
+            self.state = GameUiState::default();
+            return;
+        };
+
+        let core = sc.engine.core();
+        self.textures.set_game_dir(Some(sc.game_dir()));
+
+        if let Some(pg) = player_game
+            && core.is_game_ui_active() != in_playing
+        {
+            pg.set_game_ui_active(core, in_playing);
+        }
+
+        let mut menu_active = core.is_main_menu_active();
+        if in_playing && let Some(pg) = player_game {
+            let status = pg.actor_status();
+            if self.death.update(status.dead, menu_active, dt) {
+                pg.release_weapon(Some(core));
+                core.execute_console("main_menu on");
+                menu_active = core.is_main_menu_active();
+            }
+            if !menu_active
+                && !status.dead
+                && let Some(lp) = player
+            {
+                let looked = Self::target_looked_at(lp, people, sc);
+                pg.show_use_tip(core, looked);
+            }
+        }
+
+        if !in_playing && !menu_active {
+            if self.music_end_secs.take().is_some() {
+                sound_sys.stop_menu_music(ctx);
+            }
+            self.music.reset();
+            self.held_keys.clear();
+            self.state = GameUiState::default();
+            return;
+        }
+
+        let dialog_open = in_playing && !menu_active && PlayerGame::is_game_dialog_open(core);
+        let captures_input = menu_active || dialog_open;
+
+        let cur_mouse: BTreeSet<MouseButton> =
+            [MouseButton::Left, MouseButton::Right, MouseButton::Middle]
+                .into_iter()
+                .filter(|&b| ctx.is_mouse_down(b))
+                .collect();
+        let cur_keys: BTreeSet<KeyCode> = [
+            KeyCode::Escape,
+            KeyCode::Space,
+            KeyCode::ShiftLeft,
+            KeyCode::ControlLeft,
+            KeyCode::KeyW,
+            KeyCode::KeyA,
+            KeyCode::KeyS,
+            KeyCode::KeyD,
+            KeyCode::KeyE,
+            KeyCode::KeyF,
+            KeyCode::KeyQ,
+        ]
+        .into_iter()
+        .filter(|&k| ctx.is_key_down(k))
+        .collect();
+
+        if !game_menu_open && !console_open && !unattended {
+            let (cx, cy) = ctx.cursor_position_px();
+            let (vw, vh) = (viewport.0.max(1) as f32, viewport.1.max(1) as f32);
+            let ux = cx * BASE_WIDTH / vw;
+            let uy = cy * BASE_HEIGHT / vh;
+            core.ui_mouse_move(ux, uy);
+
+            if captures_input {
+                for (btn, code) in [
+                    (MouseButton::Left, 0),
+                    (MouseButton::Right, 1),
+                    (MouseButton::Middle, 2),
+                ] {
+                    if cur_mouse.contains(&btn) && !self.prev_mouse.contains(&btn) {
+                        core.ui_mouse_move(ux, uy);
+                        core.ui_mouse_button(code, true);
+                    }
+                    if !cur_mouse.contains(&btn) && self.prev_mouse.contains(&btn) {
+                        core.ui_mouse_move(ux, uy);
+                        core.ui_mouse_button(code, false);
+                    }
+                }
+                let wheel = ctx.scroll_delta();
+                if wheel.abs() > 1e-3 {
+                    core.ui_mouse_wheel(wheel);
+                }
+                for &k in cur_keys.difference(&self.prev_keys) {
+                    let dik = keys::dik_of_key(k);
+                    if dik != 0 {
+                        self.held_keys.insert(dik);
+                        core.ui_key(dik, true);
+                    }
+                }
+                for &k in self.prev_keys.difference(&cur_keys) {
+                    let dik = keys::dik_of_key(k);
+                    if dik != 0 {
+                        self.held_keys.remove(&dik);
+                        core.ui_key(dik, false);
+                    }
+                }
+                for ev in events {
+                    if let InputEvent::TextInput(ch) = *ev {
+                        let dik = keys::dik_of_char(ch);
+                        if dik != 0 {
+                            core.ui_key(dik, true);
+                            core.ui_key(dik, false);
+                        }
+                        if !ch.is_control() {
+                            let mut buf = [0u8; 4];
+                            core.ui_text_input(ch.encode_utf8(&mut buf));
+                        }
+                    }
+                }
+                for &dik in &self.held_keys {
+                    core.ui_key_hold(dik);
+                }
+            } else {
+                self.held_keys.clear();
+                if core.has_active_tutorial() {
+                    for &k in cur_keys.difference(&self.prev_keys) {
+                        let dik = keys::dik_of_key(k);
+                        if dik != 0 {
+                            core.tutorial_key(dik);
+                        }
+                    }
+                    for ev in events {
+                        if let InputEvent::TextInput(ch) = *ev {
+                            let dik = keys::dik_of_char(ch);
+                            if dik != 0 {
+                                core.tutorial_key(dik);
+                            }
+                        }
+                    }
+                }
+            }
+        } else {
+            self.held_keys.clear();
+        }
+        self.prev_mouse = cur_mouse;
+        self.prev_keys = cur_keys;
+
+        let time_ms = (now_secs * 1000.0) as u32;
+        core.ui_frame(time_ms);
+
+        let menu_active = core.is_main_menu_active();
+        let dialog_open = in_playing && !menu_active && PlayerGame::is_game_dialog_open(core);
+        let captures_input = menu_active || dialog_open;
+        let needs_cursor = core.ui_needs_cursor();
+
+        sc.set_paused_by_menu(in_playing && menu_active);
+        self.paused = in_playing && (menu_active || sc.is_script_paused() || game_menu_open);
+
+        if menu_active {
+            self.update_menu_music(sc, shell, now_secs, sound_sys, ctx);
+        } else if self.music_end_secs.take().is_some() {
+            sound_sys.stop_menu_music(ctx);
+            self.music.reset();
+        }
+
+        let listener = ctx.environment.camera_eye;
+        for snd in sc.take_ui_sounds() {
+            let mut req = PlaySound::sfx_2d(snd, 1.0);
+            req.category = crate::sound::SoundCategory::Ui;
+            let _ = sound_sys.play(sc.game_dir(), &req, None, listener, shell, ctx);
+        }
+
+        let tutorial_video = core
+            .tutorial_progress()
+            .map(|(_, video)| video)
+            .filter(|v| !v.is_empty());
+        if core.has_ui_context() {
+            let ui_ctx = core.ui_context();
+            let quads = ui_ctx.borrow().draw.quads.clone();
+            drop(ui_ctx);
+            self.emit_quads(&quads, now_secs, tutorial_video.as_deref(), viewport, ctx);
+        }
+
+        self.state = GameUiState {
+            menu_active,
+            dialog_open,
+            captures_input,
+            needs_cursor,
+        };
+    }
+
+    fn emit_quads(
+        &mut self,
+        quads: &[DrawQuad],
+        now_secs: f64,
+        tutorial_video: Option<&str>,
+        viewport: (u32, u32),
+        ctx: &mut EngineContext,
+    ) {
+        let mut updated_videos = HashSet::new();
+        let mut sprites = Vec::with_capacity(quads.len());
+        for (idx, quad) in quads.iter().enumerate() {
+            let Some((tex_id, tex_size)) = self.textures.resolve(
+                &quad.texture,
+                now_secs,
+                tutorial_video,
+                &mut updated_videos,
+                ctx,
+            ) else {
+                continue;
+            };
+            let z = (idx.min(i16::MAX as usize)) as i16;
+            if let Some(sp) = quad_to_sprite(quad, tex_id, tex_size, viewport, 4, z) {
+                sprites.push(sp);
+            }
+        }
+        for sp in sprites {
+            ctx.sprite_batcher.push(sp);
+        }
+    }
+
+    fn update_menu_music(
+        &mut self,
+        scripts: &Scripts,
+        shell: &Shell,
+        now_secs: f64,
+        sound_sys: &mut SoundSystem,
+        ctx: &mut EngineContext,
+    ) {
+        if let Some(end_at) = self.music_end_secs {
+            if now_secs < end_at {
+                return;
+            }
+            self.music_end_secs = None;
+        }
+        if self.music.is_exhausted() {
+            return;
+        }
+        let (tracks, random) = scripts.engine.menu_music();
+        if tracks.is_empty() {
+            return;
+        }
+        let vol = shell.settings.get("noolith.MusicVolume");
+        if vol <= 0.0 {
+            return;
+        }
+        for _ in 0..tracks.len() {
+            let Some(track) = self.music.next_track(&tracks, random) else {
+                return;
+            };
+            if let Some(dur) = sound_sys.play_menu_music(scripts.game_dir(), track, vol, ctx) {
+                self.music_end_secs = Some(now_secs + dur.max(1.0));
+                return;
+            }
+        }
+        self.music.mark_missing();
+    }
+
+    /// Drains and executes pending `UiCommand`s (`start`, `save`, `load`,
+    /// `load_last_save`, `quit`), returning an optional state transition.
+    #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+    pub fn run_pending_commands(
+        &mut self,
+        app_state: AppState,
+        active_choice: Option<&LevelChoice>,
+        shell: &Shell,
+        start_weapon: StartWeapon,
+        game_session: &mut Option<GameSession>,
+        scripts: &mut Option<Scripts>,
+        player: Option<&LevelPlayer>,
+        env: Option<&LevelEnvironment>,
+        sound_sys: &mut SoundSystem,
+        ctx: &mut EngineContext,
+    ) -> Option<GameUiTransition> {
+        let mut pending = Vec::new();
+        if let Some(sc) = scripts.as_ref() {
+            pending.extend(sc.take_commands());
+        }
+        pending.append(&mut self.queued_commands);
+        if pending.is_empty() {
+            return None;
+        }
+
+        let mut transition = None;
+        for cmd in pending {
+            match cmd {
+                UiCommand::Ignored => {}
+                UiCommand::NewGame => {
+                    let Some((game, game_dir, _)) =
+                        current_context_info(scripts.as_ref(), active_choice, shell)
+                    else {
+                        continue;
+                    };
+                    let mut lvl = new_game_level(&game).to_owned();
+                    if !game_dir.join("levels").join(&lvl).exists()
+                        && let Some((_, first)) = list_levels(&shell.data_root)
+                            .into_iter()
+                            .find(|(g, _)| *g == game)
+                    {
+                        lvl = first;
+                    }
+                    let diff = scripts.as_ref().map(|s| s.engine.game_difficulty());
+                    if let Some(sc) = scripts.take() {
+                        sc.shutdown(sound_sys, ctx);
+                    }
+                    if self.music_end_secs.take().is_some() {
+                        sound_sys.stop_menu_music(ctx);
+                    }
+                    let sess = match game_session.take() {
+                        Some(s) if s.matches_dir(&game_dir) => s,
+                        _ => GameSession::open(&game_dir, start_weapon),
+                    };
+                    if let Some(d) = diff {
+                        sess.player.set_difficulty(difficulty_from_id(d));
+                    }
+                    sess.player.new_game_actor(None);
+                    *game_session = Some(sess);
+                    self.death.reset();
+                    log_info!("Noolith: starting a new game on {game} / {lvl}");
+                    transition = Some(GameUiTransition::LoadLevel {
+                        choice: LevelChoice {
+                            game,
+                            game_dir,
+                            level: lvl,
+                        },
+                        loaded_save: None,
+                    });
+                }
+                UiCommand::SaveGame(raw_name) => {
+                    if app_state != AppState::Playing {
+                        continue;
+                    }
+                    let (Some((game, _, saves_dir)), Some(ch), Some(lp)) = (
+                        current_context_info(scripts.as_ref(), active_choice, shell),
+                        active_choice,
+                        player,
+                    ) else {
+                        continue;
+                    };
+                    let ext = saved_game_extension(&game);
+                    let Some(name) = sanitize_save_name(&raw_name, ext) else {
+                        continue;
+                    };
+                    let unreal_pos = space::unreal_position(lp.feet());
+                    let (tod, weather) = match env {
+                        Some(e) => (f64::from(e.time()), e.weather_name().to_owned()),
+                        None => (9.0 * 3600.0, String::new()),
+                    };
+                    let (game_time, difficulty, engine_json) = match scripts.as_ref() {
+                        Some(sc) => (
+                            sc.engine.host().game_time(),
+                            sc.engine.game_difficulty(),
+                            sc.engine.save_engine_json(),
+                        ),
+                        None => (
+                            noolith_script::game_time::generate_time(2012, 6, 1, 0, 0, 0, 0)
+                                + (tod * 1000.0) as u64,
+                            1,
+                            String::new(),
+                        ),
+                    };
+                    let (actor_json, actor_hp, world_json) = match game_session.as_ref() {
+                        Some(gs) => (
+                            gs.player.actor_json(),
+                            f64::from(gs.player.actor_status().health),
+                            gs.player.world_json(),
+                        ),
+                        None => (String::new(), 1.0, String::new()),
+                    };
+                    let saved = SavedGame {
+                        version: if engine_json.is_empty() { 1 } else { 2 },
+                        game: ch.game.clone(),
+                        level: ch.level.clone(),
+                        position: [
+                            f64::from(unreal_pos[0]),
+                            f64::from(unreal_pos[1]),
+                            f64::from(unreal_pos[2]),
+                        ],
+                        yaw: f64::from(lp.rules.yaw.to_degrees()),
+                        pitch: f64::from(lp.rules.pitch.to_degrees()),
+                        game_time,
+                        time_of_day: tod,
+                        weather,
+                        difficulty,
+                        actor_health: actor_hp,
+                        real_time: now_timestamp(),
+                        actor: actor_json,
+                        world: world_json,
+                        engine: engine_json,
+                    };
+                    if let Err(err) = std::fs::create_dir_all(&saves_dir) {
+                        log_warn!("Noolith: can't create {}: {err}", saves_dir.display());
+                        continue;
+                    }
+                    let path = saves_dir.join(format!("{name}{ext}"));
+                    if saved.write(&path) {
+                        log_info!("Noolith: saved {name} ({})", ch.level);
+                    } else {
+                        shell.report(&format!("Noolith: couldn't write save {name}."), true);
+                    }
+                }
+                UiCommand::LoadGame(raw_name) => {
+                    let Some((game, game_dir, saves_dir)) =
+                        current_context_info(scripts.as_ref(), active_choice, shell)
+                    else {
+                        continue;
+                    };
+                    if let Some(tr) = self.load_save_by_name(
+                        &game,
+                        &game_dir,
+                        &saves_dir,
+                        &raw_name,
+                        shell,
+                        start_weapon,
+                        game_session,
+                        scripts,
+                        sound_sys,
+                        ctx,
+                    ) {
+                        transition = Some(tr);
+                    }
+                }
+                UiCommand::LoadLastSave => {
+                    let Some((game, game_dir, saves_dir)) =
+                        current_context_info(scripts.as_ref(), active_choice, shell)
+                    else {
+                        continue;
+                    };
+                    let ext = saved_game_extension(&game);
+                    let latest = last_saved_game(&saves_dir, ext);
+                    if latest.is_empty() {
+                        shell.report("Noolith: no saved game to load.", true);
+                    } else if let Some(tr) = self.load_save_by_name(
+                        &game,
+                        &game_dir,
+                        &saves_dir,
+                        &latest,
+                        shell,
+                        start_weapon,
+                        game_session,
+                        scripts,
+                        sound_sys,
+                        ctx,
+                    ) {
+                        transition = Some(tr);
+                    }
+                }
+                UiCommand::QuitToLauncher => {
+                    if self.music_end_secs.take().is_some() {
+                        sound_sys.stop_menu_music(ctx);
+                    }
+                    if app_state == AppState::Playing {
+                        if let Some(sc) = scripts.as_ref() {
+                            sc.engine.activate_main_menu(false);
+                        }
+                        transition = Some(GameUiTransition::ReturnToLauncher);
+                    } else {
+                        if let Some(sc) = scripts.take() {
+                            sc.shutdown(sound_sys, ctx);
+                        }
+                        self.state = GameUiState::default();
+                    }
+                }
+            }
+        }
+        transition
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn load_save_by_name(
+        &mut self,
+        game: &str,
+        game_dir: &Path,
+        saves_dir: &Path,
+        raw_name: &str,
+        shell: &Shell,
+        start_weapon: StartWeapon,
+        game_session: &mut Option<GameSession>,
+        scripts: &mut Option<Scripts>,
+        sound_sys: &mut SoundSystem,
+        ctx: &mut EngineContext,
+    ) -> Option<GameUiTransition> {
+        let ext = saved_game_extension(game);
+        let name = sanitize_save_name(raw_name, ext)?;
+        let path = saves_dir.join(format!("{name}{ext}"));
+        let mut saved = SavedGame::default();
+        if !saved.read(&path) {
+            shell.report(&format!("Noolith: can't read saved game {name}."), true);
+            log_debug!("Noolith: failed reading {}", path.display());
+            return None;
+        }
+        let target_game = if saved.game.is_empty() {
+            game.to_owned()
+        } else {
+            saved.game.clone()
+        };
+        let target_dir = if target_game == game {
+            game_dir.to_path_buf()
+        } else {
+            shell.game_dir(&target_game)
+        };
+        if self.music_end_secs.take().is_some() {
+            sound_sys.stop_menu_music(ctx);
+        }
+        if let Some(sc) = scripts.take() {
+            sc.shutdown(sound_sys, ctx);
+        }
+        let sess = match game_session.take() {
+            Some(s) if s.matches_dir(&target_dir) => s,
+            _ => GameSession::open(&target_dir, start_weapon),
+        };
+        sess.player
+            .set_difficulty(difficulty_from_id(saved.difficulty));
+        if saved.actor.is_empty() {
+            sess.player.new_game_actor(None);
+        } else {
+            sess.player.set_actor_json(None, &saved.actor);
+        }
+        sess.player.set_world_json(&saved.world);
+        sess.player.set_world_level(&saved.level);
+        *game_session = Some(sess);
+
+        let feet = space::position([
+            saved.position[0] as f32,
+            saved.position[1] as f32,
+            saved.position[2] as f32,
+        ]);
+        self.death.reset();
+        log_info!("Noolith: loading {name} ({})", saved.level);
+        Some(GameUiTransition::LoadLevel {
+            choice: LevelChoice {
+                game: target_game,
+                game_dir: target_dir,
+                level: saved.level.clone(),
+            },
+            loaded_save: Some(LoadedSave {
+                feet,
+                yaw: (saved.yaw as f32).to_radians(),
+                pitch: (saved.pitch as f32).to_radians(),
+                game_time: saved.game_time,
+                time_of_day: saved.time_of_day as f32,
+                weather: saved.weather,
+                difficulty: saved.difficulty,
+                engine: saved.engine,
+            }),
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use noolith_data::ui::core::color_argb;
+
+    #[test]
+    fn clipped_draw_quad_crops_position_and_interpolates_uvs() {
+        let quad = DrawQuad {
+            texture: "ui\\atlas".to_owned(),
+            screen: Rect::new(100.0, 200.0, 300.0, 300.0),
+            texels: Rect::new(0.0, 0.0, 128.0, 64.0),
+            color: color_argb(255, 255, 128, 64),
+            clipped: true,
+            scissor: Rect::new(150.0, 200.0, 250.0, 250.0),
+            ..DrawQuad::default()
+        };
+        let sp = quad_to_sprite(&quad, 5, [256.0, 128.0], (1024, 768), 4, 1).expect("visible");
+        assert_eq!(sp.position, Vec2::new(150.0, 200.0));
+        assert_eq!(sp.size, Vec2::new(100.0, 50.0));
+        // Unclipped UVs were [0.0..0.5, 0.0..0.5]; middle 50% horizontally -> [0.125..0.375], top 50% vertically -> [0.0..0.25].
+        assert!((sp.uv_min.x - 0.125).abs() < 1e-5);
+        assert!((sp.uv_max.x - 0.375).abs() < 1e-5);
+        assert!((sp.uv_min.y - 0.0).abs() < 1e-5);
+        assert!((sp.uv_max.y - 0.25).abs() < 1e-5);
+    }
+
+    #[test]
+    fn save_names_strip_extension_and_reject_path_traversal() {
+        assert_eq!(
+            sanitize_save_name(" quicksave.scop ", ".scop").as_deref(),
+            Some("quicksave")
+        );
+        assert_eq!(sanitize_save_name("../bad", ".scop"), None);
+        assert_eq!(sanitize_save_name("..", ".scop"), None);
+    }
+}

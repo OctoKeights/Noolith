@@ -18,18 +18,27 @@ use noolith_data::occlusion::{HomRasterizer, HomTriangle};
 use noolith_game::animation::Animator;
 use noolith_game::lamps::LampSettings;
 use noolith_game::materials::ShininessSettings;
+use noolith_script::player::PlayerGame;
 
+use crate::anomalies::AnomaliesState;
+use crate::bullets::BulletsState;
 use crate::environment::{self, LevelEnvironment, SUN_LUX};
 use crate::grass::LevelGrass;
+use crate::items::LevelItems;
 use crate::lamps;
 use crate::materials::{self, DrawSettings, DrawnLook};
 use crate::models::{self, AnimatedInstance, Placing, RuntimeModels};
+use crate::particles::{LevelParticles, ParticleCache};
+use crate::people::PeopleState;
 use crate::physics::{LevelPhysics, SpawnedPhysicProp};
+use crate::player::LevelPlayer;
 use crate::scene::{
     LevelScene, LoadedStaticModel, Look, ModelScene, PhysicModel, Piece, PlacedItem, PlacedModel,
     PlacedPhysic, Skin, StaticColliderShape,
 };
 use crate::shell::Shell;
+use crate::sound::{LevelSound, SoundSystem};
+use crate::torch::PlayerTorch;
 use crate::{LevelChoice, log_debug, log_info, log_warn, space};
 
 /// World-space AABB tested against [`LevelHom`] each frame.
@@ -199,6 +208,14 @@ pub struct ActiveLevel {
     pub spawned_items: Vec<SpawnedLyingItem>,
     pub physics: LevelPhysics,
     pub runtime_models: RuntimeModels,
+    pub player: LevelPlayer,
+    pub torch: PlayerTorch,
+    pub level_sound: LevelSound,
+    pub level_items: LevelItems,
+    pub people: PeopleState,
+    pub bullets: BulletsState,
+    pub anomalies: AnomaliesState,
+    pub particles: LevelParticles,
     pub zones: Vec<noolith_game::spawn::SpawnZone>,
     pub static_particles: Vec<StaticParticle>,
     pub grass: Option<LevelGrass>,
@@ -209,13 +226,17 @@ pub struct ActiveLevel {
 
 impl ActiveLevel {
     /// Uploads all textures, meshes, materials, lamps, grass, HOM, animated
-    /// models, Jolt physics props, and weather of `scene` into `ctx`.
-    #[allow(clippy::too_many_lines)]
+    /// models, Jolt physics props, player, torch, audio, and weather of `scene`
+    /// into `ctx`.
+    #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
     pub fn spawn_from_scene(
         scene: LevelScene,
         choice: &LevelChoice,
         shell: &Shell,
         start_camera: Option<Transform>,
+        saved_pose: Option<(Vec3, f32, f32)>,
+        start_torch: bool,
+        _particle_cache: &mut ParticleCache,
         ctx: &mut EngineContext,
     ) -> Self {
         for problem in &scene.problems {
@@ -391,24 +412,28 @@ impl ActiveLevel {
         ctx.environment.sun_illuminance_lux = SUN_LUX;
         environment::apply_post_settings(shell, &mut ctx.environment);
 
-        let initial_cam = start_camera.unwrap_or_else(|| {
-            if let Some((feet, yaw)) = scene.player_start {
-                let eye = feet + Vec3::new(0.0, 1.65, 0.0);
-                let fwd = space::xray_direction([yaw.sin(), 0.0, yaw.cos()]);
-                space::transform_looking_to(eye, fwd, Vec3::Y)
-            } else {
-                let centre = (scene.min + scene.max) * 0.5;
-                let size = (scene.max - scene.min).max(Vec3::splat(1.0));
-                let eye = Vec3::new(
-                    centre.x,
-                    scene.max.y + size.y.max(20.0),
-                    centre.z + size.z * 0.25,
-                );
-                space::transform_looking_at(eye, centre, Vec3::Y)
-            }
-        });
-        ctx.environment.camera_eye = initial_cam.position;
-        ctx.environment.camera_target = initial_cam.position + initial_cam.forward();
+        let mut player = LevelPlayer::new(
+            scene.player_start,
+            scene.min,
+            scene.max,
+            start_camera,
+            saved_pose,
+        );
+        let torch = PlayerTorch::load(
+            &choice.game_dir,
+            start_torch,
+            player.rules.yaw,
+            player.rules.pitch,
+        );
+        let level_sound = LevelSound::load(
+            &choice.game_dir,
+            &choice.level,
+            scene.material_library.clone(),
+        );
+        let mut particles = LevelParticles::default();
+        particles.spawn_static_particles(&scene.static_particles);
+
+        let _ = player.sync_camera(0.0, shell, ctx.window_size(), (0.0, 0.0), |_| None, ctx);
 
         log_info!(
             "Noolith: spawned {} ({} pieces, {} animated, {} physics props, {} lamps, {} colliders)",
@@ -450,6 +475,14 @@ impl ActiveLevel {
             spawned_items,
             physics,
             runtime_models: RuntimeModels::default(),
+            player,
+            torch,
+            level_sound,
+            level_items: LevelItems::default(),
+            people: PeopleState::default(),
+            bullets: BulletsState::default(),
+            anomalies: AnomaliesState::default(),
+            particles,
             zones: scene.zones,
             static_particles: scene.static_particles,
             grass,
@@ -457,6 +490,20 @@ impl ActiveLevel {
             environment,
             spawned_settings: settings,
         }
+    }
+
+    /// Links `level.spawn` items into `player_game.world()`, despawning any
+    /// already taken in a loaded save.
+    pub fn register_initial_items(&mut self, player_game: &PlayerGame, ctx: &mut EngineContext) {
+        let initial = std::mem::take(&mut self.spawned_items);
+        self.level_items.register_initial(
+            player_game,
+            initial,
+            &self.physic_models,
+            &self.items,
+            &mut self.physics,
+            ctx,
+        );
     }
 
     /// Spawns a standalone static `.nmesh` model (`noolith.SpawnModel`) at `at`.
@@ -661,7 +708,14 @@ impl ActiveLevel {
 
     /// Despawns all entities belonging to this level when returning to the menu
     /// or switching levels.
-    pub fn despawn_all(mut self, ctx: &mut EngineContext) {
+    pub fn despawn_all(mut self, sound_sys: &mut SoundSystem, ctx: &mut EngineContext) {
+        self.torch.despawn(ctx);
+        self.anomalies.clear(sound_sys, ctx);
+        self.particles.clear(ctx);
+        self.bullets.clear(&mut self.physics, ctx);
+        self.people.clear(&mut self.physics, ctx);
+        self.level_items.clear();
+        sound_sys.stop_all_loops(ctx);
         if let Some(mut grass) = self.grass.take() {
             grass.clear(ctx);
         }

@@ -41,6 +41,21 @@ pub const LAYER_WORLD: u32 = 1 << 0;
 /// Collision layer bit for standalone single-body dynamic props and items.
 pub const LAYER_SINGLE_PROP: u32 = 1 << 1;
 
+/// Packs a [`BodyHandle`] (`GenerationId`) losslessly into a `u64`.
+#[must_use]
+pub const fn pack_body_handle(handle: BodyHandle) -> u64 {
+    ((handle.generation as u64) << 32) | (handle.index as u64)
+}
+
+/// Unpacks a `u64` created by [`pack_body_handle`] back into a [`BodyHandle`].
+#[must_use]
+pub const fn unpack_body_handle(raw: u64) -> BodyHandle {
+    BodyHandle {
+        index: raw as u32,
+        generation: (raw >> 32) as u32,
+    }
+}
+
 /// Assigns a self-excluding collision layer group to a multi-body articulated
 /// `Shell` so adjacent constrained bones never fight each other while still
 /// colliding with the world, single props, and other articulated groups.
@@ -245,6 +260,33 @@ impl LevelPhysics {
     #[must_use]
     pub fn material_of_body(&self, body: BodyHandle) -> Option<usize> {
         self.body_materials.get(&body).copied().flatten()
+    }
+
+    /// Registers a standalone physics body for material lookup and blast-radius
+    /// queries (`items.rs`, `bullets.rs`).
+    pub fn register_body(&mut self, body: BodyHandle, material: Option<usize>) {
+        self.body_materials.entry(body).or_insert(material);
+    }
+
+    /// Returns `(handle, world_position, is_dynamic)` for all active bodies in
+    /// `self` whose center lies within `radius` metres of `center`.
+    #[must_use]
+    pub fn bodies_within_radius(&self, center: Vec3, radius: f32) -> Vec<(BodyHandle, Vec3, bool)> {
+        let r_sq = radius * radius;
+        self.body_materials
+            .keys()
+            .filter_map(|&h| {
+                let b = self.jolt.body(h)?;
+                if b.layers.memberships == 0 {
+                    return None;
+                }
+                ((b.position - center).length_sq() <= r_sq).then_some((
+                    h,
+                    b.position,
+                    b.inv_mass > 0.0,
+                ))
+            })
+            .collect()
     }
 
     /// Hides and disables collision on all bodies & visuals belonging to a

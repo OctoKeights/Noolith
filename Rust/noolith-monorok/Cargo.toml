@@ -11,4 +11,5 @@ build = "build.rs"
 [dependencies]
 noolith-data = { path = "../noolith-data" }
 noolith-game = { path = "../noolith-game" }
+noolith-script = { path = "../noolith-script" }
 monorok = { workspace = true }

@@ -16,11 +16,17 @@
 
 #![forbid(unsafe_code)]
 
+pub mod anomalies;
 pub mod benchmark;
+pub mod bullets;
 pub mod console;
 pub mod environment;
+pub mod game;
 pub mod game_menu;
+pub mod game_ui;
 pub mod grass;
+pub mod hands;
+pub mod items;
 pub mod keys;
 pub mod lamps;
 pub mod level;
@@ -29,16 +35,24 @@ pub mod log;
 pub mod materials;
 pub mod menu;
 pub mod models;
+pub mod particles;
+pub mod people;
 pub mod physics;
+pub mod player;
 pub mod scene;
+pub mod script_effects;
+pub mod scripts;
 pub mod shell;
+pub mod sound;
 pub mod space;
 pub mod test_run;
 pub mod textures;
+pub mod torch;
 pub mod ui;
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
@@ -48,17 +62,25 @@ use monorok::input::{KeyCode, MouseButton};
 use monorok::platform::WindowConfig;
 use monorok::ui::UiNodeId;
 use monorok::{DisplayTonemap, Engine, EngineContext, Game as MonorokGame};
+use noolith_game::games::list_levels;
 use noolith_game::installs::{self, ConvertRequest};
 use noolith_game::settings::{self, setting};
+use noolith_script::exports_world::LevelChange;
 
 use benchmark::{Benchmark, BenchmarkState};
 use console::{ConsoleEffect, ConsoleState, ConsoleTone};
 use environment::parse_time_of_day;
+use game::{GameSession, StartWeapon};
 use game_menu::GameMenu;
+use game_ui::{GameUiManager, GameUiTransition, LoadedSave};
+use hands::HandsState;
 use level::ActiveLevel;
 use loading::LoadingState;
 use menu::MenuState;
+use particles::{ParticleCache, PlayParticles};
+use scripts::Scripts;
 use shell::{Installed, Shell};
+use sound::{PlaySound, SoundSystem};
 use test_run::{DEFAULT_WAIT, PendingShots, TestRun, TestSequence, is_unattended};
 use ui::{UiAction, UiDriver, add_label};
 
@@ -255,30 +277,54 @@ struct NoolithApp {
     state: AppState,
     active_choice: Option<LevelChoice>,
     active_level: Option<ActiveLevel>,
+    sound_sys: SoundSystem,
+    particle_cache: ParticleCache,
+    game_session: Option<GameSession>,
+    scripts: Option<Scripts>,
+    pending_level_change: Option<LevelChange>,
+    pending_loaded_save: Option<LoadedSave>,
+    kept_level_change_for_actor: bool,
+    hands: HandsState,
+    game_ui: GameUiManager,
+    start_weapon: StartWeapon,
+    start_torch: bool,
+    player_input_enabled: bool,
     menu_backdrop_entity: Option<Entity>,
     character_arg: Option<(String, String)>,
     start_camera_arg: Option<Transform>,
-    cam_yaw: f32,
-    cam_pitch: f32,
-    last_cursor: Option<(f32, f32)>,
     elapsed: f32,
     last_escape_down: bool,
 }
 
 impl NoolithApp {
-    fn sync_angles_from_environment(&mut self, ctx: &EngineContext) {
-        let fwd = (ctx.environment.camera_target - ctx.environment.camera_eye).normalize_or_zero();
-        if fwd != Vec3::ZERO {
-            self.cam_pitch = fwd.y.clamp(-0.999, 0.999).asin();
-            self.cam_yaw = (-fwd.x).atan2(-fwd.z);
+    fn teardown_active_level(&mut self, keep_scripts_for_change: bool, ctx: &mut EngineContext) {
+        self.hands.clear(ctx);
+        if let Some(ref mut gs) = self.game_session {
+            gs.leave_level(self.scripts.as_ref());
         }
+        if !keep_scripts_for_change && let Some(sc) = self.scripts.take() {
+            sc.shutdown(&mut self.sound_sys, ctx);
+        }
+        if let Some(prev) = self.active_level.take() {
+            prev.despawn_all(&mut self.sound_sys, ctx);
+        }
+        self.game_ui.reset_on_state_exit(&self.sound_sys, ctx);
+        self.player_input_enabled = true;
     }
 
-    fn enter_loading(&mut self, next_choice: LevelChoice, ctx: &mut EngineContext) {
+    fn enter_loading(
+        &mut self,
+        next_choice: LevelChoice,
+        loaded_save: Option<LoadedSave>,
+        keep_level_change: bool,
+        ctx: &mut EngineContext,
+    ) {
         self.game_menu.open = false;
-        if let Some(prev) = self.active_level.take() {
-            prev.despawn_all(ctx);
+        if !keep_level_change {
+            self.pending_level_change = None;
         }
+        self.pending_loaded_save = loaded_save;
+        self.teardown_active_level(keep_level_change, ctx);
         self.loading
             .start(&next_choice, self.character_arg.clone(), &self.shell);
         self.active_choice = Some(next_choice);
@@ -287,10 +333,10 @@ impl NoolithApp {
 
     fn return_to_menu(&mut self, ctx: &mut EngineContext) {
         self.game_menu.open = false;
+        self.pending_level_change = None;
+        self.pending_loaded_save = None;
         self.loading.clear();
-        if let Some(prev) = self.active_level.take() {
-            prev.despawn_all(ctx);
-        }
+        self.teardown_active_level(false, ctx);
         if let Some(e) = self.menu_backdrop_entity
             && let Some(r) = ctx.world.renderables.get_mut_tracked(e, ctx.world.tick)
         {
@@ -300,7 +346,61 @@ impl NoolithApp {
         self.state = AppState::Menu;
     }
 
-    fn apply_ui_actions(&mut self, actions: Vec<(UiAction, f32)>, ctx: &mut EngineContext) {
+    fn open_game_main_menu(
+        &mut self,
+        game: &str,
+        game_dir: &Path,
+        viewport: (u32, u32),
+        ctx: &mut EngineContext,
+    ) {
+        if self.state != AppState::Menu {
+            self.return_to_menu(ctx);
+        }
+        if let Some(sc) = self.scripts.take() {
+            sc.shutdown(&mut self.sound_sys, ctx);
+        }
+        let need_session = self
+            .game_session
+            .as_ref()
+            .is_none_or(|gs| !gs.matches_dir(game_dir));
+        if need_session {
+            self.game_session = Some(GameSession::open(game_dir, self.start_weapon));
+        }
+        let sound_files = self.sound_sys.files_for(game_dir);
+        let particle_lib = self.particle_cache.get(game_dir);
+        if let Some(sc) = Scripts::open_for_menu(
+            game,
+            game_dir,
+            &self.shell,
+            sound_files,
+            particle_lib,
+            viewport,
+        ) {
+            if let Some(ref gs) = self.game_session {
+                gs.player.actor_for(Some(&sc.engine));
+            }
+            sc.engine.activate_main_menu(true);
+            self.scripts = Some(sc);
+            log_info!(
+                "Noolith: opened main menu for {game} ({})",
+                game_dir.display()
+            );
+        } else {
+            let msg = format!(
+                "Noolith: {game} has no converted scripts in {}",
+                game_dir.display()
+            );
+            self.shell.report(&msg, true);
+            self.console.log(ConsoleTone::Warn, msg);
+        }
+    }
+
+    fn apply_ui_actions(
+        &mut self,
+        actions: Vec<(UiAction, f32)>,
+        viewport: (u32, u32),
+        ctx: &mut EngineContext,
+    ) {
         for (action, slider_t) in actions {
             match action {
                 UiAction::SwitchPage(page) => {
@@ -313,14 +413,11 @@ impl NoolithApp {
                 }
                 UiAction::StartLevel(lvl) => {
                     self.shell.save_settings();
-                    self.enter_loading(lvl, ctx);
+                    self.enter_loading(lvl, None, false, ctx);
                 }
                 UiAction::OpenGameMainMenu { game, game_dir } => {
                     self.shell.save_settings();
-                    log_info!(
-                        "Noolith: opening main menu for {game} ({})",
-                        game_dir.display()
-                    );
+                    self.open_game_main_menu(&game, &game_dir, viewport, ctx);
                 }
                 UiAction::ConvertGame(target) => {
                     self.shell.convert(&target, ConvertRequest::default());
@@ -361,6 +458,579 @@ impl NoolithApp {
                 UiAction::QuitApp => {
                     self.shell.save_settings();
                     ctx.request_quit();
+                }
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_lines)]
+    fn apply_console_effects(
+        &mut self,
+        effects: Vec<ConsoleEffect>,
+        viewport: (u32, u32),
+        ctx: &mut EngineContext,
+    ) {
+        for eff in effects {
+            match eff {
+                ConsoleEffect::LoadLevel(lvl) => self.enter_loading(lvl, None, false, ctx),
+                ConsoleEffect::ReturnToMenu => self.return_to_menu(ctx),
+                ConsoleEffect::QuitApp => {
+                    self.shell.save_settings();
+                    ctx.request_quit();
+                }
+                ConsoleEffect::MainMenu(arg) => {
+                    let lower_arg = arg.as_deref().map(str::to_ascii_lowercase);
+                    if self.state == AppState::Playing {
+                        if let Some(ref sc) = self.scripts {
+                            let core = sc.engine.core();
+                            let want_on = match lower_arg.as_deref() {
+                                Some("off" | "0") => false,
+                                Some("on" | "1") => true,
+                                _ => !core.is_main_menu_active(),
+                            };
+                            core.execute_console(if want_on {
+                                "main_menu on"
+                            } else {
+                                "main_menu off"
+                            });
+                        } else {
+                            self.game_menu.open =
+                                !matches!(lower_arg.as_deref(), Some("off" | "0"));
+                        }
+                    } else if matches!(lower_arg.as_deref(), Some("off" | "0")) {
+                        self.game_ui
+                            .queued_commands
+                            .push(noolith_game::game_ui::UiCommand::QuitToLauncher);
+                    } else {
+                        let chosen = match lower_arg.as_deref() {
+                            Some(g) if g != "on" && g != "1" => Some(g.to_owned()),
+                            _ => self
+                                .active_choice
+                                .as_ref()
+                                .map(|c| c.game.clone())
+                                .or_else(|| self.scripts.as_ref().map(|s| s.game().to_owned()))
+                                .or_else(|| {
+                                    list_levels(&self.shell.data_root)
+                                        .into_iter()
+                                        .map(|(g, _)| g)
+                                        .find(|g| self.shell.game_dir(g).join("scripts").is_dir())
+                                }),
+                        };
+                        if let Some(g) = chosen {
+                            let dir = self.shell.game_dir(&g);
+                            self.open_game_main_menu(&g, &dir, viewport, ctx);
+                        } else {
+                            self.console.log(
+                                ConsoleTone::Warn,
+                                "Usage: noolith.MainMenu <game> (no scripted game selected)",
+                            );
+                        }
+                    }
+                }
+                ConsoleEffect::SetFly(want) => {
+                    if let Some(ref mut lvl) = self.active_level {
+                        let on = want.unwrap_or(!lvl.player.rules.flying);
+                        lvl.player.rules.set_flying(on);
+                        self.console.log(
+                            ConsoleTone::Info,
+                            format!("Noolith: flying {}", if on { "on" } else { "off" }),
+                        );
+                    } else {
+                        self.console
+                            .log(ConsoleTone::Warn, "noolith.Fly needs a loaded level.");
+                    }
+                }
+                ConsoleEffect::SetNoclip(want) => {
+                    if let Some(ref mut lvl) = self.active_level {
+                        let on = want.unwrap_or(!lvl.player.rules.noclip);
+                        lvl.player.rules.set_noclip(on);
+                        self.console.log(
+                            ConsoleTone::Info,
+                            format!("Noolith: noclip {}", if on { "on" } else { "off" }),
+                        );
+                    } else {
+                        self.console
+                            .log(ConsoleTone::Warn, "noolith.Noclip needs a loaded level.");
+                    }
+                }
+                ConsoleEffect::TeleportCamera(pos, angles) => {
+                    if let Some(ref mut lvl) = self.active_level {
+                        lvl.player.goto_xray(pos, angles);
+                        let _ = lvl.player.sync_camera(
+                            0.0,
+                            &self.shell,
+                            viewport,
+                            (0.0, 0.0),
+                            |_| None,
+                            ctx,
+                        );
+                        self.console.log(
+                            ConsoleTone::Info,
+                            format!("Noolith: at {:.1} {:.1} {:.1}", pos[0], pos[1], pos[2]),
+                        );
+                    } else {
+                        let (yaw, pitch) = angles.unwrap_or((0.0, 0.0));
+                        let tr = space::xray_view(pos, yaw, pitch);
+                        ctx.environment.camera_eye = tr.position;
+                        ctx.environment.camera_target = tr.position + tr.forward();
+                    }
+                }
+                ConsoleEffect::ShowPosition => {
+                    if let Some(ref lvl) = self.active_level {
+                        let eyes = space::xray_position(lvl.player.eye());
+                        self.console.log(
+                            ConsoleTone::Info,
+                            format!(
+                                "Usage: noolith.Goto <x> <y> <z> [yaw] [pitch] (now at {:.1} {:.1} {:.1}, yaw {:.1}, pitch {:.1})",
+                                eyes[0],
+                                eyes[1],
+                                eyes[2],
+                                lvl.player.rules.yaw.to_degrees(),
+                                lvl.player.rules.pitch.to_degrees()
+                            ),
+                        );
+                    } else {
+                        self.console.log(
+                            ConsoleTone::Info,
+                            "Usage: noolith.Goto <x> <y> <z> [yaw] [pitch]",
+                        );
+                    }
+                }
+                ConsoleEffect::TimeCommand(arg) => {
+                    if let Some(env) = self
+                        .active_level
+                        .as_mut()
+                        .and_then(|lvl| lvl.environment.as_mut())
+                    {
+                        if arg.is_empty() {
+                            self.console.log(
+                                ConsoleTone::Info,
+                                format!("Noolith: time {}", env.describe()),
+                            );
+                        } else if let Some(secs) = parse_time_of_day(&arg) {
+                            env.set_time_of_day(secs);
+                            if let Some(ref sc) = self.scripts {
+                                sc.clock.set_time_of_day(secs);
+                            }
+                            self.console.log(
+                                ConsoleTone::Info,
+                                format!("Noolith: time {}", env.describe()),
+                            );
+                        } else {
+                            self.console
+                                .log(ConsoleTone::Warn, "Usage: noolith.Time [hh:mm]");
+                        }
+                    } else {
+                        self.console
+                            .log(ConsoleTone::Warn, "noolith.Time needs a loaded level.");
+                    }
+                }
+                ConsoleEffect::WeatherCommand(arg) => {
+                    if let Some(env) = self
+                        .active_level
+                        .as_mut()
+                        .and_then(|lvl| lvl.environment.as_mut())
+                    {
+                        if arg.is_empty() {
+                            let names = env.weathers().join(", ");
+                            self.console.log(
+                                ConsoleTone::Info,
+                                format!(
+                                    "Noolith: weathers: {names} (current: {})",
+                                    env.weather_name()
+                                ),
+                            );
+                        } else if env.set_weather(&arg) {
+                            self.console.log(
+                                ConsoleTone::Info,
+                                format!("Noolith: weather {}", env.describe()),
+                            );
+                        } else {
+                            let names = env.weathers().join(", ");
+                            self.console
+                                .log(ConsoleTone::Warn, format!("Noolith: no weather '{arg}'."));
+                            self.console.log(
+                                ConsoleTone::Info,
+                                format!(
+                                    "Noolith: weathers: {names} (current: {})",
+                                    env.weather_name()
+                                ),
+                            );
+                        }
+                    } else {
+                        self.console
+                            .log(ConsoleTone::Warn, "noolith.Weather needs a loaded level.");
+                    }
+                }
+                ConsoleEffect::PlaySound(snd_name) => {
+                    let game_dir = self
+                        .active_choice
+                        .as_ref()
+                        .map(|c| c.game_dir.clone())
+                        .or_else(|| self.scripts.as_ref().map(|s| s.game_dir().to_path_buf()));
+                    if let Some(dir) = game_dir {
+                        let eye = ctx.environment.camera_eye;
+                        let fwd = (ctx.environment.camera_target - eye).normalize_or_zero();
+                        let at = eye + fwd * 2.0;
+                        let som = self
+                            .active_level
+                            .as_ref()
+                            .and_then(|l| l.level_sound.som.as_ref());
+                        let _ = self.sound_sys.play(
+                            &dir,
+                            &PlaySound::at(snd_name, at),
+                            som,
+                            eye,
+                            &self.shell,
+                            ctx,
+                        );
+                    } else {
+                        self.console.log(
+                            ConsoleTone::Warn,
+                            "noolith.PlaySound needs an active game or loaded level.",
+                        );
+                    }
+                }
+                ConsoleEffect::SoundEnv => {
+                    if let Some(ref lvl) = self.active_level {
+                        self.console
+                            .log(ConsoleTone::Info, lvl.level_sound.describe_env());
+                    } else {
+                        self.console
+                            .log(ConsoleTone::Warn, "noolith.SoundEnv works while playing.");
+                    }
+                }
+                ConsoleEffect::SpawnStaticModel(model_name) => {
+                    if let (Some(ch), Some(lvl)) =
+                        (self.active_choice.as_ref(), self.active_level.as_mut())
+                    {
+                        match scene::load_static_model(&ch.game_dir, &model_name) {
+                            Ok(loaded) => {
+                                let tris = loaded.triangles;
+                                let key = loaded.key.clone();
+                                let fwd = (ctx.environment.camera_target
+                                    - ctx.environment.camera_eye)
+                                    .normalize_or_zero();
+                                let flat = Vec3::new(fwd.x, 0.0, fwd.z);
+                                let face = if flat.length_sq() > 1e-4 {
+                                    -flat.normalize_or_zero()
+                                } else {
+                                    Vec3::Z
+                                };
+                                let place = space::transform_looking_to(
+                                    ctx.environment.camera_eye + fwd * 3.0,
+                                    face,
+                                    Vec3::Y,
+                                );
+                                lvl.spawn_static_model(loaded, place, &self.shell, ctx);
+                                self.console.log(
+                                    ConsoleTone::Info,
+                                    format!("Spawned {key} ({tris} triangles)"),
+                                );
+                            }
+                            Err(err) => self.console.log(ConsoleTone::Warn, err),
+                        }
+                    } else {
+                        self.console.log(
+                            ConsoleTone::Warn,
+                            "noolith.SpawnModel needs a loaded level.",
+                        );
+                    }
+                }
+                ConsoleEffect::SpawnCharacter(model_name, motion) => {
+                    if let (Some(ch), Some(lvl)) =
+                        (self.active_choice.as_ref(), self.active_level.as_mut())
+                    {
+                        let feet = lvl.player.feet();
+                        let fwd = space::xray_direction(lvl.player.rules.forward());
+                        let place = space::transform_looking_to(feet + fwd * 3.0, -fwd, Vec3::Y);
+                        match lvl.spawn_character(
+                            &ch.game_dir,
+                            &model_name,
+                            &motion,
+                            place,
+                            &self.shell,
+                            ctx,
+                        ) {
+                            Ok(key) => self.console.log(
+                                ConsoleTone::Info,
+                                format!("Noolith: spawned character {key}"),
+                            ),
+                            Err(err) => self.console.log(ConsoleTone::Warn, err),
+                        }
+                    } else {
+                        self.console.log(
+                            ConsoleTone::Warn,
+                            "noolith.SpawnCharacter needs a loaded level.",
+                        );
+                    }
+                }
+                ConsoleEffect::PlayMotion(motion) => {
+                    if let Some(ref mut lvl) = self.active_level {
+                        let n = lvl.play_motion_on_spawned(&motion);
+                        self.console.log(
+                            ConsoleTone::Info,
+                            format!("Noolith: {n} models playing {motion}"),
+                        );
+                    } else {
+                        self.console.log(
+                            ConsoleTone::Warn,
+                            "noolith.PlayMotion needs a loaded level.",
+                        );
+                    }
+                }
+                ConsoleEffect::PlayParticles(effect) => {
+                    if let (Some(ch), Some(lvl)) =
+                        (self.active_choice.as_ref(), self.active_level.as_mut())
+                    {
+                        let exists = self
+                            .particle_cache
+                            .get(&ch.game_dir)
+                            .is_some_and(|lib| noolith_game::particles::exists(&lib, &effect));
+                        if !exists {
+                            self.console.log(
+                                ConsoleTone::Warn,
+                                format!("Noolith: no particle effect or group {effect}"),
+                            );
+                        } else {
+                            let eye = ctx.environment.camera_eye;
+                            let fwd = (ctx.environment.camera_target - eye).normalize_or_zero();
+                            let flat = Vec3::new(fwd.x, 0.0, fwd.z);
+                            let dir = if flat.length_sq() > 1e-4 {
+                                flat.normalize_or_zero()
+                            } else {
+                                Vec3::NEG_Z
+                            };
+                            lvl.particles.enqueue(PlayParticles::one_shot(
+                                effect,
+                                Transform::from_position(eye + dir * 4.0),
+                            ));
+                        }
+                    } else {
+                        self.console.log(
+                            ConsoleTone::Warn,
+                            "noolith.PlayParticles needs a loaded level.",
+                        );
+                    }
+                }
+                ConsoleEffect::ClearRuntimeCache => {
+                    if let Some(ref mut lvl) = self.active_level {
+                        lvl.runtime_models.clear();
+                    }
+                    self.sound_sys.clear_cache();
+                    self.game_ui.textures.clear();
+                    self.particle_cache.clear();
+                    self.console
+                        .log(ConsoleTone::Info, "Noolith: caches cleared");
+                }
+                ConsoleEffect::RunLua(code) => {
+                    let Some(ref sc) = self.scripts else {
+                        self.console.log(
+                            ConsoleTone::Warn,
+                            "noolith.Lua needs a running script engine (load a scripted level or open its Main menu).",
+                        );
+                        continue;
+                    };
+                    let printed = Rc::new(std::cell::RefCell::new(Vec::new()));
+                    let sink = Rc::clone(&printed);
+                    let prev =
+                        sc.engine
+                            .print_handler
+                            .borrow_mut()
+                            .replace(Rc::new(move |line: &str| {
+                                sink.borrow_mut().push(line.to_owned());
+                            }));
+                    let outcome = sc.engine.run_string(&code);
+                    *sc.engine.print_handler.borrow_mut() = prev;
+                    let lines = std::mem::take(&mut *printed.borrow_mut());
+                    for line in lines {
+                        self.console.log(ConsoleTone::Info, line);
+                    }
+                    match outcome {
+                        Ok(results) => {
+                            if !results.is_empty() {
+                                self.console.log(ConsoleTone::Info, results.join("\t"));
+                            }
+                        }
+                        Err(err) => self.console.log(ConsoleTone::Warn, err),
+                    }
+                }
+                ConsoleEffect::CheckScripts(run_top) => {
+                    let Some(ref sc) = self.scripts else {
+                        self.console.log(
+                            ConsoleTone::Warn,
+                            "noolith.CheckScripts needs a running script engine.",
+                        );
+                        continue;
+                    };
+                    let names = sc.engine.script_names();
+                    if names.is_empty() {
+                        self.console.log(
+                            ConsoleTone::Warn,
+                            format!(
+                                "No scripts in {}/scripts (convert the game first).",
+                                sc.engine.data_dir()
+                            ),
+                        );
+                        continue;
+                    }
+                    let mut errors = Vec::new();
+                    for name in &names {
+                        let res = if run_top {
+                            sc.engine.run_script(name)
+                        } else {
+                            sc.engine.compile_script(name)
+                        };
+                        if let Err(err) = res {
+                            errors.push(err);
+                        }
+                    }
+                    let total = names.len();
+                    let failed = errors.len();
+                    for err in errors {
+                        self.console.log(ConsoleTone::Warn, err);
+                    }
+                    self.console.log(
+                        if failed > 0 {
+                            ConsoleTone::Warn
+                        } else {
+                            ConsoleTone::Info
+                        },
+                        format!(
+                            "{total} scripts {}, {failed} with errors.",
+                            if run_top { "run" } else { "compiled" }
+                        ),
+                    );
+                }
+                ConsoleEffect::ScriptReport => {
+                    if let Some(ref sc) = self.scripts {
+                        let (status, missing) = sc.describe();
+                        self.console
+                            .log(ConsoleTone::Info, format!("Scripts: {status}"));
+                        if !missing.is_empty() {
+                            self.console.log(
+                                ConsoleTone::Info,
+                                format!(
+                                    "Not ported yet, in the order the scripts first used them ({}): {}",
+                                    missing.len(),
+                                    missing.join(", ")
+                                ),
+                            );
+                        }
+                    } else {
+                        self.console
+                            .log(ConsoleTone::Info, "Scripts: no game running");
+                    }
+                }
+                ConsoleEffect::ScriptProfileNow(secs) => {
+                    let Some(ref mut sc) = self.scripts else {
+                        self.console.log(
+                            ConsoleTone::Warn,
+                            "Script profile: no game running (load a scripted level first)",
+                        );
+                        continue;
+                    };
+                    if sc.engine.is_profiling() {
+                        self.console
+                            .log(ConsoleTone::Info, "Script profile: one is already running");
+                    } else {
+                        sc.start_profile_now(secs);
+                        self.console.log(
+                            ConsoleTone::Info,
+                            format!("Script profile: {secs:.0} s of play"),
+                        );
+                    }
+                }
+                ConsoleEffect::ALifeReport => {
+                    let Some(ref sc) = self.scripts else {
+                        self.console.log(
+                            ConsoleTone::Info,
+                            "A-Life: no game running (load a scripted level first)",
+                        );
+                        continue;
+                    };
+                    let online = self
+                        .active_level
+                        .as_ref()
+                        .map_or(0, |l| l.people.online_count());
+                    self.console.log(
+                        ConsoleTone::Info,
+                        format!(
+                            "A-Life: {}; {online} shown on the level",
+                            sc.engine.describe_alife()
+                        ),
+                    );
+                }
+                ConsoleEffect::ResetScripts => {
+                    if let Some(sc) = self.scripts.take() {
+                        sc.shutdown(&mut self.sound_sys, ctx);
+                    }
+                    if self.state == AppState::Playing
+                        && let (Some(ch), Some(gs), Some(lvl)) = (
+                            self.active_choice.as_ref(),
+                            self.game_session.as_ref(),
+                            self.active_level.as_mut(),
+                        )
+                    {
+                        lvl.people.clear(&mut lvl.physics, ctx);
+                        let sound_files = self.sound_sys.files_for(&ch.game_dir);
+                        let particle_lib = self.particle_cache.get(&ch.game_dir);
+                        self.scripts = Scripts::open_for_level(
+                            ch,
+                            &self.shell,
+                            &gs.player,
+                            None,
+                            sound_files,
+                            particle_lib,
+                            viewport,
+                        );
+                    }
+                    self.console
+                        .log(ConsoleTone::Info, "Noolith: script engine reset");
+                }
+                ConsoleEffect::PressKey(dik) => {
+                    if let Some(ref mut gs) = self.game_session {
+                        let (torch_opt, player_opt) = match self.active_level.as_mut() {
+                            Some(l) => (Some(&mut l.torch), Some(&l.player)),
+                            None => (None, None),
+                        };
+                        let click = gs.press_dik(
+                            dik,
+                            self.game_ui.state.captures_input,
+                            self.scripts.as_ref(),
+                            torch_opt,
+                            player_opt,
+                            &mut self.game_ui.queued_commands,
+                        );
+                        if let (Some(snd), Some(ch), Some(lvl)) = (
+                            click,
+                            self.active_choice.as_ref(),
+                            self.active_level.as_ref(),
+                        ) {
+                            let _ = self.sound_sys.play(
+                                &ch.game_dir,
+                                &PlaySound::sfx_2d(snd, 1.0),
+                                lvl.level_sound.som.as_ref(),
+                                lvl.player.eye(),
+                                &self.shell,
+                                ctx,
+                            );
+                        }
+                    } else if self.game_ui.state.captures_input
+                        && let Some(ref sc) = self.scripts
+                    {
+                        let core = sc.engine.core();
+                        core.ui_key(dik, true);
+                        core.ui_key(dik, false);
+                    }
+                }
+                ConsoleEffect::UiQuads => {
+                    for line in GameUiManager::describe_quads(self.scripts.as_ref()) {
+                        self.console.log(ConsoleTone::Info, line);
+                    }
+                }
+                ConsoleEffect::UiCommand(cmd) => {
+                    self.game_ui.queued_commands.push(cmd);
                 }
             }
         }
@@ -412,6 +1082,11 @@ impl MonorokGame for NoolithApp {
             )
         });
         let benchmark = opts.benchmark.map(|seconds| Benchmark { seconds });
+        let start_weapon = StartWeapon {
+            slot: opts.weapon,
+            fire: opts.fire,
+            aim: opts.aim,
+        };
 
         ctx.environment.tonemap_mode = DisplayTonemap::AcesFitted;
         ctx.environment.enable_rt_reflections = !opts.raster;
@@ -441,18 +1116,26 @@ impl MonorokGame for NoolithApp {
             state: AppState::Menu,
             active_choice: None,
             active_level: None,
+            sound_sys: SoundSystem::default(),
+            particle_cache: ParticleCache::default(),
+            game_session: None,
+            scripts: None,
+            pending_level_change: None,
+            pending_loaded_save: None,
+            kept_level_change_for_actor: false,
+            hands: HandsState::default(),
+            game_ui: GameUiManager::default(),
+            start_weapon,
+            start_torch: opts.torch,
+            player_input_enabled: true,
             menu_backdrop_entity: Some(backdrop),
             character_arg: opts.character,
             start_camera_arg,
-            cam_yaw: 0.0,
-            cam_pitch: 0.0,
-            last_cursor: None,
             elapsed: 0.0,
             last_escape_down: false,
         };
-        app.sync_angles_from_environment(ctx);
         if let Some(initial_choice) = start {
-            app.enter_loading(initial_choice, ctx);
+            app.enter_loading(initial_choice, None, false, ctx);
         }
         app
     }
@@ -461,10 +1144,12 @@ impl MonorokGame for NoolithApp {
         if self.state == AppState::Playing
             && let Some(ref mut lvl) = self.active_level
         {
-            lvl.step_fixed(fixed_dt, f64::from(self.elapsed), self.game_menu.open);
+            let paused = self.game_menu.open || self.game_ui.paused;
+            lvl.step_fixed(fixed_dt, f64::from(self.elapsed), paused);
         }
     }
 
+    #[allow(clippy::too_many_lines)]
     fn update(&mut self, ctx: &mut EngineContext, frame_dt: f32) {
         let sys_start = Instant::now();
         self.elapsed += frame_dt;
@@ -476,158 +1161,41 @@ impl MonorokGame for NoolithApp {
         let esc_just_pressed = esc_down && !self.last_escape_down;
         self.last_escape_down = esc_down;
 
-        // 1. Console input and scheduled commands.
+        // 1. Console input & scheduled commands.
         self.console.handle_input(&events);
-        if !self.console.open && self.state == AppState::Menu && self.menu.folder_focused {
+        if !self.console.open
+            && self.state == AppState::Menu
+            && !self.game_ui.state.menu_active
+            && self.menu.folder_focused
+        {
             match ui::apply_text_box_events(&mut self.menu.folder_input, &events) {
                 Some(true) => self.menu.submit_folder(&mut self.shell),
                 Some(false) => self.menu.folder_focused = false,
                 None => {}
             }
         } else if !self.console.open && self.state == AppState::Playing && esc_just_pressed {
-            self.game_menu.open = !self.game_menu.open;
-        }
-
-        let effects = self.console.step(
-            frame_dt,
-            self.state,
-            self.active_choice.as_ref(),
-            &mut self.shell,
-            &mut self.menu,
-            &mut self.shots,
-            &mut self.test_seq,
-            &mut ctx.assets,
-        );
-        for eff in effects {
-            match eff {
-                ConsoleEffect::LoadLevel(lvl) => self.enter_loading(lvl, ctx),
-                ConsoleEffect::ReturnToMenu => self.return_to_menu(ctx),
-                ConsoleEffect::QuitApp => {
-                    self.shell.save_settings();
-                    ctx.request_quit();
-                }
-                ConsoleEffect::TeleportCamera(pos, angles) => {
-                    let (yaw, pitch) = angles.unwrap_or((0.0, 0.0));
-                    let tr = space::xray_view(pos, yaw, pitch);
-                    ctx.environment.camera_eye = tr.position;
-                    ctx.environment.camera_target = tr.position + tr.forward();
-                    self.sync_angles_from_environment(ctx);
-                }
-                ConsoleEffect::TimeCommand(arg) => {
-                    if let Some(env) = self
-                        .active_level
-                        .as_mut()
-                        .and_then(|lvl| lvl.environment.as_mut())
-                    {
-                        if arg.is_empty() {
-                            self.console.log(ConsoleTone::Info, env.describe());
-                        } else if let Some(secs) = parse_time_of_day(&arg) {
-                            env.set_time_of_day(secs);
-                            self.console.log(ConsoleTone::Info, env.describe());
-                        } else {
-                            self.console
-                                .log(ConsoleTone::Warn, "usage: noolith.Time [hh:mm]");
-                        }
-                    } else {
-                        self.console
-                            .log(ConsoleTone::Warn, "Active level has no weather clock.");
-                    }
-                }
-                ConsoleEffect::WeatherCommand(arg) => {
-                    if let Some(env) = self
-                        .active_level
-                        .as_mut()
-                        .and_then(|lvl| lvl.environment.as_mut())
-                    {
-                        if arg.is_empty() {
-                            let names = env.weathers().join(", ");
-                            self.console
-                                .log(ConsoleTone::Info, format!("{}: {names}", env.describe()));
-                        } else if env.set_weather(&arg) {
-                            self.console.log(ConsoleTone::Info, env.describe());
-                        } else {
-                            self.console
-                                .log(ConsoleTone::Warn, format!("Unknown weather '{arg}'"));
-                        }
-                    } else {
-                        self.console
-                            .log(ConsoleTone::Warn, "Active level has no weather configs.");
-                    }
-                }
-                ConsoleEffect::SpawnStaticModel(model_name) => {
-                    if let (Some(ch), Some(lvl)) =
-                        (self.active_choice.as_ref(), self.active_level.as_mut())
-                    {
-                        match scene::load_static_model(&ch.game_dir, &model_name) {
-                            Ok(loaded) => {
-                                let tris = loaded.triangles;
-                                let key = loaded.key.clone();
-                                let fwd = (ctx.environment.camera_target
-                                    - ctx.environment.camera_eye)
-                                    .normalize_or_zero();
-                                let place = Transform::from_position(
-                                    ctx.environment.camera_eye + fwd * 3.0,
-                                );
-                                lvl.spawn_static_model(loaded, place, &self.shell, ctx);
-                                self.console.log(
-                                    ConsoleTone::Info,
-                                    format!("Spawned {key} ({tris} triangles)"),
-                                );
-                            }
-                            Err(err) => self.console.log(ConsoleTone::Warn, err),
-                        }
-                    } else {
-                        self.console.log(ConsoleTone::Warn, "Load a level first.");
-                    }
-                }
-                ConsoleEffect::SpawnCharacter(model_name, motion) => {
-                    if let (Some(ch), Some(lvl)) =
-                        (self.active_choice.as_ref(), self.active_level.as_mut())
-                    {
-                        let fwd = (ctx.environment.camera_target - ctx.environment.camera_eye)
-                            .normalize_or_zero();
-                        let place = space::transform_looking_to(
-                            ctx.environment.camera_eye + fwd * 3.0,
-                            -fwd,
-                            Vec3::Y,
-                        );
-                        match lvl.spawn_character(
-                            &ch.game_dir,
-                            &model_name,
-                            &motion,
-                            place,
-                            &self.shell,
-                            ctx,
-                        ) {
-                            Ok(key) => self
-                                .console
-                                .log(ConsoleTone::Info, format!("Spawned character {key}")),
-                            Err(err) => self.console.log(ConsoleTone::Warn, err),
-                        }
-                    } else {
-                        self.console.log(ConsoleTone::Warn, "Load a level first.");
-                    }
-                }
-                ConsoleEffect::PlayMotion(motion) => {
-                    if let Some(ref mut lvl) = self.active_level {
-                        let n = lvl.play_motion_on_spawned(&motion);
-                        self.console.log(
-                            ConsoleTone::Info,
-                            format!("Playing '{motion}' on {n} spawned character(s)"),
-                        );
-                    } else {
-                        self.console.log(ConsoleTone::Warn, "Load a level first.");
-                    }
-                }
-                ConsoleEffect::ClearRuntimeCache => {
-                    if let Some(ref mut lvl) = self.active_level {
-                        lvl.runtime_models.clear();
-                    }
-                    self.console
-                        .log(ConsoleTone::Info, "Cleared runtime model cache.");
-                }
+            if self.game_menu.open {
+                self.game_menu.open = false;
+            } else if self.scripts.is_none() {
+                self.game_menu.open = !self.game_menu.open;
             }
         }
+
+        let effects = {
+            let scripts_info = self.scripts.as_ref().map(|s| (s.game(), s.game_dir()));
+            self.console.step(
+                frame_dt,
+                self.state,
+                self.active_choice.as_ref(),
+                scripts_info,
+                &mut self.shell,
+                &mut self.menu,
+                &mut self.shots,
+                &mut self.test_seq,
+                &mut ctx.assets,
+            )
+        };
+        self.apply_console_effects(effects, viewport, ctx);
 
         // 2. State transitions (`Loading -> Playing | Menu`).
         if self.state == AppState::Loading
@@ -642,79 +1210,472 @@ impl MonorokGame for NoolithApp {
                 {
                     r.visible = false;
                 }
-                let spawned = ActiveLevel::spawn_from_scene(
+                let saved_pose = self
+                    .pending_loaded_save
+                    .as_ref()
+                    .map(|sv| (sv.feet, sv.yaw, sv.pitch));
+
+                let mut spawned = ActiveLevel::spawn_from_scene(
                     scene,
                     &cur_choice,
                     &self.shell,
                     self.start_camera_arg.take(),
+                    saved_pose,
+                    self.start_torch,
+                    &mut self.particle_cache,
                     ctx,
                 );
+
+                // Ensure `GameSession` matches `cur_choice.game_dir`.
+                let reuse_gs = self
+                    .game_session
+                    .as_ref()
+                    .is_some_and(|gs| gs.matches_dir(&cur_choice.game_dir));
+                if !reuse_gs {
+                    self.game_session =
+                        Some(GameSession::open(&cur_choice.game_dir, self.start_weapon));
+                }
+                if let Some(ref mut gs) = self.game_session {
+                    gs.enter_level(&cur_choice.level);
+                    spawned.register_initial_items(&gs.player, ctx);
+                }
+
+                // Open or finish `Scripts` for the level.
+                let sound_files = self.sound_sys.files_for(&cur_choice.game_dir);
+                let particle_lib = self.particle_cache.get(&cur_choice.game_dir);
+                if let Some(lc) = self.pending_level_change.take() {
+                    if let Some(ref mut sc) = self.scripts {
+                        sc.finish_level_change(&lc, sound_files, particle_lib);
+                        self.kept_level_change_for_actor = true;
+                    }
+                } else {
+                    if let Some(old_sc) = self.scripts.take() {
+                        old_sc.shutdown(&mut self.sound_sys, ctx);
+                    }
+                    if let Some(ref gs) = self.game_session {
+                        self.scripts = Scripts::open_for_level(
+                            &cur_choice,
+                            &self.shell,
+                            &gs.player,
+                            self.pending_loaded_save.as_ref(),
+                            sound_files,
+                            particle_lib,
+                            viewport,
+                        );
+                    }
+                    self.kept_level_change_for_actor = false;
+                }
+
+                if self.scripts.is_none()
+                    && let Some(ref sv) = self.pending_loaded_save
+                    && let Some(ref mut env) = spawned.environment
+                {
+                    env.set_time_of_day(sv.time_of_day);
+                    if !sv.weather.is_empty() {
+                        let _ = env.set_weather(&sv.weather);
+                    }
+                }
+
                 self.active_level = Some(spawned);
-                self.sync_angles_from_environment(ctx);
                 self.console.flush_on_play();
             }
         }
 
-        // 3. Cursor lock & free-fly camera + active level systems.
+        // 3. Cursor lock & active level gameplay pipeline.
         let unattended = is_unattended(self.test_run.as_ref(), self.test_seq.as_ref());
         let lock_cursor = self.state == AppState::Playing
             && !self.game_menu.open
             && !self.console.open
+            && !self.game_ui.state.captures_input
+            && !self.game_ui.state.needs_cursor
             && !unattended;
         ctx.set_cursor_locked(lock_cursor);
 
-        if lock_cursor {
-            let sens = self.shell.settings.get("noolith.MouseSensitivity") * 0.0028;
-            if let Some((lx, ly)) = self.last_cursor {
-                let dx = cursor.0 - lx;
-                let dy = cursor.1 - ly;
-                self.cam_yaw -= dx * sens;
-                self.cam_pitch = (self.cam_pitch - dy * sens).clamp(-1.52, 1.52);
-            }
-            self.last_cursor = Some(cursor);
-
-            let rot = space::quat_from_euler_yxz(self.cam_yaw, self.cam_pitch, 0.0);
-            let fwd = rot * Vec3::NEG_Z;
-            let right = rot * Vec3::X;
-            let speed = if ctx.is_key_down(KeyCode::ShiftLeft) {
-                18.0
-            } else {
-                6.0
-            };
-            let mut wish = Vec3::ZERO;
-            if ctx.is_key_down(KeyCode::KeyW) {
-                wish += fwd;
-            }
-            if ctx.is_key_down(KeyCode::KeyS) {
-                wish -= fwd;
-            }
-            if ctx.is_key_down(KeyCode::KeyD) {
-                wish += right;
-            }
-            if ctx.is_key_down(KeyCode::KeyA) {
-                wish -= right;
-            }
-            if ctx.is_key_down(KeyCode::Space) {
-                wish += Vec3::Y;
-            }
-            if ctx.is_key_down(KeyCode::ControlLeft) {
-                wish -= Vec3::Y;
-            }
-            if wish != Vec3::ZERO {
-                ctx.environment.camera_eye += wish.normalize_or_zero() * (speed * frame_dt);
-            }
-            ctx.environment.camera_target = ctx.environment.camera_eye + fwd;
-        } else {
-            self.last_cursor = None;
-        }
+        let mut triggered_level_change: Option<LevelChange> = None;
 
         if self.state == AppState::Playing
-            && let Some(ref mut lvl) = self.active_level
+            && let (Some(cur_choice), Some(lvl)) =
+                (self.active_choice.clone(), self.active_level.as_mut())
         {
-            lvl.step(frame_dt, self.game_menu.open, &self.shell, viewport, ctx);
+            lvl.runtime_models.finish_reading(ctx);
+
+            // Bring the script `actor` online once `LevelPlayer` has placed on ground.
+            if !lvl.player.rules.waiting {
+                if let (Some(sc), Some(gs)) = (self.scripts.as_mut(), self.game_session.as_ref()) {
+                    let was_actor = sc.actor;
+                    sc.bring_actor(
+                        &lvl.player,
+                        &gs.player,
+                        lvl.environment.as_mut(),
+                        self.pending_loaded_save.as_ref(),
+                        self.kept_level_change_for_actor,
+                    );
+                    if !was_actor && sc.actor {
+                        self.pending_loaded_save = None;
+                        self.kept_level_change_for_actor = false;
+                    }
+                } else {
+                    self.pending_loaded_save = None;
+                }
+            }
+
+            let paused = self.game_menu.open || self.game_ui.paused;
+            let controls_active =
+                lock_cursor && self.player_input_enabled && !lvl.player.rules.dead;
+
+            // Poll DirectInput weapon/inventory/torch/quicksave keys.
+            if let Some(ref mut gs) = self.game_session {
+                let torch_click = gs.poll_keys(
+                    &events,
+                    self.game_menu.open,
+                    self.console.open,
+                    self.game_ui.state.captures_input,
+                    paused,
+                    unattended,
+                    self.player_input_enabled,
+                    self.scripts.as_ref(),
+                    Some(&mut lvl.torch),
+                    &lvl.player,
+                    &mut self.game_ui.queued_commands,
+                    ctx,
+                );
+                if let Some(snd) = torch_click {
+                    let _ = self.sound_sys.play(
+                        &cur_choice.game_dir,
+                        &PlaySound::sfx_2d(snd, 1.0),
+                        lvl.level_sound.som.as_ref(),
+                        lvl.player.eye(),
+                        &self.shell,
+                        ctx,
+                    );
+                }
+            }
+
+            // Step player capsule movement & footsteps.
+            let footstep = if paused {
+                None
+            } else {
+                lvl.player.step_movement(
+                    frame_dt,
+                    controls_active,
+                    &self.shell,
+                    &mut lvl.physics,
+                    Some(&mut lvl.level_sound.surfaces),
+                    ctx,
+                )
+            };
+
+            // Sync camera with anomaly shake + `.anm` scripted camera effectors.
+            let shake = (
+                lvl.anomalies.camera_fx.shake_pitch,
+                lvl.anomalies.camera_fx.shake_roll,
+            );
+            let scripts_ref = self.scripts.as_ref();
+            let cam_tf = lvl.player.sync_camera(
+                frame_dt,
+                &self.shell,
+                viewport,
+                shake,
+                |base_pose| {
+                    let sc = scripts_ref?;
+                    sc.engine
+                        .has_cam_effectors()
+                        .then(|| sc.engine.apply_cam_effectors(base_pose))
+                },
+                ctx,
+            );
+            let vert_fov_deg = ctx.environment.fov_y_degrees;
+
+            // Step LuaJIT scripts, actor binder, A-Life, and script sounds.
+            if let Some(ref mut sc) = self.scripts {
+                let (maybe_lc, profile_lines) = sc.step(
+                    frame_dt,
+                    paused,
+                    &self.shell,
+                    &mut lvl.player,
+                    lvl.environment.as_mut(),
+                    &mut lvl.torch,
+                    &mut self.player_input_enabled,
+                    &cam_tf,
+                    vert_fov_deg,
+                    viewport,
+                    &mut self.sound_sys,
+                    lvl.level_sound.som.as_ref(),
+                    ctx,
+                );
+                for line in profile_lines {
+                    log_info!("{line}");
+                    self.console.log(ConsoleTone::Info, line);
+                }
+                if maybe_lc.is_some() {
+                    triggered_level_change = maybe_lc;
+                }
+            }
+
+            // Step actor condition, weapon firing/recoil/zoom, items, bullets, anomalies, people, hands.
+            if let Some(ref mut gs) = self.game_session {
+                gs.step_actor_and_weapon(
+                    frame_dt,
+                    paused,
+                    self.game_ui.state.dialog_open,
+                    &cur_choice.game_dir,
+                    &self.shell,
+                    &mut lvl.player,
+                    self.scripts.as_ref(),
+                    vert_fov_deg,
+                    viewport,
+                    &mut self.sound_sys,
+                    lvl.level_sound.som.as_ref(),
+                    ctx,
+                );
+
+                GameUiManager::try_use_target(
+                    &gs.player,
+                    self.scripts.as_ref(),
+                    Some(&lvl.people),
+                    &lvl.player,
+                );
+
+                let core_opt = self.scripts.as_ref().map(|s| s.engine.core());
+                lvl.level_items.step(
+                    frame_dt,
+                    paused,
+                    &cur_choice.game_dir,
+                    &self.shell,
+                    &lvl.player,
+                    &gs.player,
+                    core_opt,
+                    &mut lvl.physics,
+                    &mut lvl.runtime_models,
+                    &mut self.sound_sys,
+                    lvl.level_sound.som.as_ref(),
+                    ctx,
+                );
+
+                let (mut hurts, combat_bursts) = lvl.bullets.step(
+                    frame_dt,
+                    paused,
+                    &cur_choice.game_dir,
+                    &self.shell,
+                    Some(&lvl.player),
+                    &gs.player,
+                    self.scripts.as_ref(),
+                    &gs.weapon_frame,
+                    &lvl.people,
+                    &mut lvl.physics,
+                    Some(&mut lvl.level_sound),
+                    &mut lvl.runtime_models,
+                    &mut self.sound_sys,
+                    ctx,
+                );
+
+                let (anom_hurts, anom_pfx) = lvl.anomalies.step(
+                    frame_dt,
+                    self.elapsed,
+                    paused,
+                    &cur_choice,
+                    &lvl.zones,
+                    &self.shell,
+                    &mut lvl.player,
+                    &gs.player,
+                    self.scripts.as_ref(),
+                    &lvl.people,
+                    &mut lvl.level_items,
+                    &lvl.bullets,
+                    &mut lvl.physics,
+                    &mut lvl.runtime_models,
+                    &mut self.sound_sys,
+                    lvl.level_sound.som.as_ref(),
+                    ctx,
+                );
+                hurts.extend(anom_hurts);
+                lvl.particles.apply_anomaly_commands(anom_pfx);
+
+                lvl.people.step(
+                    frame_dt,
+                    paused,
+                    &cur_choice.game_dir,
+                    &self.shell,
+                    lvl.environment.as_ref(),
+                    Some(&gs.player),
+                    self.scripts.as_mut(),
+                    hurts,
+                    &mut lvl.physics,
+                    &mut lvl.runtime_models,
+                    ctx,
+                );
+
+                let core_for_hands = self.scripts.as_ref().map(|s| s.engine.core());
+                let shot_bursts = self.hands.step(
+                    frame_dt,
+                    paused,
+                    &cur_choice.game_dir,
+                    &self.shell,
+                    &gs.player,
+                    core_for_hands,
+                    &gs.weapon_frame,
+                    lvl.player.rules.view(),
+                    &cam_tf,
+                    vert_fov_deg,
+                    viewport,
+                    &mut lvl.runtime_models,
+                    ctx,
+                );
+
+                for sb in shot_bursts {
+                    lvl.particles
+                        .enqueue(PlayParticles::one_shot(sb.effect, sb.transform));
+                }
+                for cb in combat_bursts {
+                    lvl.particles
+                        .enqueue(PlayParticles::one_shot(cb.effect, cb.transform));
+                }
+            }
+
+            // Torch beam + omni lights.
+            lvl.torch.step(
+                lvl.player.eye(),
+                lvl.player.rules.yaw,
+                lvl.player.rules.pitch,
+                frame_dt,
+                self.shell.settings.get("noolith.LampIntensity"),
+                self.shell.settings.is_on("noolith.LampShadows"),
+                ctx,
+            );
+
+            // Drain physics impact particles & sounds.
+            for pfx in lvl.physics.particle_events.drain(..) {
+                lvl.particles
+                    .enqueue(PlayParticles::one_shot(pfx.name, pfx.transform));
+            }
+            let phys_sounds = std::mem::take(&mut lvl.physics.sound_events);
+            self.sound_sys.step_level(
+                frame_dt,
+                f64::from(self.elapsed),
+                paused,
+                &cur_choice.game_dir,
+                lvl.player.eye(),
+                lvl.player.feet(),
+                footstep,
+                phys_sounds,
+                &lvl.physics.jolt,
+                lvl.environment.as_mut(),
+                &mut lvl.level_sound,
+                &self.shell,
+                ctx,
+            );
+
+            // Step particle effects & sprite batches.
+            let p_board = self.scripts.as_ref().map(Scripts::particle_board);
+            lvl.particles.step(
+                frame_dt,
+                paused,
+                &cur_choice.game_dir,
+                &self.shell,
+                &cam_tf,
+                &mut self.particle_cache,
+                Some(&mut lvl.level_sound.surfaces),
+                p_board,
+                ctx,
+            );
+
+            // Step level scene visuals, weather, grass, lamp fades, and HOM occlusion.
+            lvl.step(frame_dt, paused, &self.shell, viewport, ctx);
+
+            // Apply `.ppe` script + anomaly post-process effectors on top of `ctx.environment`.
+            let script_ppe = self.scripts.as_ref().map(|sc| {
+                sc.engine
+                    .update_post_effectors(if paused { 0.0 } else { frame_dt })
+            });
+            script_effects::apply_post_effectors(
+                script_ppe.as_ref(),
+                lvl.anomalies.camera_fx.post_process.as_ref(),
+                &self.shell,
+                &mut ctx.environment,
+            );
         }
 
-        // 4. Build UI tree for the active state and process pointer interactions.
+        // Handle cross-level `CSE_ALifeLevelChanger` / `jump_to_level` transition.
+        if let Some(lc) = triggered_level_change
+            && let Some(cur_choice) = self.active_choice.clone()
+        {
+            if cur_choice
+                .game_dir
+                .join("levels")
+                .join(&lc.dest_level)
+                .exists()
+            {
+                log_info!(
+                    "Noolith: changing level {} -> {}",
+                    cur_choice.level,
+                    lc.dest_level
+                );
+                if let Some(ref mut sc) = self.scripts {
+                    sc.begin_level_change(&lc, &mut self.sound_sys, ctx);
+                }
+                if let Some(ref gs) = self.game_session {
+                    gs.player.set_world_level(&lc.dest_level);
+                }
+                let next_choice = LevelChoice {
+                    level: lc.dest_level.clone(),
+                    ..cur_choice
+                };
+                self.pending_level_change = Some(lc);
+                self.enter_loading(next_choice, None, true, ctx);
+            } else {
+                log_warn!(
+                    "Noolith: level changer target '{}' does not exist in {}",
+                    lc.dest_level,
+                    cur_choice.game_dir.display()
+                );
+            }
+        }
+
+        // 4. Step X-Ray's scripted `1024x768` UI (`HUD`, `Inventory`, `PDA`, `Talk`, `MAIN_MNU`)
+        //    and execute any pending `NewGame` / `SaveGame` / `LoadGame` / `QuitToLauncher` commands.
+        self.game_ui.step_and_draw(
+            frame_dt,
+            f64::from(self.elapsed),
+            self.state,
+            self.game_menu.open,
+            self.console.open,
+            unattended,
+            &events,
+            viewport,
+            &self.shell,
+            self.game_session.as_ref().map(|gs| &gs.player),
+            self.scripts.as_ref(),
+            self.active_level.as_ref().map(|l| &l.player),
+            self.active_level.as_ref().map(|l| &l.people),
+            &mut self.sound_sys,
+            ctx,
+        );
+
+        let ui_transition = self.game_ui.run_pending_commands(
+            self.state,
+            self.active_choice.as_ref(),
+            &self.shell,
+            self.start_weapon,
+            &mut self.game_session,
+            &mut self.scripts,
+            self.active_level.as_ref().map(|l| &l.player),
+            self.active_level
+                .as_ref()
+                .and_then(|l| l.environment.as_ref()),
+            &mut self.sound_sys,
+            ctx,
+        );
+        if let Some(tr) = ui_transition {
+            match tr {
+                GameUiTransition::LoadLevel {
+                    choice: next_lvl,
+                    loaded_save,
+                } => self.enter_loading(next_lvl, loaded_save, false, ctx),
+                GameUiTransition::ReturnToLauncher => self.return_to_menu(ctx),
+            }
+        }
+
+        // 5. Build Noolith launcher / loading / settings / console UI tree.
         self.ui_driver.begin_frame(&mut ctx.ui_tree);
         if self.console.open {
             self.console
@@ -722,15 +1683,17 @@ impl MonorokGame for NoolithApp {
         } else {
             match self.state {
                 AppState::Menu => {
-                    menu::build_launcher_ui(
-                        &mut ctx.ui_tree,
-                        &mut self.ui_driver,
-                        &mut ctx.sprite_batcher,
-                        &mut self.menu,
-                        &self.shell,
-                        &mut self.installed,
-                        viewport,
-                    );
+                    if !self.game_ui.state.menu_active {
+                        menu::build_launcher_ui(
+                            &mut ctx.ui_tree,
+                            &mut self.ui_driver,
+                            &mut ctx.sprite_batcher,
+                            &mut self.menu,
+                            &self.shell,
+                            &mut self.installed,
+                            viewport,
+                        );
+                    }
                 }
                 AppState::Loading => {
                     if let Some(ref ch) = self.active_choice {
@@ -757,15 +1720,17 @@ impl MonorokGame for NoolithApp {
                             }
                         },
                     );
-                    game_menu::build_in_level_overlay(
-                        &mut ctx.ui_tree,
-                        &mut self.ui_driver,
-                        &mut ctx.sprite_batcher,
-                        &self.game_menu,
-                        &label,
-                        &self.shell,
-                        viewport,
-                    );
+                    if self.game_menu.open || !self.game_ui.state.menu_active {
+                        game_menu::build_in_level_overlay(
+                            &mut ctx.ui_tree,
+                            &mut self.ui_driver,
+                            &mut ctx.sprite_batcher,
+                            &self.game_menu,
+                            &label,
+                            &self.shell,
+                            viewport,
+                        );
+                    }
                     self.loading
                         .tick_fade(frame_dt, &mut ctx.sprite_batcher, viewport);
                 }
@@ -774,24 +1739,24 @@ impl MonorokGame for NoolithApp {
             self.console
                 .build_console_ui(&mut ctx.ui_tree, &mut ctx.sprite_batcher, viewport);
 
-            if self.state != AppState::Loading {
+            if self.state != AppState::Loading && !self.game_ui.state.menu_active {
                 for (line, _kind) in self.shell.visible_screen_lines() {
                     add_label(&mut ctx.ui_tree, UiNodeId(0), line, 18.0);
                 }
             }
         }
 
-        if !self.console.open && !unattended {
+        if !self.console.open && !self.game_ui.state.captures_input && !unattended {
             let ui_actions =
                 self.ui_driver
                     .process_input(&mut ctx.ui_tree, cursor, lmb, &events, viewport);
-            self.apply_ui_actions(ui_actions, ctx);
+            self.apply_ui_actions(ui_actions, viewport, ctx);
         } else {
             ctx.ui_tree
                 .compute_layout(viewport.0 as f32, viewport.1 as f32);
         }
 
-        // 5. Unattended screenshots, `noolith.Test` sequence, and `--benchmark`.
+        // 6. Unattended screenshots, `noolith.Test` sequence, and `--benchmark`.
         self.shots.step(frame_dt, ctx);
         if let Some(ref mut tr) = self.test_run
             && let Some(failed) = tr.step(self.state, self.elapsed, ctx)
@@ -809,7 +1774,7 @@ impl MonorokGame for NoolithApp {
                 ctx,
             );
             match transition {
-                Some(Some(next_choice)) => self.enter_loading(next_choice, ctx),
+                Some(Some(next_choice)) => self.enter_loading(next_choice, None, false, ctx),
                 Some(None) => self.return_to_menu(ctx),
                 None => {}
             }
