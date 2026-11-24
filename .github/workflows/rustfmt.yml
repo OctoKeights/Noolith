@@ -28,9 +28,6 @@ jobs:
         run: |
           rustup toolchain install "$RUST_VERSION" --profile minimal --component rustfmt
           rustup default "$RUST_VERSION"
-      - name: Check core workspace formatting
+      - name: Check workspace formatting
         working-directory: Rust
-        run: cargo fmt --all --check
-      - name: Check Bevy front-end formatting
-        working-directory: Rust/noolith-bevy
         run: cargo fmt --all --check

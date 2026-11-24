@@ -13,28 +13,30 @@
 - Fetch before pushing, so the push goes on top of the latest branch.
 - Run the NoolithData tests before committing anything that touches `Converter/` (build
   `Converter` with CMake and run `NoolithDataTests`; see `Converter/README.md`).
-- `unreal-last` keeps the last commit with Unreal in it, for porting from: never commit to it.
+- `unreal-last` keeps the last commit with Unreal in it (`48f6052`), and `bevy-last` keeps the
+  last commit with Bevy, Solari and Avian in it (`9b8f60b`), for reference: never commit to
+  either.
 
-## The game: Rust, drawn by Bevy
-- Rust owns the game (`Rust/`); Bevy draws and plays it (`Rust/noolith-bevy`). Unreal was
-  removed on 19 November 2026, and everything it did is being ported to Bevy: the plan, stages
-  and rules are in `docs/BEVY_FRONT_END.md`.
-- A Bevy module names the Unreal files it is a port of (on `unreal-last`) and keeps their
-  behaviour. X-Ray's rules, and anything Unreal did in plain C++, go into the core crates,
-  where `cargo test` checks them; `noolith-bevy` only turns their results into Bevy's
-  entities, assets, sound and UI, and passes input back.
-- Converted data is in the converter's space (Unreal's: (z, x, y) of X-Ray's x 100, cm), the
-  core's game state in X-Ray's (left-handed, Y up, metres). Only `noolith-bevy` knows Bevy's
-  space, and it converts in `space.rs`, never by hand elsewhere.
-- `Rust/noolith-bevy` is a workspace of its own, because Bevy comes from crates.io. Where
-  crates.io can't be reached, `.github/workflows/bevy.yml` is what builds and tests it: push,
-  then fix what it reports. A crate added to it is named, with why, in the plan.
-- `Rust/noolith-bevy/patched/bevy_solari` is Bevy's Solari, patched for Noolith (alpha-tested
-  surfaces in its ray tracing, the sun's share of its light samples): a change to it is
-  marked `Noolith:` and listed in its `NOOLITH.md`, which also says how to move it to a new
-  Bevy.
-- `Rust/noolith-ffi` is the C interface Unreal was to use. Its logic moves into the core as the
-  port needs it; when nothing is left in it, it goes.
+## The game: Rust, drawn and simulated on Monorok
+- Rust owns the game (`Rust/`); Monorok (`https://github.com/OctoKeights/Monorok`) draws and
+  simulates it (`Rust/noolith-monorok`). Unreal was removed on 19 November 2026 (`unreal-last`),
+  and Bevy/Solari/Avian were replaced by Monorok on 25 November 2026 (`bevy-last`): the
+  architecture, module map and Pass 2+ upstream engine roadmap are in `docs/MONOROK_FRONT_END.md`.
+- Each `noolith-monorok` module names the Unreal (`unreal-last`) and Bevy (`bevy-last`) files it
+  comes from and keeps their behaviour. X-Ray's rules, and anything Unreal did in plain C++, live
+  in the core crates (`noolith-data`, `noolith-game`, `noolith-script`), where `cargo test`
+  checks them without a GPU; `noolith-monorok` (`#![forbid(unsafe_code)]`) only turns their
+  results into Monorok entities, meshes, materials, Jolt bodies, 3D sounds and UI sprites, and
+  passes input back.
+- Converted data is in the converter's space (Unreal's: `(z, x, y)` of X-Ray's x 100, cm), the
+  core's game state in X-Ray's (left-handed, Y up, metres). Only `noolith-monorok` knows
+  Monorok's space (right-handed, X right, Y up, -Z forward, metres), and it converts in
+  `Rust/noolith-monorok/src/space.rs` alone, never by hand elsewhere.
+- `Rust/noolith-monorok` lives inside the single `Rust/Cargo.toml` workspace with **zero
+  crates.io dependencies**. `monorok` is pinned to one commit by `rev` in `Rust/Cargo.toml`;
+  engine changes go into `OctoKeights/Monorok`, then `rev` advances here.
+  `.github/workflows/monorok.yml`, `clippy.yml` and `rustfmt.yml` check formatting, Clippy and
+  tests across the unified workspace.
 
 ## The Rust rewrite
 - The game core is ported from C++ to Rust (plan and rules in `docs/RUST_REWRITE.md`).

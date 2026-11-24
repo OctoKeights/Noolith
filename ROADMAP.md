@@ -2,9 +2,11 @@
 
 ## Decisions
 
-- **Front end:** Bevy, with Solari's path-traced lighting. Unreal was removed on 19 November
-  2026, and everything it did is being ported (`docs/BEVY_FRONT_END.md`). Its code is on the
-  branch `unreal-last`.
+- **Front end:** Monorok (`https://github.com/OctoKeights/Monorok`), in `Rust/noolith-monorok`
+  (`docs/MONOROK_FRONT_END.md`), giving the entire repository zero crates.io dependencies.
+  Bevy, Solari and Avian were replaced on 25 November 2026 (`bevy-last` at `9b8f60b` keeps the
+  completed Bevy front end; `docs/BEVY_FRONT_END.md`). Unreal was removed on 19 November 2026
+  (`unreal-last` at `48f6052`).
 - **Core:** Rust (`Rust/`), ported from the C++ core and checked against it on the games'
   files (`docs/RUST_REWRITE.md`).
   - It holds X-Ray's behaviour: the formats, configs, weather, particles, scripts, A-Life, AI,

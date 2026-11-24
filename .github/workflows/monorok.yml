@@ -1,0 +1,108 @@
+# Checks the unified Rust workspace (including Rust/noolith-monorok on Monorok):
+# formatting, Clippy, and unit/headless tests on both Linux and Windows (where
+# Monorok's Win32 windowing, WASAPI audio, and Vulkan 1.3 persistent RT modules
+# are compiled unconditionally).
+#
+# All dependencies live in git (zero crates.io packages). The Rust version matches
+# clippy.yml and rustfmt.yml: please move them on together.
+name: Monorok front end
+
+on:
+  push:
+    paths:
+      - "Rust/**"
+      - ".github/workflows/monorok.yml"
+  pull_request:
+    paths:
+      - "Rust/**"
+      - ".github/workflows/monorok.yml"
+
+permissions:
+  contents: read
+
+env:
+  RUST_VERSION: "1.100.0"
+  CARGO_TERM_COLOR: never
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  CARGO_PROFILE_TEST_DEBUG: "0"
+  # OpenXRay's LuaJIT, the commit ThirdParty/LuaJIT/README.md names.
+  LUAJIT_COMMIT: "5a5cd82e435a7b08d61b4e0af887493d24d9eca1"
+
+jobs:
+  linux:
+    name: fmt, clippy and tests (Linux)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - name: Install Rust
+        run: |
+          rustup toolchain install "$RUST_VERSION" --profile minimal --component clippy,rustfmt
+          rustup default "$RUST_VERSION"
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/git
+            Rust/target
+          key: monorok-linux-${{ env.RUST_VERSION }}-${{ hashFiles('Rust/Cargo.lock', 'Rust/Cargo.toml') }}
+          restore-keys: monorok-linux-${{ env.RUST_VERSION }}-
+      - uses: actions/cache@v4
+        id: luajit
+        with:
+          path: ~/luajit/src/libluajit.a
+          key: luajit-unwind-${{ runner.os }}-${{ env.LUAJIT_COMMIT }}
+      - name: Build LuaJIT for the script engine
+        if: steps.luajit.outputs.cache-hit != 'true'
+        run: |
+          git init -q ~/luajit
+          cd ~/luajit
+          git fetch -q --depth 1 https://github.com/OpenXRay/LuaJIT "$LUAJIT_COMMIT"
+          git checkout -q FETCH_HEAD
+          make -j4 BUILDMODE=static XCFLAGS="-DLUAJIT_ENABLE_GC64 -DLUAJIT_UNWIND_EXTERNAL -fPIC"
+      - name: Tell the build where LuaJIT is
+        run: echo "NOOLITH_LUAJIT_LIB_DIR=$HOME/luajit/src" >> "$GITHUB_ENV"
+      - name: Check formatting
+        working-directory: Rust
+        run: cargo fmt --all --check
+      - name: Run Clippy across the workspace
+        working-directory: Rust
+        run: cargo clippy --locked --workspace --all-targets -- -D warnings
+      - name: Run workspace and headless Monorok tests
+        working-directory: Rust
+        run: cargo test --locked --workspace
+      - name: Build synthetic test level fixture
+        working-directory: Rust
+        run: cargo run --locked -q -p noolith-game --example make_test_level -- "$RUNNER_TEMP/testdata"
+
+  windows:
+    name: clippy and tests (Windows Win32 + Vulkan 1.3)
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v6
+      - name: Install Rust
+        run: |
+          rustup toolchain install "$RUST_VERSION" --profile minimal --component clippy
+          rustup default "$RUST_VERSION"
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/git
+            Rust/target
+          key: monorok-win-${{ env.RUST_VERSION }}-${{ hashFiles('Rust/Cargo.lock', 'Rust/Cargo.toml') }}
+          restore-keys: monorok-win-${{ env.RUST_VERSION }}-
+      - name: Run Clippy on Windows target
+        working-directory: Rust
+        env:
+          NOOLITH_LUAJIT_EXTERNAL: "1"
+        run: cargo clippy --locked --workspace --all-targets -- -D warnings
+      - name: Build LuaJIT on Windows (MSVC) and run workspace tests
+        working-directory: Rust
+        run: |
+          # Build ThirdParty/LuaJIT with MSVC's msvcbuild.bat via cmd, then test the workspace.
+          cmd.exe //c '"C:\Program Files\Microsoft Visual Studio\2022\Enterprise\VC\Auxiliary\Build\vcvars64.bat" && cd /d ..\ThirdParty\LuaJIT\src && msvcbuild.bat static'
+          echo "NOOLITH_LUAJIT_LIB_DIR=$(cd ../ThirdParty/LuaJIT/src && pwd -W)" >> "$GITHUB_ENV"
+      - name: Run workspace tests on Windows
+        working-directory: Rust
+        run: cargo test --locked --workspace
