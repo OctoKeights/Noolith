@@ -386,7 +386,15 @@ pub fn register_alife(lua: &mut Lua) -> Result<(), String> {
             "level_id",
             f!(|s| {
                 let (core, alife) = simulator(s)?;
-                let id = alife.level_id(core, &s.string_lenient(2));
+                let id = if s.top() < 2 || matches!(s.value(2), Value::Nil) {
+                    alife
+                        .actor()
+                        .map(|a| alife.level_of_vertex(core, a.borrow().game_vertex_id))
+                        .filter(|&id| id != 0xFF)
+                        .unwrap_or_else(|| alife.level_id(core, &core.level_name()))
+                } else {
+                    alife.level_id(core, &s.string_lenient(2))
+                };
                 number(s, f64::from(id))
             }),
         )

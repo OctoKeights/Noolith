@@ -16,7 +16,7 @@ use crate::engine_class::{ClassBuilder, ScriptClass};
 use crate::exports::{QUIET, quiet};
 use crate::exports_objects::{ObjectHandle, this, this_core};
 use crate::ffi::*;
-use crate::game_object::{GameObject, ObjectRef, PlayingSound, ScriptAnimation};
+use crate::game_object::{GameObject, ObjectRef, PlayingSound, ScriptAnimation, SmartCoverTarget};
 use crate::math::Fvector;
 use crate::server_objects::{Kind, ServerRef, atoi};
 use crate::state::{Lua, Stack, Value};
@@ -1091,6 +1091,54 @@ fn memory_hit_objects(stack: &mut Stack) -> Result<i32, String> {
     push_memory_iter(stack, out)
 }
 
+/// `CMemoryManager::memory_position`: last known position of `target` (by value).
+fn memory_position(stack: &mut Stack) -> Result<i32, String> {
+    let (core, object) = this_core(stack)?;
+    let pos = match object_arg(stack, 2) {
+        Some(target) => {
+            let target_id = target.try_borrow().map_err(q)?.desc.id;
+            let o = object.try_borrow().map_err(q)?;
+            let t = target.try_borrow().map_err(q)?;
+            if core.can_see(&o, &t) || o.world.last_hit_who == target_id {
+                t.position()
+            } else if o.person.danger_who == target_id {
+                o.person.danger_pos
+            } else {
+                t.position()
+            }
+        }
+        None => Fvector::default(),
+    };
+    stack.push_object(pos)?;
+    Ok(1)
+}
+
+/// `CMemoryManager::memory_time`: `time_global` (ms) when `target` was last perceived.
+fn memory_time(stack: &mut Stack) -> Result<i32, String> {
+    let (core, object) = this_core(stack)?;
+    let now = core.host().time_global();
+    let time = match object_arg(stack, 2) {
+        Some(target) => {
+            let target_id = target.try_borrow().map_err(q)?.desc.id;
+            let o = object.try_borrow().map_err(q)?;
+            let t = target.try_borrow().map_err(q)?;
+            if o.person.disabled_memories.contains(&target_id) {
+                0
+            } else if core.can_see(&o, &t) {
+                now
+            } else if o.world.last_hit_who == target_id {
+                o.world.last_hit_time
+            } else if o.person.danger_who == target_id && now < o.person.danger_until_ms {
+                o.person.danger_until_ms.saturating_sub(20_000)
+            } else {
+                0
+            }
+        }
+        None => 0,
+    };
+    number(stack, f64::from(time))
+}
+
 fn level_graph_has(
     core: &Core,
     f: impl FnOnce(&noolith_data::ai_graph::LevelGraph) -> bool,
@@ -1332,6 +1380,7 @@ pub(crate) fn add_people(b: ClassBuilder<'_, ObjectHandle>) -> ClassBuilder<'_, 
     )
     .function("spawn_ini", f!(spawn_ini))
     .function("relation", f!(relation))
+    .function("set_relation", f!(set_relation))
     .function("invulnerable", flag!(invulnerable))
     // `set_npc_position`: where it stands now (on the level graph's ground).
     .function(
@@ -1433,7 +1482,18 @@ pub(crate) fn add_people(b: ClassBuilder<'_, ObjectHandle>) -> ClassBuilder<'_, 
         }),
     )
     .function("set_patrol_extrapolate_callback", nothing)
-    .function("apply_loophole_direction_distance", nothing)
+    .function(
+        "apply_loophole_direction_distance",
+        f!(|s| {
+            if s.top() >= 2 {
+                let d = s.number_lenient(2) as f32;
+                write(s, |o| o.person.loophole_direction_distance = d)
+            } else {
+                let v = read(s, |o| o.person.loophole_direction_distance)?;
+                number(s, f64::from(v))
+            }
+        }),
+    )
     .function("debug_planner", nothing)
     .function(
         "motivation_action_manager",
@@ -1667,6 +1727,8 @@ pub(crate) fn add_people(b: ClassBuilder<'_, ObjectHandle>) -> ClassBuilder<'_, 
     .function("memory_visible_objects", f!(memory_visible_objects))
     .function("memory_sound_objects", f!(memory_sound_objects))
     .function("memory_hit_objects", f!(memory_hit_objects))
+    .function("memory_position", f!(memory_position))
+    .function("memory_time", f!(memory_time))
     // `CStalkerMovementManager`'s script functions: the states asked for are the
     // states it's in.
     .function("set_body_state", state!(set body_state))
@@ -1868,17 +1930,309 @@ pub(crate) fn add_people(b: ClassBuilder<'_, ObjectHandle>) -> ClassBuilder<'_, 
             Ok(1)
         }),
     )
-    .function("in_smart_cover", answers_false)
-    // `use_smart_covers_only()` is false, and `use_smart_covers_only(value)` is
-    // kept nowhere.
+    .function(
+        "in_smart_cover",
+        f!(|s| {
+            let v = read(s, |o| o.person.in_smart_cover)?;
+            boolean(s, v)
+        }),
+    )
     .function(
         "use_smart_covers_only",
         f!(|s| if s.top() >= 2 {
-            Ok(0)
+            let v = s.boolean(2);
+            write(s, |o| o.person.use_smart_covers_only = v)
         } else {
-            boolean(s, false)
+            let v = read(s, |o| o.person.use_smart_covers_only)?;
+            boolean(s, v)
         }),
     )
+    .function("set_dest_smart_cover", f!(set_dest_smart_cover))
+    .function("get_dest_smart_cover", f!(get_dest_smart_cover))
+    .function(
+        "get_dest_smart_cover_name",
+        f!(|s| {
+            let name = read(s, |o| o.person.dest_smart_cover.clone().unwrap_or_default())?;
+            text(s, &name)
+        }),
+    )
+    .function(
+        "set_dest_loophole",
+        f!(|s| {
+            let hole = (s.top() >= 2 && !matches!(s.value(2), Value::Nil))
+                .then(|| s.string_lenient(2))
+                .filter(|h| !h.is_empty());
+            write(s, |o| o.person.dest_loophole = hole)
+        }),
+    )
+    .function("idle_min_time", f!(|s| cover_time(s, 0)))
+    .function("idle_max_time", f!(|s| cover_time(s, 1)))
+    .function("lookout_min_time", f!(|s| cover_time(s, 2)))
+    .function("lookout_max_time", f!(|s| cover_time(s, 3)))
+    .function("set_smart_cover_target", f!(set_smart_cover_target))
+    .function(
+        "set_smart_cover_target_selector",
+        f!(set_smart_cover_target_selector),
+    )
+    .function(
+        "set_smart_cover_target_idle",
+        f!(|s| write(s, |o| o.person.smart_cover_substate = 0)),
+    )
+    .function(
+        "set_smart_cover_target_lookout",
+        f!(|s| write(s, |o| o.person.smart_cover_substate = 1)),
+    )
+    .function(
+        "set_smart_cover_target_fire",
+        f!(|s| write(s, |o| o.person.smart_cover_substate = 2)),
+    )
+    .function(
+        "set_smart_cover_target_fire_no_lookout",
+        f!(|s| write(s, |o| o.person.smart_cover_substate = 3)),
+    )
+    .function(
+        "set_smart_cover_target_default",
+        f!(|s| {
+            let v = s.boolean(2);
+            write(s, |o| o.person.smart_cover_default = v)
+        }),
+    )
+    .function("suitable_smart_cover", f!(suitable_smart_cover))
+    .function(
+        "in_current_loophole_fov",
+        f!(|s| current_loophole_check(s, true)),
+    )
+    .function(
+        "in_current_loophole_range",
+        f!(|s| current_loophole_check(s, false)),
+    )
+    .function("in_loophole_fov", f!(|s| named_loophole_check(s, true)))
+    .function("in_loophole_range", f!(|s| named_loophole_check(s, false)))
+}
+
+fn set_relation(stack: &mut Stack) -> Result<i32, String> {
+    let (core, object) = this_core(stack)?;
+    let Some(target) = object_arg(stack, 3) else {
+        return Ok(0);
+    };
+    let Some(alife) = core.alife() else {
+        return Ok(0);
+    };
+    let (from, to) = (
+        object.try_borrow().map_err(q)?.desc.id,
+        target.try_borrow().map_err(q)?.desc.id,
+    );
+    // `ALife::ERelationType`: `friend = 0`, `neutral = 1`, `enemy = 2`.
+    let wanted = match int(stack, 2) {
+        0 => 5000,
+        1 => 0,
+        2 => -5000,
+        other => other,
+    };
+    let community = alife.community_of(from);
+    let relation = alife.with_communities(core, |table| {
+        table.relation(community, alife.community_of(to))
+    });
+    alife.set_goodwill(
+        core,
+        from,
+        to,
+        wanted
+            .wrapping_sub(alife.community_goodwill(community, to))
+            .wrapping_sub(relation),
+    );
+    Ok(0)
+}
+
+fn find_smart_cover_object(core: &Core, name: &str) -> Option<ObjectRef> {
+    if name.is_empty() {
+        return None;
+    }
+    core.objects
+        .borrow()
+        .values()
+        .find(|obj| obj.try_borrow().is_ok_and(|o| o.desc.name == name))
+        .cloned()
+}
+
+fn set_dest_smart_cover(stack: &mut Stack) -> Result<i32, String> {
+    let (core, object) = this_core(stack)?;
+    let next = (stack.top() >= 2 && !matches!(stack.value(2), Value::Nil))
+        .then(|| stack.string_lenient(2))
+        .filter(|n| !n.is_empty());
+    let cover_pos = next
+        .as_deref()
+        .and_then(|name| find_smart_cover_object(core, name))
+        .and_then(|cov| cov.try_borrow().ok().map(|c| c.position()));
+    let mut o = object.try_borrow_mut().map_err(q)?;
+    match next {
+        Some(name) => {
+            let near = cover_pos.is_some_and(|cp| o.position().distance_to_xz(cp) <= 1.5);
+            if o.person.dest_smart_cover.as_deref() != Some(name.as_str()) {
+                o.person.dest_smart_cover = Some(name);
+                o.person.in_smart_cover = near;
+                o.person.path_completed = near;
+            }
+        }
+        None => {
+            o.person.dest_smart_cover = None;
+            o.person.in_smart_cover = false;
+        }
+    }
+    Ok(0)
+}
+
+fn get_dest_smart_cover(stack: &mut Stack) -> Result<i32, String> {
+    let (core, object) = this_core(stack)?;
+    let name = object
+        .try_borrow()
+        .map_err(q)?
+        .person
+        .dest_smart_cover
+        .clone();
+    match name.and_then(|n| find_smart_cover_object(core, &n)) {
+        Some(cov) => {
+            stack.push_object(ObjectHandle(cov))?;
+            Ok(1)
+        }
+        None => nil(stack),
+    }
+}
+
+fn cover_time(stack: &mut Stack, which: u8) -> Result<i32, String> {
+    if stack.top() >= 2 {
+        let v = stack.number_lenient(2) as f32;
+        return write(stack, |o| match which {
+            0 => o.person.idle_min_time = v,
+            1 => o.person.idle_max_time = v,
+            2 => o.person.lookout_min_time = v,
+            _ => o.person.lookout_max_time = v,
+        });
+    }
+    let v = read(stack, |o| match which {
+        0 => o.person.idle_min_time,
+        1 => o.person.idle_max_time,
+        2 => o.person.lookout_min_time,
+        _ => o.person.lookout_max_time,
+    })?;
+    number(stack, f64::from(v))
+}
+
+fn set_smart_cover_target(stack: &mut Stack) -> Result<i32, String> {
+    let target = if stack.top() < 2 || matches!(stack.value(2), Value::Nil) {
+        SmartCoverTarget::None
+    } else if let Ok(pos) = stack.get::<Fvector>(2) {
+        SmartCoverTarget::Pos(pos)
+    } else if let Some(obj) = object_arg(stack, 2) {
+        SmartCoverTarget::Obj(obj.try_borrow().map_err(q)?.desc.id)
+    } else {
+        SmartCoverTarget::None
+    };
+    write(stack, |o| o.person.smart_cover_target = target)
+}
+
+fn set_smart_cover_target_selector(stack: &mut Stack) -> Result<i32, String> {
+    let (core, object) = this_core(stack)?;
+    let l = stack.l;
+    // SAFETY: `l` is the live Lua state of this call.
+    let next = unsafe {
+        if stack.top() >= 2 && lua_isfunction(l, 2) {
+            lua_pushvalue(l, 2);
+            let fn_ref = luaL_ref(l, LUA_REGISTRYINDEX);
+            let obj_ref = if stack.top() >= 3 && !lua_isnil(l, 3) && lua_type(l, 3) != -1 {
+                lua_pushvalue(l, 3);
+                Some(luaL_ref(l, LUA_REGISTRYINDEX))
+            } else {
+                None
+            };
+            Some((fn_ref, obj_ref))
+        } else {
+            None
+        }
+    };
+    let prev = object
+        .try_borrow_mut()
+        .map_err(q)?
+        .person
+        .smart_cover_target_selector
+        .replace_or_clear(next);
+    if let Some((fn_ref, obj_ref)) = prev {
+        let l = core.state();
+        // SAFETY: releasing previous registry refs owned by `object`.
+        unsafe {
+            luaL_unref(l, LUA_REGISTRYINDEX, fn_ref);
+            if let Some(obj_ref) = obj_ref {
+                luaL_unref(l, LUA_REGISTRYINDEX, obj_ref);
+            }
+        }
+    }
+    Ok(0)
+}
+
+fn suitable_smart_cover(stack: &mut Stack) -> Result<i32, String> {
+    let (core, _) = this_core(stack)?;
+    let Some(cov) = object_arg(stack, 2) else {
+        return boolean(stack, false);
+    };
+    let id = cov.try_borrow().map_err(q)?.desc.id;
+    let is_cover = core
+        .alife()
+        .and_then(|al| al.object(id))
+        .is_some_and(|so| so.borrow().kind.is(Kind::SmartCover));
+    boolean(stack, is_cover)
+}
+
+fn loophole_matches(core: &Core, cover_name: &str, pos: Fvector, check_fov: bool) -> bool {
+    let Some(cov) = find_smart_cover_object(core, cover_name) else {
+        return false;
+    };
+    let (cp, dir) = {
+        let Ok(c) = cov.try_borrow() else {
+            return false;
+        };
+        (c.position(), c.direction())
+    };
+    let dx = pos.x - cp.x;
+    let dz = pos.z - cp.z;
+    let dist_sq = dx * dx + dz * dz;
+    if !check_fov {
+        return dist_sq <= 90.0 * 90.0;
+    }
+    if dist_sq < 1e-4 {
+        return true;
+    }
+    let f_len = (dir.x * dir.x + dir.z * dir.z).sqrt();
+    if f_len < 1e-4 {
+        return dist_sq <= 90.0 * 90.0;
+    }
+    let dist = dist_sq.sqrt();
+    dist <= 90.0 && ((dx * dir.x + dz * dir.z) / (dist * f_len)) >= -0.35
+}
+
+fn current_loophole_check(stack: &mut Stack, check_fov: bool) -> Result<i32, String> {
+    let (core, object) = this_core(stack)?;
+    let Ok(pos) = stack.get::<Fvector>(2) else {
+        return boolean(stack, false);
+    };
+    let cover = object
+        .try_borrow()
+        .map_err(q)?
+        .person
+        .dest_smart_cover
+        .clone();
+    let ok = cover
+        .as_deref()
+        .is_some_and(|name| loophole_matches(core, name, pos, check_fov));
+    boolean(stack, ok)
+}
+
+fn named_loophole_check(stack: &mut Stack, check_fov: bool) -> Result<i32, String> {
+    let (core, _) = this_core(stack)?;
+    let cover_name = stack.string_lenient(2);
+    let Ok(pos) = stack.get::<Fvector>(4) else {
+        return boolean(stack, false);
+    };
+    boolean(stack, loophole_matches(core, &cover_name, pos, check_fov))
 }
 
 fn character_rank(stack: &mut Stack) -> Result<i32, String> {
@@ -2380,5 +2734,104 @@ mod tests {
                 Value::Number(1.0),
             ]
         );
+    }
+
+    #[test]
+    fn clear_sky_smart_covers_torso_and_faction_war_work() {
+        let (mut engine, log) = engine(&[
+            (
+                "configs/system.ltx",
+                "[actor]\nclass = O_ACTOR\n[stalker]\nclass = AI_STL\n[smart_cover]\nclass = SMRTCOVR\n[game_relations]\nattitude_neutal_threshold = -400\nattitude_friend_threshold = 500\ncommunities = actor, 0, stalker, 1, csky, 2, bandit, 3\n",
+            ),
+            ("configs/alife.ltx", "[alife]\n"),
+            (
+                "scripts/_g.script",
+                "function start_game_callback() end\n\
+                 pda = {\n\
+                     fill_faction_state = function(st)\n\
+                         st.name = 'Name_' .. st.faction_id\n\
+                         st.icon_big = st.faction_id .. '_big'\n\
+                         st.member_count = 12\n\
+                         st.resource = 40\n\
+                         st.power = st.faction_id == 'csky' and 90 or 50\n\
+                         st.war_state1 = 'stage_1'\n\
+                         st.actor_goodwill = 750\n\
+                     end,\n\
+                     get_max_member_count = function() return 20 end,\n\
+                     get_max_resource = function() return 80 end,\n\
+                     get_max_power = function() return 100 end,\n\
+                     get_stat = function(i) return 'stat_' .. tostring(i) end,\n\
+                 }\n",
+            ),
+        ]);
+        engine.start();
+        assert_eq!(engine.start_game(), Ok(()), "{:?}", log.borrow());
+        engine
+            .lua()
+            .run_str(
+                "local st = alife():create('stalker', vector():set(3, 0, 4), 0, 0)\n\
+                 st:o_torso().yaw = 1.25\n\
+                 local cov = alife():create('smart_cover', vector():set(3, 0, 4.5), 0, 0)",
+            )
+            .unwrap();
+        for (id, name, sec, pos) in [
+            (0u16, "actor", "actor", [0.0, 0.0, 0.0]),
+            (1u16, "npc1", "stalker", [3.0, 0.0, 4.0]),
+            (2u16, "cov1", "smart_cover", [3.0, 0.0, 4.5]),
+        ] {
+            engine
+                .spawn_object(ObjectSpawn {
+                    id,
+                    name: name.into(),
+                    section: sec.into(),
+                    position: pos,
+                    direction: [0.0, 0.0, 1.0],
+                    ..ObjectSpawn::default()
+                })
+                .unwrap();
+        }
+        let res = engine
+            .lua()
+            .run_str(
+                "local actor = level.object_by_id(0)\n\
+                 local npc = level.object_by_id(1)\n\
+                 local cov = level.object_by_id(2)\n\
+                 local se_npc = alife():object(1)\n\
+                 npc:set_relation(2, actor)\n\
+                 local rel_enemy = npc:relation(actor)\n\
+                 npc:set_relation(0, actor)\n\
+                 local rel_friend = npc:relation(actor)\n\
+                 npc:use_smart_covers_only(true)\n\
+                 npc:idle_min_time(1.5)\n\
+                 npc:lookout_max_time(3.5)\n\
+                 npc:set_dest_smart_cover('cov1')\n\
+                 npc:set_dest_loophole('lh_1')\n\
+                 npc:set_smart_cover_target_fire()\n\
+                 npc:set_smart_cover_target(vector():set(3, 0, 20))\n\
+                 return math.floor(se_npc:o_torso().x * 100 + 0.5), rel_enemy, rel_friend, \
+                        npc:in_smart_cover(), npc:get_dest_smart_cover_name(), \
+                        npc:suitable_smart_cover(cov), \
+                        npc:in_current_loophole_fov(vector():set(3, 0, 20)), \
+                        npc:idle_min_time(), npc:lookout_max_time()",
+            )
+            .unwrap();
+        assert_eq!(
+            res,
+            vec![
+                Value::Number(125.0),
+                Value::Number(2.0),
+                Value::Number(0.0),
+                Value::Bool(true),
+                Value::Str("cov1".into()),
+                Value::Bool(true),
+                Value::Bool(true),
+                Value::Number(1.5),
+                Value::Number(3.5),
+            ]
+        );
+        let fw = engine.core().query_faction_war().expect("faction war view");
+        assert_eq!(fw.max_power, 100.0);
+        assert_eq!(fw.ranking_factions.first().unwrap().faction_id, "csky");
+        assert_eq!(fw.stats[3], "stat_3");
     }
 }

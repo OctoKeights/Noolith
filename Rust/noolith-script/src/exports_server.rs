@@ -121,6 +121,36 @@ impl ScriptClass for VectorRef {
     }
 }
 
+/// `SRotation` / `Fvector` hybrid for `o_torso`: supports both property access
+/// (`se_obj.o_torso.x`, C++ parity) and method call (`se_obj:o_torso().yaw`,
+/// Clear Sky).
+struct TorsoRef {
+    object: ServerRef,
+}
+
+impl ScriptClass for TorsoRef {
+    fn with_base(&self, wanted: TypeId, f: &mut dyn FnMut(&dyn Any)) -> bool {
+        if wanted != TypeId::of::<Fvector>() {
+            return false;
+        }
+        let Ok(object) = self.object.try_borrow() else {
+            return false;
+        };
+        f(&object.torso);
+        true
+    }
+    fn with_base_mut(&mut self, wanted: TypeId, f: &mut dyn FnMut(&mut dyn Any)) -> bool {
+        if wanted != TypeId::of::<Fvector>() {
+            return false;
+        }
+        let Ok(mut object) = self.object.try_borrow_mut() else {
+            return false;
+        };
+        f(&mut object.torso);
+        true
+    }
+}
+
 const OBJECTS_TABLE: &CStr = c"noolith.server_objects";
 const SPAWN_INIS_TABLE: &CStr = c"noolith.spawn_inis";
 
@@ -521,7 +551,11 @@ fn force_set_goodwill(s: &mut Stack) -> Result<i32, String> {
 
 fn vector_property(stack: &mut Stack, kind: Kind, field: VectorField) -> Result<i32, String> {
     let o = object_of(stack, 1, kind)?;
-    stack.push_object_as::<Fvector, VectorRef>(VectorRef { object: o, field })?;
+    if matches!(field, VectorField::Torso) {
+        stack.push_object(TorsoRef { object: o })?;
+    } else {
+        stack.push_object_as::<Fvector, VectorRef>(VectorRef { object: o, field })?;
+    }
     Ok(1)
 }
 
@@ -1389,6 +1423,51 @@ macro_rules! register {
 
 /// Registers the server classes (`ExportServerObjects`, but for `net_packet`).
 pub fn register_server(lua: &mut Lua) -> Result<(), String> {
+    lua.class::<TorsoRef>("__noolith_torso")
+        .base::<Fvector>()
+        .property(
+            "yaw",
+            f!(|s| {
+                let v = s.get::<Fvector>(1).map_err(|_| QUIET.to_string())?;
+                number(s, f64::from(v.x))
+            }),
+            Some(f!(|s| {
+                let n = s.number_lenient(2) as f32;
+                let _ = s.with_mut(1, |v: &mut Fvector| v.x = n);
+                Ok(0)
+            })),
+        )
+        .property(
+            "pitch",
+            f!(|s| {
+                let v = s.get::<Fvector>(1).map_err(|_| QUIET.to_string())?;
+                number(s, f64::from(v.y))
+            }),
+            Some(f!(|s| {
+                let n = s.number_lenient(2) as f32;
+                let _ = s.with_mut(1, |v: &mut Fvector| v.y = n);
+                Ok(0)
+            })),
+        )
+        .property(
+            "roll",
+            f!(|s| {
+                let v = s.get::<Fvector>(1).map_err(|_| QUIET.to_string())?;
+                number(s, f64::from(v.z))
+            }),
+            Some(f!(|s| {
+                let n = s.number_lenient(2) as f32;
+                let _ = s.with_mut(1, |v: &mut Fvector| v.z = n);
+                Ok(0)
+            })),
+        )
+        .function("__call", |s| {
+            s.push_copy(1);
+            Ok(1)
+        })
+        .register()?;
+    let _ = lua.run_str("rawset(_G, '__noolith_torso', nil)");
+
     lua.class::<BrainRef>("CALifeMonsterBrain")
         .function(
             "can_choose_alife_tasks",

@@ -57,10 +57,12 @@ pub struct HudData {
     cross_color: Cell<Color>,
     // `hud_states`.
     health: Part,
+    armor: Part,
     stamina: Part,
     cur_ammo: Part,
     fmj_ammo: Part,
     ap_ammo: Part,
+    ammo_combined: Part,
     grenade: Part,
     weapon_icon: Part,
     fire_mode: Part,
@@ -109,10 +111,12 @@ impl Default for HudData {
             max_radius: Cell::new(1.0),
             cross_color: Cell::new(0x80B3_B3B3),
             health: Part::default(),
+            armor: Part::default(),
             stamina: Part::default(),
             cur_ammo: Part::default(),
             fmj_ammo: Part::default(),
             ap_ammo: Part::default(),
+            ammo_combined: Part::default(),
             grenade: Part::default(),
             weapon_icon: Part::default(),
             fire_mode: Part::default(),
@@ -290,6 +294,7 @@ fn update_active_item(d: &HudData, actor: &ActorRef) {
         (&d.cur_ammo, false),
         (&d.fmj_ammo, false),
         (&d.ap_ammo, true),
+        (&d.ammo_combined, false),
         (&d.weapon_icon, false),
     ] {
         if let Some(s) = get(s) {
@@ -337,6 +342,9 @@ fn show_grenades(d: &HudData, actor: &Actor, item: &ItemRef, info: &ItemInfo) {
     if let Some(cur_ammo) = get(&d.cur_ammo) {
         cur_ammo.set_text(&n.to_string());
     }
+    if let Some(ammo_combined) = get(&d.ammo_combined) {
+        ammo_combined.set_text(&n.to_string());
+    }
     if let Some(fmj_ammo) = get(&d.fmj_ammo) {
         fmj_ammo.set_text("");
     }
@@ -379,6 +387,10 @@ fn show_weapon(d: &HudData, actor: &Actor, item: &ItemRef, info: &ItemInfo) {
             .borrow()
             .grenade_type
             .clamp(0, g_classes.len() as i32 - 1);
+        if let Some(ammo_combined) = get(&d.ammo_combined) {
+            let total_g = actor.inventory.ammo_count(&g_classes[g_kind as usize]);
+            ammo_combined.set_text(&format!("{}/{total_g}", item.borrow().grenade_ammo));
+        }
         let ammo = actor
             .inventory
             .catalogue()
@@ -393,7 +405,15 @@ fn show_weapon(d: &HudData, actor: &Actor, item: &ItemRef, info: &ItemInfo) {
     }
     let classes = &info.ammo_classes;
     if classes.is_empty() {
+        if let Some(ammo_combined) = get(&d.ammo_combined) {
+            ammo_combined.set_text(&item.borrow().ammo.to_string());
+        }
         return;
+    }
+    let kind = item.borrow().ammo_type.clamp(0, classes.len() as i32 - 1);
+    if let Some(ammo_combined) = get(&d.ammo_combined) {
+        let total = actor.inventory.ammo_count(&classes[kind as usize]);
+        ammo_combined.set_text(&format!("{}/{total}", item.borrow().ammo));
     }
     if let Some(fmj_ammo) = get(&d.fmj_ammo) {
         fmj_ammo.set_text(&actor.inventory.ammo_count(&classes[0]).to_string());
@@ -425,7 +445,6 @@ fn show_weapon(d: &HudData, actor: &Actor, item: &ItemRef, info: &ItemInfo) {
             mode.to_string()
         });
     }
-    let kind = item.borrow().ammo_type.clamp(0, classes.len() as i32 - 1);
     let ammo = actor
         .inventory
         .catalogue()
@@ -599,13 +618,22 @@ pub trait HudExt: Window {
             let _scope = XmlScope::new(&xml, xml.navigate_to_node("hud_states", 0));
             let states = Some(&*states);
             xml_init::create_static(&xml, "back", states, 0);
+            xml_init::create_static(&xml, "back_v", states, 0);
+            xml_init::create_static(&xml, "static_armor", states, 0);
+            xml_init::create_static(&xml, "back_over_arrow", states, 0);
             *d.health.borrow_mut() =
                 xml_init::create_progress_bar(&xml, "progress_bar_health", states);
+            *d.armor.borrow_mut() =
+                xml_init::create_progress_bar(&xml, "progress_bar_armor", states);
             *d.stamina.borrow_mut() =
                 xml_init::create_progress_bar(&xml, "progress_bar_stamina", states);
             *d.cur_ammo.borrow_mut() = xml_init::create_static(&xml, "static_cur_ammo", states, 0);
             *d.fmj_ammo.borrow_mut() = xml_init::create_static(&xml, "static_fmj_ammo", states, 0);
             *d.ap_ammo.borrow_mut() = xml_init::create_static(&xml, "static_ap_ammo", states, 0);
+            if d.cur_ammo.borrow().is_none() {
+                *d.ammo_combined.borrow_mut() =
+                    xml_init::create_static(&xml, "static_ammo", states, 0);
+            }
             *d.grenade.borrow_mut() = xml_init::create_static(&xml, "static_grenade", states, 0);
             *d.weapon_icon.borrow_mut() =
                 xml_init::create_static(&xml, "static_wpn_icon", states, 0);
@@ -814,6 +842,103 @@ fn parse_hud_rect(s: &str) -> Option<Rect> {
     Some(Rect::new(v[0], v[1], v[2], v[3]))
 }
 
+fn init_minimap_layout(this: &dyn Window, d: &HudData, zxml: &XmlReader, kx: f32) {
+    let raw_back_h = zxml.read_attrib_flt("minimap:background", 0, "height", 0.30);
+    if raw_back_h > 2.0 {
+        let bx = zxml.read_attrib_flt("minimap:background", 0, "x", 4.0);
+        let by = zxml.read_attrib_flt("minimap:background", 0, "y", 3.0);
+        let bw = zxml.read_attrib_flt("minimap:background", 0, "width", 197.0);
+        d.minimap_back_rect
+            .set(Rect::new(bx, by, bx + bw, by + raw_back_h));
+        let fx = zxml.read_attrib_flt("minimap:level_frame", 0, "x", 20.0);
+        let fy = zxml.read_attrib_flt("minimap:level_frame", 0, "y", 14.0);
+        let fw = zxml.read_attrib_flt("minimap:level_frame", 0, "width", 163.0);
+        let fh = zxml.read_attrib_flt("minimap:level_frame", 0, "height", 166.0);
+        let frame_rect = Rect::new(fx, fy, fx + fw, fy + fh);
+        d.minimap_frame.set(frame_rect);
+        let cx = (frame_rect.x1 + frame_rect.x2) * 0.5;
+        let cy = (frame_rect.y1 + frame_rect.y2) * 0.5;
+        let comp_x = zxml.read_attrib_flt("minimap:compass", 0, "x", 141.0);
+        let comp_y = zxml.read_attrib_flt("minimap:compass", 0, "y", 18.0);
+        let cw = zxml.read_attrib_flt("minimap:compass", 0, "width", 31.0);
+        let ch = zxml.read_attrib_flt("minimap:compass", 0, "height", 31.0);
+        d.minimap_compass_rect
+            .set(Rect::new(comp_x, comp_y, comp_x + cw, comp_y + ch));
+        let ptw = zxml.read_attrib_flt("minimap:center", 0, "width", 4.0) * kx;
+        let pth = zxml.read_attrib_flt("minimap:center", 0, "height", 4.0);
+        d.minimap_center_rect.set(Rect::new(
+            cx - ptw * 0.5,
+            cy - pth * 0.5,
+            cx + ptw * 0.5,
+            cy + pth * 0.5,
+        ));
+        *d.minimap_clock.borrow_mut() =
+            xml_init::create_static(zxml, "minimap:clock_wnd", Some(this), 0);
+        if let Some(sc_box) = xml_init::create_static(zxml, "minimap:static_counter", Some(this), 0)
+        {
+            *d.minimap_counter.borrow_mut() = xml_init::create_static(
+                zxml,
+                "minimap:static_counter:text_static",
+                Some(&*sc_box),
+                0,
+            );
+        } else {
+            *d.minimap_counter.borrow_mut() =
+                xml_init::create_static(zxml, "minimap:static_counter:text_static", Some(this), 0);
+        }
+        return;
+    }
+    let back_h = raw_back_h * BASE_HEIGHT;
+    let back_w = back_h * kx;
+    let frame_h = zxml.read_attrib_flt("minimap:level_frame", 0, "height", 0.217) * BASE_HEIGHT;
+    let frame_w = frame_h * kx;
+    let back_rect = Rect::new(9.0, 6.0, 9.0 + back_w, 6.0 + back_h);
+    let cx = (back_rect.x1 + back_rect.x2) * 0.5;
+    let cy = (back_rect.y1 + back_rect.y2) * 0.5;
+    d.minimap_back_rect.set(back_rect);
+    d.minimap_frame.set(Rect::new(
+        cx - frame_w * 0.5,
+        cy - frame_h * 0.5,
+        cx + frame_w * 0.5,
+        cy + frame_h * 0.5,
+    ));
+    let cw = zxml.read_attrib_flt("minimap:compass", 0, "width", 9.0) * kx;
+    let ch = zxml.read_attrib_flt("minimap:compass", 0, "height", 30.0);
+    let comp_cx = back_rect.x1 + zxml.read_attrib_flt("minimap:compass", 0, "x", 0.15) * back_w;
+    let comp_cy = back_rect.y1 + zxml.read_attrib_flt("minimap:compass", 0, "y", 0.11) * back_h;
+    d.minimap_compass_rect.set(Rect::new(
+        comp_cx - cw * 0.5,
+        comp_cy - ch * 0.5,
+        comp_cx + cw * 0.5,
+        comp_cy + ch * 0.5,
+    ));
+    let ptw = zxml.read_attrib_flt("minimap:center", 0, "width", 4.0) * kx;
+    let pth = zxml.read_attrib_flt("minimap:center", 0, "height", 4.0);
+    d.minimap_center_rect.set(Rect::new(
+        cx - ptw * 0.5,
+        cy - pth * 0.5,
+        cx + ptw * 0.5,
+        cy + pth * 0.5,
+    ));
+    let clock = xml_init::create_static(zxml, "minimap:clock_wnd", Some(this), 0);
+    if let Some(clock) = &clock {
+        let cl_x = back_rect.x1 + zxml.read_attrib_flt("minimap:clock_wnd", 0, "x", 0.15) * back_w;
+        let cl_y = back_rect.y1 + zxml.read_attrib_flt("minimap:clock_wnd", 0, "y", 0.86) * back_h;
+        clock.set_wnd_rect(Rect::new(cl_x - 20.0, cl_y - 8.0, cl_x + 20.0, cl_y + 8.0));
+    }
+    *d.minimap_clock.borrow_mut() = clock;
+    let counter =
+        xml_init::create_static(zxml, "minimap:static_counter:text_static", Some(this), 0);
+    if let Some(counter) = &counter {
+        let ct_x =
+            back_rect.x1 + zxml.read_attrib_flt("minimap:static_counter", 0, "x", 0.94) * back_w;
+        let ct_y =
+            back_rect.y1 + zxml.read_attrib_flt("minimap:static_counter", 0, "y", 0.50) * back_h;
+        counter.set_wnd_rect(Rect::new(ct_x - 9.0, ct_y - 9.0, ct_x + 9.0, ct_y + 9.0));
+    }
+    *d.minimap_counter.borrow_mut() = counter;
+}
+
 fn init_minimap(this: &dyn Window, d: &HudData) {
     let mut zxml = XmlReader::new();
     if !with_ui(|ui| ui.load_xml(&mut zxml, "zone_map.xml", "ui")).unwrap_or(false) {
@@ -828,21 +953,6 @@ fn init_minimap(this: &dyn Window, d: &HudData) {
     } else {
         1.0
     };
-    let back_h = zxml.read_attrib_flt("minimap:background", 0, "height", 0.30) * BASE_HEIGHT;
-    let back_w = back_h * kx;
-    let frame_h = zxml.read_attrib_flt("minimap:level_frame", 0, "height", 0.217) * BASE_HEIGHT;
-    let frame_w = frame_h * kx;
-    let back_rect = Rect::new(9.0, 6.0, 9.0 + back_w, 6.0 + back_h);
-    let cx = (back_rect.x1 + back_rect.x2) * 0.5;
-    let cy = (back_rect.y1 + back_rect.y2) * 0.5;
-    let frame_rect = Rect::new(
-        cx - frame_w * 0.5,
-        cy - frame_h * 0.5,
-        cx + frame_w * 0.5,
-        cy + frame_h * 0.5,
-    );
-    d.minimap_back_rect.set(back_rect);
-    d.minimap_frame.set(frame_rect);
     *d.minimap_back_tex.borrow_mut() = zxml.read(
         "minimap:background:texture",
         0,
@@ -850,44 +960,8 @@ fn init_minimap(this: &dyn Window, d: &HudData) {
     );
     *d.minimap_compass_tex.borrow_mut() =
         zxml.read("minimap:compass:texture", 0, "ui_inGame2_Radar_compass");
-    let cw = zxml.read_attrib_flt("minimap:compass", 0, "width", 9.0) * kx;
-    let ch = zxml.read_attrib_flt("minimap:compass", 0, "height", 30.0);
-    let comp_cx = back_rect.x1 + zxml.read_attrib_flt("minimap:compass", 0, "x", 0.15) * back_w;
-    let comp_cy = back_rect.y1 + zxml.read_attrib_flt("minimap:compass", 0, "y", 0.11) * back_h;
-    d.minimap_compass_rect.set(Rect::new(
-        comp_cx - cw * 0.5,
-        comp_cy - ch * 0.5,
-        comp_cx + cw * 0.5,
-        comp_cy + ch * 0.5,
-    ));
     *d.minimap_center_tex.borrow_mut() = zxml.read("minimap:center:texture", 0, "ui_minimap_point");
-    let ptw = zxml.read_attrib_flt("minimap:center", 0, "width", 4.0) * kx;
-    let pth = zxml.read_attrib_flt("minimap:center", 0, "height", 4.0);
-    d.minimap_center_rect.set(Rect::new(
-        cx - ptw * 0.5,
-        cy - pth * 0.5,
-        cx + ptw * 0.5,
-        cy + pth * 0.5,
-    ));
-
-    let clock = xml_init::create_static(&zxml, "minimap:clock_wnd", Some(this), 0);
-    if let Some(clock) = &clock {
-        let cl_x = back_rect.x1 + zxml.read_attrib_flt("minimap:clock_wnd", 0, "x", 0.15) * back_w;
-        let cl_y = back_rect.y1 + zxml.read_attrib_flt("minimap:clock_wnd", 0, "y", 0.86) * back_h;
-        clock.set_wnd_rect(Rect::new(cl_x - 20.0, cl_y - 8.0, cl_x + 20.0, cl_y + 8.0));
-    }
-    *d.minimap_clock.borrow_mut() = clock;
-
-    let counter =
-        xml_init::create_static(&zxml, "minimap:static_counter:text_static", Some(this), 0);
-    if let Some(counter) = &counter {
-        let ct_x =
-            back_rect.x1 + zxml.read_attrib_flt("minimap:static_counter", 0, "x", 0.94) * back_w;
-        let ct_y =
-            back_rect.y1 + zxml.read_attrib_flt("minimap:static_counter", 0, "y", 0.50) * back_h;
-        counter.set_wnd_rect(Rect::new(ct_x - 9.0, ct_y - 9.0, ct_x + 9.0, ct_y + 9.0));
-    }
-    *d.minimap_counter.borrow_mut() = counter;
+    init_minimap_layout(this, d, &zxml, kx);
 
     d.minimap_levels.borrow_mut().clear();
     let game = Ini::load("configs/game.ltx", &fs);
@@ -1072,12 +1146,19 @@ pub fn hud_update(this: &dyn Window) {
     }
     let actor = d.actor.borrow().clone();
     if let Some(actor) = actor {
-        let (health, power) = {
+        let (health, power, armor) = {
             let actor = actor.borrow();
-            (actor.condition.health, actor.condition.power)
+            let armor = actor
+                .inventory
+                .item_from_slot(OUTFIT_SLOT)
+                .map_or(0.0, |it| it.borrow().condition);
+            (actor.condition.health, actor.condition.power, armor)
         };
         if let Some(bar) = get(&d.health) {
             bar.set_progress_pos((health * 100.0 * 35.0).ceil() / 35.0);
+        }
+        if let Some(bar) = get(&d.armor) {
+            bar.set_progress_pos((armor * 100.0 * 35.0).ceil() / 35.0);
         }
         if let Some(bar) = get(&d.stamina) {
             bar.set_progress_pos((power * 100.0 * 35.0).ceil() / 35.0);

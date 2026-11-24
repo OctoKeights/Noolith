@@ -661,6 +661,9 @@ impl Core {
         if !started.unwrap_or(false) {
             return false;
         }
+        if !self.ui_state.talk_menu_shown.replace(true) {
+            self.notify_actor_menu_mode(10);
+        }
         // `CUIGameSP::StartTalk`: the talk window over the game.
         if self.is_game_ui_active() {
             let game = self.game_ui();
@@ -717,6 +720,9 @@ impl Core {
         self.tell_talk(TalkSignal::Stop);
         if self.has_game_ui() {
             self.game_ui().hide_talk();
+        }
+        if self.ui_state.talk_menu_shown.replace(false) {
+            self.notify_actor_menu_mode(11);
         }
     }
 

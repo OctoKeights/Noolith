@@ -430,6 +430,7 @@ pub struct DragDropListData {
     pub blocker: RefCell<Option<Wnd>>,
     pub blocker_spacing: Cell<Vec2>,
     pub max_capacity: Cell<Vec2i>,
+    pub item_cell_override: Cell<Vec2i>,
     container: Wnd,
     scroll: Wnd,
     cell_size: Cell<Vec2i>,
@@ -460,6 +461,7 @@ impl DragDropListData {
             blocker: RefCell::new(None),
             blocker_spacing: Cell::new(Vec2::default()),
             max_capacity: Cell::new(Vec2i::new(0, 0)),
+            item_cell_override: Cell::new(Vec2i::new(0, 0)),
             container: make(CellContainer {
                 base: WindowBase::new("CUICellContainer"),
             }),
@@ -543,8 +545,12 @@ fn client_area(this: &dyn Window) -> Rect {
     r
 }
 
-/// The grid size as placed (turned for vertical lists).
+/// The grid size as placed (turned for vertical lists, or overridden by the list).
 fn item_cells(d: &DragDropListData, item: &dyn Window) -> Vec2i {
+    let ov = d.item_cell_override.get();
+    if ov.x > 0 && ov.y > 0 {
+        return ov;
+    }
     let mut s = item.ci().grid_size.get();
     if d.vertical_placement.get() {
         std::mem::swap(&mut s.x, &mut s.y);
@@ -1231,6 +1237,10 @@ pub fn init_drag_drop_list(xml: &XmlReader, path: &str, index: i32, w: &dyn Wind
         xml.read_attrib_int_of(node, "rows_num", 0),
     ));
     let d = w.ddl();
+    d.item_cell_override.set(Vec2i::new(
+        xml.read_attrib_int_of(node, "item_cell_size_override_x", 0),
+        xml.read_attrib_int_of(node, "item_cell_size_override_y", 0),
+    ));
     d.auto_grow
         .set(xml.read_attrib_int_of(node, "unlimited", 0) != 0);
     d.grouping

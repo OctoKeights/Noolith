@@ -563,6 +563,12 @@ pub fn register_objects(lua: &mut Lua) -> Result<(), String> {
             .map_or_else(String::new, |core| core.host().weather_name());
         text(s, &name)
     });
+    namespace_function(lua, "level", "get_weather_current", |s| {
+        let name = s
+            .core()
+            .map_or_else(String::new, |core| core.host().weather_name());
+        text(s, &name)
+    });
     namespace_function(lua, "level", "is_wfx_playing", |s| {
         let playing = s.core().is_some_and(|core| core.host().is_wfx_playing());
         boolean(s, playing)

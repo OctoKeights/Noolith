@@ -777,6 +777,8 @@ pub struct ActorMenuData {
     weight: Part,
     weight_max: Part,
     exit_button: Part,
+    exit_default_pos: Cell<Vec2>,
+    single_trade_button: Cell<bool>,
     // The search window's own parts.
     search: RefCell<Option<Rc<dyn SearchPartner>>>,
     left_background: Part,
@@ -810,6 +812,8 @@ pub struct ActorMenuData {
     upgrade_buttons: RefCell<Vec<(String, Wnd, UpgradeSlotView)>>,
     // `ui_actor_state_wnd`.
     health_state: Part,
+    stamina_state: Part,
+    armor_state: Part,
     bleeding_icons: [Part; 3],
     radiation_icons: [Part; 3],
     /// Radia, acid, shock, fire, psi, wound, fire_wound and power.
@@ -855,6 +859,8 @@ impl Default for ActorMenuData {
             weight: Part::default(),
             weight_max: Part::default(),
             exit_button: Part::default(),
+            exit_default_pos: Cell::new(Vec2::default()),
+            single_trade_button: Cell::new(false),
             search: RefCell::new(None),
             left_background: Part::default(),
             partner_info: Part::default(),
@@ -883,6 +889,8 @@ impl Default for ActorMenuData {
             upgrade_xml: RefCell::new(None),
             upgrade_buttons: RefCell::new(Vec::new()),
             health_state: Part::default(),
+            stamina_state: Part::default(),
+            armor_state: Part::default(),
             bleeding_icons: Default::default(),
             radiation_icons: Default::default(),
             sensors,
@@ -1293,6 +1301,18 @@ fn apply_mode(this: &dyn Window) {
     show(&d.buy_button, trading);
     show(&d.sell_button, trading);
     show(&d.upgrade_wnd, upgrading);
+    if !d.soc_layout.get()
+        && d.single_trade_button.get()
+        && let Some(exit) = part(&d.exit_button)
+    {
+        let mut pos = d.exit_default_pos.get();
+        if trading && let Some(tb) = part(&d.buy_button) {
+            pos.x = tb.get_wnd_pos().x + tb.get_width() + 2.0;
+        } else if searching && let Some(ta) = part(&d.take_all_button) {
+            pos.x = ta.get_wnd_pos().x + ta.get_width() + 2.0;
+        }
+        exit.set_wnd_pos(pos);
+    }
 }
 
 /// `CUIActorMenu::CanMoveToPartner`: they buy it, and can carry it with what's
@@ -2334,6 +2354,15 @@ fn update_actor_state(d: &ActorMenuData, actor: &Actor) {
     if let Some(health) = part(&d.health_state) {
         health.set_progress_pos((c.health * 55.0).floor() / 55.0);
     }
+    if let Some(stamina) = part(&d.stamina_state) {
+        stamina.set_progress_pos((c.power * 55.0).floor() / 55.0);
+    }
+    if let Some(armor) = part(&d.armor_state) {
+        let cond = inv
+            .item_from_slot(OUTFIT_SLOT)
+            .map_or(0.0, |it| it.borrow().condition);
+        armor.set_progress_pos((cond * 55.0).floor() / 55.0);
+    }
     let levels = |icons: &[Part; 3], v: f32| {
         let level = if v <= 0.0001 {
             0
@@ -2428,6 +2457,8 @@ fn init_characters(this: &dyn Window, xml: &XmlReader) {
         *d.name.borrow_mut() = xml_init::create_static(xml, "name_static", info, 0);
         *d.community.borrow_mut() = xml_init::create_static(xml, "community_static", info, 0);
         *d.icon.borrow_mut() = xml_init::create_static(xml, "icon", info, 0);
+        xml_init::create_static(xml, "icon_over", info, 0);
+        xml_init::create_static(xml, "commumity_big_icon_over", info, 0);
         if let Some(icon) = part(&d.icon) {
             icon.set_stretch_texture(true);
         }
@@ -2441,6 +2472,8 @@ fn init_characters(this: &dyn Window, xml: &XmlReader) {
         *d.partner_community.borrow_mut() =
             xml_init::create_static(xml, "community_static", info, 0);
         *d.partner_icon.borrow_mut() = xml_init::create_static(xml, "icon", info, 0);
+        xml_init::create_static(xml, "icon_over", info, 0);
+        xml_init::create_static(xml, "commumity_big_icon_over", info, 0);
         if let Some(icon) = part(&d.partner_icon) {
             icon.set_stretch_texture(true);
         }
@@ -2467,8 +2500,10 @@ fn init_lists(this: &dyn Window, xml: &XmlReader) {
     highlights[QUICK_LIST] = xml_init::create_static(xml, "quick_slot_highlight", me, 0);
     highlights[BELT_LIST] = xml_init::create_static(xml, "artefact_slot_highlight", me, 0);
     let mut highlight_dx = [0.0f32; LIST_COUNT];
+    let mut highlight_dy = [0.0f32; LIST_COUNT];
     highlight_dx[QUICK_LIST] = xml.read_attrib_flt("quick_slot_highlight", 0, "dx", 0.0);
     highlight_dx[BELT_LIST] = xml.read_attrib_flt("artefact_slot_highlight", 0, "dx", 0.0);
+    highlight_dy[BELT_LIST] = xml.read_attrib_flt("artefact_slot_highlight", 0, "dy", 0.0);
     for h in highlights.iter().flatten() {
         h.show(false);
         // The list draws it, under its cells.
@@ -2520,7 +2555,7 @@ fn init_lists(this: &dyn Window, xml: &XmlReader) {
             *l.ddl().highlighter.borrow_mut() = highlights[i].clone();
             l.ddl()
                 .highlighter_spacing
-                .set(Vec2::new(highlight_dx[i], 0.0));
+                .set(Vec2::new(highlight_dx[i], highlight_dy[i]));
         }
         *d.lists[i].borrow_mut() = l;
     }
@@ -2528,7 +2563,7 @@ fn init_lists(this: &dyn Window, xml: &XmlReader) {
         *belt.ddl().blocker.borrow_mut() = belt_blocker;
         belt.ddl().blocker_spacing.set(Vec2::new(
             xml.read_attrib_flt("belt_list_over", 0, "dx", 0.0),
-            0.0,
+            xml.read_attrib_flt("belt_list_over", 0, "dy", 0.0),
         ));
         belt.ddl().max_capacity.set(belt.cells_capacity());
     }
@@ -2544,6 +2579,9 @@ fn init_buttons(this: &dyn Window, xml: &XmlReader) {
     let d = menu(this);
     let me = Some(this);
     *d.exit_button.borrow_mut() = xml_init::create_3t_button(xml, "exit_button", me, 0);
+    if let Some(exit) = part(&d.exit_button) {
+        d.exit_default_pos.set(exit.get_wnd_pos());
+    }
     *d.partner_weight_caption.borrow_mut() =
         xml_init::create_static(xml, "partner_weight_caption", me, 0);
     *d.partner_weight.borrow_mut() = xml_init::create_static(xml, "partner_weight", me, 0);
@@ -2563,6 +2601,11 @@ fn init_buttons(this: &dyn Window, xml: &XmlReader) {
     bar("left_delimiter", &d.partner_bar);
     bar("right_delimiter", &d.actor_bar);
     *d.buy_button.borrow_mut() = xml_init::create_3t_button(xml, "trade_buy_button", me, 0);
+    if d.buy_button.borrow().is_none() {
+        let single = xml_init::create_3t_button(xml, "trade_button", me, 0);
+        d.single_trade_button.set(single.is_some());
+        *d.buy_button.borrow_mut() = single;
+    }
     *d.sell_button.borrow_mut() = xml_init::create_3t_button(xml, "trade_sell_button", me, 0);
 }
 
@@ -2578,7 +2621,9 @@ fn init_upgrade(this: &dyn Window) {
     let Some(wnd) = xml_init::create_window(&up_xml, "main", Some(this)) else {
         return;
     };
-    xml_init::create_static(&up_xml, "back", Some(&*wnd), 0);
+    if xml_init::create_static(&up_xml, "back", Some(&*wnd), 0).is_none() {
+        xml_init::create_static(&up_xml, "background", Some(&*wnd), 0);
+    }
     *d.upgrade_item_icon.borrow_mut() =
         xml_init::create_static(&up_xml, "item_static", Some(&*wnd), 0);
     let repair = xml_init::create_3t_button(&up_xml, "repair_button", Some(&*wnd), 0);
@@ -2773,10 +2818,16 @@ fn init_actor_state(this: &dyn Window, xml: &XmlReader) {
     if let Some(state) = xml_init::create_window(xml, "actor_state_info", me) {
         let _scope = XmlScope::new(xml, xml.navigate_to_node("actor_state_info", 0));
         let state = Some(&*state);
-        if let Some(h) = xml_init::create_window(xml, "health_state", state) {
-            let _s2 = XmlScope::new(xml, xml.navigate_to_node("health_state", 0));
-            *d.health_state.borrow_mut() =
-                xml_init::create_progress_bar(xml, "state_progress", Some(&*h));
+        for (node_name, bar_slot) in [
+            ("health_state", &d.health_state),
+            ("stamina_state", &d.stamina_state),
+            ("armor_state", &d.armor_state),
+        ] {
+            if let Some(h) = xml_init::create_window(xml, node_name, state) {
+                let _s2 = XmlScope::new(xml, xml.navigate_to_node(node_name, 0));
+                *bar_slot.borrow_mut() =
+                    xml_init::create_progress_bar(xml, "state_progress", Some(&*h));
+            }
         }
         let icons = |path: &str, out: &[Part; 3]| {
             if let Some(w) = xml_init::create_window(xml, path, state) {
@@ -2894,11 +2945,12 @@ fn fill_search_list(d: &ActorMenuData) {
 fn set_cell_limits(d: &ActorMenuData, inv: &Inventory) {
     // The belt's free cells: as many as the outfit holds.
     if let Some(belt) = list(d, BELT_LIST) {
-        belt.set_cells_capacity(Vec2i::new(
-            inv.belt_width()
-                .clamp(0, belt.ddl().max_capacity.get().x.max(1)),
-            1,
-        ));
+        let max_c = belt.ddl().max_capacity.get();
+        if max_c.y > max_c.x {
+            belt.set_cells_capacity(Vec2i::new(1, inv.belt_width().clamp(0, max_c.y.max(1))));
+        } else {
+            belt.set_cells_capacity(Vec2i::new(inv.belt_width().clamp(0, max_c.x.max(1)), 1));
+        }
     }
     // An outfit with its own helmet locks the helmet's cell.
     if let (Some(helmet), Some(catalogue)) = (list(d, HELMET_LIST), inv.catalogue()) {
@@ -3156,8 +3208,9 @@ pub fn actor_menu_send_message(
         is_part(sender, &d.sell_button),
     );
     if (buy || sell) && clicked {
-        // Shadow of Chernobyl's one button makes the whole deal.
-        perform_trade(this, buy || d.soc_layout.get(), sell || d.soc_layout.get());
+        // Shadow of Chernobyl's and Clear Sky's single button makes the whole deal.
+        let whole = d.soc_layout.get() || d.single_trade_button.get();
+        perform_trade(this, buy || whole, sell || whole);
         return;
     }
     if is_part(sender, &d.take_all_button) && clicked {
@@ -3295,6 +3348,17 @@ pub fn actor_menu_on_mouse_action(this: &dyn Window, x: f32, y: f32, mouse_actio
             end_drag();
             if let (true, Some(target)) = (is_cell, target) {
                 on_item_drop(this, &dragged, &target);
+            } else if is_cell
+                && d.lists[TRASH_LIST].borrow().is_none()
+                && !d.soc_layout.get()
+                && d.search.borrow().is_none()
+                && d.trade.borrow().is_none()
+                && d.upgrade.borrow().is_none()
+                && with_ui(|ui| ui.cursor.x < 295.0).unwrap_or(false)
+                && let Some(item) = cell_game_item(&*dragged)
+                && item.borrow().info.as_ref().is_some_and(|i| !i.quest_item)
+            {
+                drop_item(this, &item, false);
             }
         }
         return true;

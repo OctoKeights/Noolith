@@ -706,8 +706,9 @@ pub fn map_wnd_send_message(
             "btn_nav_right" => this.move_map(-step, 0.0),
             "btn_nav_zoom_in" => this.zoom_map(1.5, centre),
             "btn_nav_zoom_out" => this.zoom_map(1.0 / 1.5, centre),
-            "btn_nav_center" | "btn_task_focus" => this.view_actor(),
+            "btn_nav_center" | "btn_task_focus" | "btn_task_focus2" => this.view_actor(),
             "btn_nav_zmreset" | "btn_nav_reset" => this.reset_zoom(),
+            "btn_nav_legend" => {}
             _ => window_send_message(this, sender, message, data_of),
         }
         return;
@@ -753,7 +754,73 @@ pub struct TaskListEntry {
     pub active: bool,
 }
 
+/// Snapshot of one faction's state from Clear Sky's `pda.fill_faction_state`.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct FactionStateView {
+    pub faction_id: String,
+    pub name: String,
+    pub icon: String,
+    pub icon_big: String,
+    pub target: String,
+    pub target_desc: String,
+    pub location: String,
+    pub war_state: [String; 5],
+    pub war_state_hint: [String; 5],
+    pub member_count: i32,
+    pub resource: f32,
+    pub power: f32,
+    pub bonus: i32,
+    pub actor_goodwill: i32,
+}
+
+/// Snapshot of Clear Sky's Faction War and Ranking data for `CUIPdaWnd`.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct FactionWarView {
+    pub our: FactionStateView,
+    pub enemy: Option<FactionStateView>,
+    pub max_member_count: f32,
+    pub max_resource: f32,
+    pub max_power: f32,
+    pub ranking_factions: Vec<FactionStateView>,
+    pub stats: [String; 9],
+}
+
+/// One entry in the PDA's Logs tab (`pda_logs.xml`).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PdaLogEntry {
+    pub time_ms: u64,
+    pub caption: String,
+    pub text: String,
+    pub texture: String,
+    pub texture_rect: [f32; 4],
+    pub talk: bool,
+}
+
 type Part = RefCell<Option<Wnd>>;
+
+#[derive(Default)]
+struct FractionWarWidgets {
+    wnd: Part,
+    target_caption: Part,
+    target_desc: Part,
+    our_icon: Part,
+    our_icon_over: Part,
+    enemy_icon: Part,
+    enemy_icon_over: Part,
+    our_name: Part,
+    enemy_name: Part,
+    prog_our_state: Part,
+    prog_enemy_state: Part,
+    prog_our_mem: Part,
+    prog_enemy_mem: Part,
+    prog_our_res: Part,
+    prog_enemy_res: Part,
+    vs_icons: [Part; 5],
+    vs_y: Cell<f32>,
+    vs_size: Cell<Vec2>,
+    vs_dx: Cell<f32>,
+    vs_xcenter: Cell<f32>,
+}
 
 /// Callback invoked when a task row is selected in `CUITaskListWnd`.
 pub type SelectTaskFn = Rc<dyn Fn(&str)>;
@@ -774,6 +841,7 @@ pub struct PdaWndData {
     clock: Part,
     close_button: Part,
     task_wnd: Part,
+    fraction_war: FractionWarWidgets,
     ranking_wnd: Part,
     logs_wnd: Part,
     map: Part,
@@ -792,9 +860,21 @@ pub struct PdaWndData {
     // Ranking.
     rank_name: Part,
     rank_icon: Part,
+    rank_community: Part,
     money_value: Part,
+    fraction_list: Part,
+    ranking_xml: RefCell<Option<Rc<XmlReader>>>,
+    shown_ranking_factions: RefCell<Vec<FactionStateView>>,
+    stat_values: [Part; 9],
     // Logs.
     period: Part,
+    logs_date: Part,
+    logs_list: Part,
+    filter_news: Part,
+    filter_talk: Part,
+    logs_xml: RefCell<Option<Rc<XmlReader>>>,
+    shown_logs: RefCell<Vec<PdaLogEntry>>,
+    shown_logs_mask: Cell<u8>,
     active_tab: RefCell<String>,
 }
 
@@ -809,7 +889,12 @@ fn init_tasks_page(this: &dyn Window, tasks: &XmlReader) {
     let task_wnd = xml_init::create_window(tasks, "main_wnd", Some(this));
     if let Some(task_wnd) = &task_wnd {
         let page = &**task_wnd;
-        for s in ["background", "center_background"] {
+        for s in [
+            "background",
+            "center_background",
+            "right_bottom_background",
+            "task_split",
+        ] {
             create_background(tasks, s, page);
         }
         xml_init::create_window(tasks, "line_devider", Some(page));
@@ -844,8 +929,10 @@ fn init_tasks_page(this: &dyn Window, tasks: &XmlReader) {
             btn.set_message_target(Some(this));
             *d.second_task_btn.borrow_mut() = Some(btn);
         }
-        if let Some(focus) = xml_init::create_3t_button(tasks, "btn_task_focus", Some(page), 0) {
-            focus.set_message_target(Some(&*map));
+        for f_btn in ["btn_task_focus", "btn_task_focus2"] {
+            if let Some(focus) = xml_init::create_3t_button(tasks, f_btn, Some(page), 0) {
+                focus.set_message_target(Some(&*map));
+            }
         }
         if let Some(nav) = xml_init::create_window(tasks, "btn_nav_parent", Some(page)) {
             let _scope = XmlScope::new(tasks, tasks.navigate_to_node("btn_nav_parent", 0));
@@ -880,20 +967,211 @@ fn init_tasks_page(this: &dyn Window, tasks: &XmlReader) {
     *d.task_wnd.borrow_mut() = task_wnd;
 }
 
-/// The ranking's page (pda_ranking.xml): the actor's portrait and name, and the
-/// money.
-fn init_ranking_page(this: &dyn Window, ranking: &XmlReader) {
+/// Clear Sky's Faction War page (`pda_fraction_war.xml`).
+fn init_fraction_war_page(this: &dyn Window, fw_xml: &XmlReader) {
     let d = data::<PdaWndData>(this);
-    let ranking_wnd = xml_init::create_window(ranking, "main_wnd", Some(this));
+    let fw = &d.fraction_war;
+    let Some(wnd) = xml_init::create_window(fw_xml, "main_wnd", Some(this)) else {
+        return;
+    };
+    let page = &*wnd;
+    for bg in ["background", "center_background"] {
+        create_background(fw_xml, bg, page);
+    }
+    for st in [
+        "target_static",
+        "state_static",
+        "static_our_frac_info",
+        "static_enemy_frac_info",
+        "static_our_mem_count",
+        "static_enemy_mem_count",
+        "static_our_resource",
+        "static_enemy_resource",
+        "static_line1",
+        "static_line2",
+        "static_line3",
+        "static_line4",
+        "static_line_left",
+        "static_line_right",
+    ] {
+        create_background(fw_xml, st, page);
+    }
+    let p = Some(page);
+    *fw.target_caption.borrow_mut() = xml_init::create_static(fw_xml, "target_caption", p, 0);
+    *fw.target_desc.borrow_mut() = xml_init::create_static(fw_xml, "target_decs", p, 0);
+    *fw.our_icon.borrow_mut() = xml_init::create_static(fw_xml, "static_our_icon", p, 0);
+    *fw.enemy_icon.borrow_mut() = xml_init::create_static(fw_xml, "static_enemy_icon", p, 0);
+    *fw.our_icon_over.borrow_mut() = xml_init::create_static(fw_xml, "static_our_icon_over", p, 0);
+    *fw.enemy_icon_over.borrow_mut() =
+        xml_init::create_static(fw_xml, "static_enemy_icon_over", p, 0);
+    *fw.our_name.borrow_mut() = xml_init::create_static(fw_xml, "static_our_name", p, 0);
+    *fw.enemy_name.borrow_mut() = xml_init::create_static(fw_xml, "static_enemy_name", p, 0);
+    *fw.prog_our_state.borrow_mut() =
+        xml_init::create_progress_bar(fw_xml, "progress_our_state", p);
+    *fw.prog_enemy_state.borrow_mut() =
+        xml_init::create_progress_bar(fw_xml, "progress_enemy_state", p);
+    *fw.prog_our_mem.borrow_mut() =
+        xml_init::create_progress_bar(fw_xml, "progress_our_mem_count", p);
+    *fw.prog_enemy_mem.borrow_mut() =
+        xml_init::create_progress_bar(fw_xml, "progress_enemy_mem_count", p);
+    *fw.prog_our_res.borrow_mut() =
+        xml_init::create_progress_bar(fw_xml, "progress_our_resource", p);
+    *fw.prog_enemy_res.borrow_mut() =
+        xml_init::create_progress_bar(fw_xml, "progress_enemy_resource", p);
+    fw.vs_y
+        .set(fw_xml.read_attrib_flt("static_vs_state", 0, "y", 370.0));
+    fw.vs_size.set(Vec2::new(
+        fw_xml.read_attrib_flt("static_vs_state", 0, "width", 65.0),
+        fw_xml.read_attrib_flt("static_vs_state", 0, "height", 31.0),
+    ));
+    fw.vs_dx
+        .set(fw_xml.read_attrib_flt("static_vs_state", 0, "dx", 20.0));
+    fw.vs_xcenter
+        .set(fw_xml.read_attrib_flt("static_vs_state", 0, "xcenter", 512.0));
+    for slot in &fw.vs_icons {
+        let icon: Wnd = Static::new("vs_stage");
+        icon.set_auto_delete(true);
+        icon.set_stretch_texture(true);
+        icon.show(false);
+        page.attach_child(&icon);
+        *slot.borrow_mut() = Some(icon);
+    }
+    *fw.wnd.borrow_mut() = Some(wnd);
+}
+
+fn update_fraction_war_page(fw: &FractionWarWidgets, view: &FactionWarView) {
+    if fw.wnd.borrow().is_none() {
+        return;
+    }
+    if let Some(cap) = part(&fw.target_caption) {
+        cap.set_text(&translate(&view.our.target));
+    }
+    if let Some(desc) = part(&fw.target_desc) {
+        desc.set_text(&translate(&view.our.target_desc));
+    }
+    if let Some(name) = part(&fw.our_name) {
+        name.set_text(&translate(&view.our.name));
+    }
+    if let Some(icon) = part(&fw.our_icon) {
+        let has = !view.our.icon_big.is_empty();
+        icon.show(has);
+        if has {
+            icon.init_texture(&view.our.icon_big);
+            icon.set_stretch_texture(true);
+        }
+    }
+    let max_m = view.max_member_count.max(1.0);
+    let max_r = view.max_resource.max(1.0);
+    let max_p = view.max_power.max(1.0);
+    if let Some(pb) = part(&fw.prog_our_mem) {
+        pb.set_progress_pos(clamp_f32(
+            view.our.member_count as f32 / max_m * 100.0,
+            0.0,
+            100.0,
+        ));
+    }
+    if let Some(pb) = part(&fw.prog_our_res) {
+        pb.set_progress_pos(clamp_f32(view.our.resource / max_r * 100.0, 0.0, 100.0));
+    }
+    let has_enemy = view.enemy.is_some();
+    for w in [&fw.enemy_icon, &fw.enemy_icon_over, &fw.enemy_name] {
+        if let Some(w) = part(w) {
+            w.show(has_enemy);
+        }
+    }
+    if let Some(enemy) = &view.enemy {
+        if let Some(name) = part(&fw.enemy_name) {
+            name.set_text(&translate(&enemy.name));
+        }
+        if let Some(icon) = part(&fw.enemy_icon) {
+            let has = !enemy.icon_big.is_empty();
+            icon.show(has);
+            if has {
+                icon.init_texture(&enemy.icon_big);
+                icon.set_stretch_texture(true);
+            }
+        }
+        let sum_p = (view.our.power + enemy.power).max(1.0);
+        if let Some(pb) = part(&fw.prog_our_state) {
+            pb.set_progress_pos(clamp_f32(view.our.power / sum_p * 100.0, 0.0, 100.0));
+        }
+        if let Some(pb) = part(&fw.prog_enemy_state) {
+            pb.set_progress_pos(clamp_f32(enemy.power / sum_p * 100.0, 0.0, 100.0));
+        }
+        if let Some(pb) = part(&fw.prog_enemy_mem) {
+            pb.set_progress_pos(clamp_f32(
+                enemy.member_count as f32 / max_m * 100.0,
+                0.0,
+                100.0,
+            ));
+        }
+        if let Some(pb) = part(&fw.prog_enemy_res) {
+            pb.set_progress_pos(clamp_f32(enemy.resource / max_r * 100.0, 0.0, 100.0));
+        }
+    } else {
+        if let Some(pb) = part(&fw.prog_our_state) {
+            pb.set_progress_pos(clamp_f32(view.our.power / max_p * 100.0, 0.0, 100.0));
+        }
+        for p in [&fw.prog_enemy_state, &fw.prog_enemy_mem, &fw.prog_enemy_res] {
+            if let Some(pb) = part(p) {
+                pb.set_progress_pos(0.0);
+            }
+        }
+    }
+    update_fraction_war_stages(fw, view);
+}
+
+fn update_fraction_war_stages(fw: &FractionWarWidgets, view: &FactionWarView) {
+    let stages: Vec<&str> = view
+        .our
+        .war_state
+        .iter()
+        .map(String::as_str)
+        .filter(|s| !s.is_empty())
+        .collect();
+    let sz = fw.vs_size.get();
+    let step = sz.x + fw.vs_dx.get();
+    let total_w = if stages.is_empty() {
+        0.0
+    } else {
+        stages.len() as f32 * sz.x + (stages.len() - 1) as f32 * fw.vs_dx.get()
+    };
+    let start_x = fw.vs_xcenter.get() - total_w * 0.5;
+    let y = fw.vs_y.get();
+    for (i, slot) in fw.vs_icons.iter().enumerate() {
+        let Some(icon) = part(slot) else { continue };
+        if let Some(tex) = stages.get(i) {
+            let x = start_x + i as f32 * step;
+            icon.set_wnd_rect(Rect::new(x, y, x + sz.x, y + sz.y));
+            icon.init_texture(tex);
+            icon.set_stretch_texture(true);
+            icon.show(true);
+        } else {
+            icon.show(false);
+        }
+    }
+}
+
+/// The ranking's page (pda_ranking.xml): the actor's portrait and name, the
+/// money, and in Clear Sky the faction standings and player statistics.
+fn init_ranking_page(this: &dyn Window, ranking: Rc<XmlReader>) {
+    let d = data::<PdaWndData>(this);
+    let ranking_wnd = xml_init::create_window(&ranking, "main_wnd", Some(this));
     if let Some(ranking_wnd) = &ranking_wnd {
         let page = &**ranking_wnd;
-        create_background(ranking, "background", page);
-        create_background(ranking, "down_background", page);
-        if let Some(info) = xml_init::create_window(ranking, "actor_ch_info", Some(page)) {
-            let _scope = XmlScope::new(ranking, ranking.navigate_to_node("actor_ch_info", 0));
-            *d.rank_icon.borrow_mut() = xml_init::create_static(ranking, "icon", Some(&*info), 0);
+        for bg in ["background", "down_background", "center_background"] {
+            create_background(&ranking, bg, page);
+        }
+        if let Some(info) = xml_init::create_window(&ranking, "actor_ch_info", Some(page)) {
+            let _scope = XmlScope::new(&ranking, ranking.navigate_to_node("actor_ch_info", 0));
+            *d.rank_icon.borrow_mut() = xml_init::create_static(&ranking, "icon", Some(&*info), 0);
+            xml_init::create_static(&ranking, "icon_over", Some(&*info), 0);
+            xml_init::create_static(&ranking, "commumity_big_icon_over", Some(&*info), 0);
+            xml_init::create_static(&ranking, "community_caption", Some(&*info), 0);
+            *d.rank_community.borrow_mut() =
+                xml_init::create_static(&ranking, "community_static", Some(&*info), 0);
             *d.rank_name.borrow_mut() =
-                xml_init::create_static(ranking, "name_static", Some(&*info), 0);
+                xml_init::create_static(&ranking, "name_static", Some(&*info), 0);
             if let Some(icon) = part(&d.rank_icon) {
                 icon.set_stretch_texture(true);
             }
@@ -902,6 +1180,9 @@ fn init_ranking_page(this: &dyn Window, ranking: &XmlReader) {
             "actor_icon_over",
             "money_caption",
             "center_caption",
+            "fraction_static",
+            "fraction_line1",
+            "fraction_line2",
             "monster_background",
             "monster_icon_back",
             "monster_over",
@@ -910,37 +1191,196 @@ fn init_ranking_page(this: &dyn Window, ranking: &XmlReader) {
             "favorite_weapon_over",
             "achievements_background",
         ] {
-            create_background(ranking, s, page);
+            create_background(&ranking, s, page);
         }
         *d.money_value.borrow_mut() =
-            xml_init::create_static(ranking, "money_value", Some(page), 0);
+            xml_init::create_static(&ranking, "money_value", Some(page), 0);
+        if ranking.navigate_to_node("fraction_list", 0).is_some() {
+            *d.fraction_list.borrow_mut() =
+                xml_init::create_scroll_view(&ranking, "fraction_list", Some(page));
+            *d.ranking_xml.borrow_mut() = Some(ranking.clone());
+        }
+        init_ranking_stats(d, &ranking, page);
     }
     *d.ranking_wnd.borrow_mut() = ranking_wnd;
 }
 
-/// The logs' page (pda_logs.xml): the period and its filters and buttons.
-fn init_logs_page(this: &dyn Window, logs: &XmlReader) {
+fn init_ranking_stats(d: &PdaWndData, ranking: &XmlReader, page: &dyn Window) {
+    let Some(stat_node) = ranking.navigate_to_node("stat_info", 0) else {
+        return;
+    };
+    let count = stat_node
+        .child_count("stat")
+        .min(d.stat_values.len() as i32);
+    let _scope = XmlScope::new(ranking, Some(stat_node));
+    let val_color = xml_init::get_color(ranking, "value", 0, WHITE);
+    let font = with_ui(|ui| ui.fonts.get("letterica16").cloned()).flatten();
+    for i in 0..count {
+        if let Some(lbl) = xml_init::create_static(ranking, "stat", Some(page), i) {
+            let r = lbl.get_wnd_rect();
+            let val: Wnd = Static::new("stat_value");
+            val.set_auto_delete(true);
+            val.set_wnd_rect(Rect::new(r.x1 + 115.0, r.y1, r.x1 + 195.0, r.y2));
+            if let Some(f) = font.clone() {
+                val.set_font(Some(f));
+            }
+            val.set_text_color(val_color);
+            page.attach_child(&val);
+            *d.stat_values[i as usize].borrow_mut() = Some(val);
+        }
+    }
+}
+
+fn rebuild_ranking_factions(d: &PdaWndData, view: &FactionWarView) {
+    let (Some(list), Some(xml)) = (part(&d.fraction_list), d.ranking_xml.borrow().clone()) else {
+        return;
+    };
+    if *d.shown_ranking_factions.borrow() == view.ranking_factions {
+        return;
+    }
+    *d.shown_ranking_factions.borrow_mut() = view.ranking_factions.clone();
+    list.clear_view();
+    let Some(fl_node) = xml.navigate_to_node("fraction_list", 0) else {
+        return;
+    };
+    let _scope = XmlScope::new(&xml, Some(fl_node));
+    let max_p = view.max_power.max(1.0);
+    for (idx, fac) in view.ranking_factions.iter().enumerate() {
+        let Some(row) = xml_init::create_window(&xml, "fraction_stand_wnd", None) else {
+            break;
+        };
+        row.set_auto_delete(true);
+        let rp = Some(&*row);
+        if let Some(sn) = xml_init::create_static(&xml, "serial_number", rp, 0) {
+            sn.set_text(&(idx + 1).to_string());
+        }
+        if let Some(nm) = xml_init::create_static(&xml, "name", rp, 0) {
+            nm.set_text(&translate(&fac.name));
+        }
+        if let Some(ic) = xml_init::create_static(&xml, "icon", rp, 0)
+            && !fac.icon_big.is_empty()
+        {
+            ic.init_texture(&fac.icon_big);
+            ic.set_stretch_texture(true);
+        }
+        for deco in [
+            "icon_over",
+            "location_static",
+            "power_static",
+            "origin_static",
+            "border_minus",
+            "border_plus",
+            "enemy_static",
+            "frined_static",
+        ] {
+            xml_init::create_static(&xml, deco, rp, 0);
+        }
+        if let Some(loc) = xml_init::create_static(&xml, "location_value", rp, 0) {
+            loc.set_text(&translate(&fac.location));
+        }
+        if let Some(pwr) = xml_init::create_static(&xml, "power_value", rp, 0) {
+            let pct = (fac.power / max_p * 100.0).round() as i32;
+            pwr.set_text(&format!("{pct}%"));
+        }
+        let gw = fac.actor_goodwill as f32;
+        for (bar_name, raw_0_1000) in [
+            ("relation_minus", (-gw - 1000.0).clamp(0.0, 1000.0)),
+            ("relation_center_minus", (-gw).clamp(0.0, 1000.0)),
+            ("relation_center_plus", gw.clamp(0.0, 1000.0)),
+            ("relation_plus", (gw - 1000.0).clamp(0.0, 1000.0)),
+        ] {
+            if let Some(pb) = xml_init::create_progress_bar(&xml, bar_name, rp) {
+                let scale = xml.read_attrib_flt(bar_name, 0, "max", 1000.0) / 1000.0;
+                pb.set_progress_pos(raw_0_1000 * scale);
+            }
+        }
+        list.add_window(&row, true);
+    }
+}
+
+/// The logs' page (pda_logs.xml): the period, its filters and buttons, and the
+/// scrollable news/talk history.
+fn init_logs_page(this: &dyn Window, logs: Rc<XmlReader>) {
     let d = data::<PdaWndData>(this);
-    let logs_wnd = xml_init::create_window(logs, "main_wnd", Some(this));
+    let logs_wnd = xml_init::create_window(&logs, "main_wnd", Some(this));
     if let Some(logs_wnd) = &logs_wnd {
         let page = &**logs_wnd;
         for s in ["background", "center_background"] {
-            create_background(logs, s, page);
+            create_background(&logs, s, page);
         }
-        for s in ["center_caption", "period_caption"] {
-            xml_init::create_static(logs, s, Some(page), 0);
+        for s in ["center_caption", "period_caption", "date_caption"] {
+            xml_init::create_static(&logs, s, Some(page), 0);
         }
-        *d.period.borrow_mut() = xml_init::create_static(logs, "period", Some(page), 0);
-        for f in ["filter_news", "filter_talk"] {
-            if let Some(c) = xml_init::create_check(logs, f, Some(page)) {
-                c.set_check(true);
-            }
+        *d.period.borrow_mut() = xml_init::create_static(&logs, "period", Some(page), 0);
+        *d.logs_date.borrow_mut() = xml_init::create_static(&logs, "date", Some(page), 0);
+        if let Some(c) = xml_init::create_check(&logs, "filter_news", Some(page)) {
+            c.set_check(true);
+            c.set_message_target(Some(this));
+            *d.filter_news.borrow_mut() = Some(c);
+        }
+        if let Some(c) = xml_init::create_check(&logs, "filter_talk", Some(page)) {
+            c.set_check(true);
+            c.set_message_target(Some(this));
+            *d.filter_talk.borrow_mut() = Some(c);
         }
         for b in ["btn_prev_period", "btn_next_period"] {
-            xml_init::create_3t_button(logs, b, Some(page), 0);
+            xml_init::create_3t_button(&logs, b, Some(page), 0);
+        }
+        if logs.navigate_to_node("logs_list", 0).is_some() {
+            *d.logs_list.borrow_mut() =
+                xml_init::create_scroll_view(&logs, "logs_list", Some(page));
+            *d.logs_xml.borrow_mut() = Some(logs);
         }
     }
     *d.logs_wnd.borrow_mut() = logs_wnd;
+}
+
+fn rebuild_logs_list(d: &PdaWndData) {
+    let (Some(list), Some(xml)) = (part(&d.logs_list), d.logs_xml.borrow().clone()) else {
+        return;
+    };
+    let show_news = part(&d.filter_news).is_none_or(|c| c.get_check());
+    let show_talk = part(&d.filter_talk).is_none_or(|c| c.get_check());
+    list.clear_view();
+    let Some(item_node) = xml.navigate_to_node("logs_item", 0) else {
+        return;
+    };
+    let _scope = XmlScope::new(&xml, Some(item_node));
+    for entry in d.shown_logs.borrow().iter().rev() {
+        if (entry.talk && !show_talk) || (!entry.talk && !show_news) {
+            continue;
+        }
+        let row: Wnd = PlainWindow::new("CUINewsItemWnd");
+        row.set_auto_delete(true);
+        xml_init::init_window(&xml, ".", 0, &*row, true);
+        let rp = Some(&*row);
+        let (_, month, day, hour, minute) = split_time(entry.time_ms);
+        if let Some(dt) = xml_init::create_static(&xml, "date_static", rp, 0) {
+            dt.set_text(&format!("{hour:02}:{minute:02} {day:02}.{month:02}"));
+        }
+        if let Some(cap) = xml_init::create_static(&xml, "caption_static", rp, 0) {
+            cap.set_text(&translate(&entry.caption));
+        }
+        if let Some(txt) = xml_init::create_static(&xml, "text_static", rp, 0) {
+            txt.set_text(&translate(&entry.text));
+            txt.adjust_height_to_text();
+            let needed = txt.get_wnd_pos().y + txt.get_height() + 4.0;
+            if needed > row.get_height() {
+                row.set_height(needed);
+            }
+        }
+        if let Some(img) = xml_init::create_static(&xml, "image", rp, 0)
+            && !entry.texture.is_empty()
+        {
+            img.init_texture(&entry.texture);
+            let r = entry.texture_rect;
+            if r[2] > r[0] && r[3] > r[1] {
+                img.set_texture_rect(Rect::new(r[0], r[1], r[2], r[3]));
+            }
+            img.set_stretch_texture(true);
+        }
+        list.add_window(&row, true);
+    }
 }
 
 /// `CUIPdaWnd`'s methods that are not virtual.
@@ -963,11 +1403,14 @@ pub trait PdaWndExt: Window {
         if let Some(tasks) = xml_init::load_ui_xml("pda_tasks.xml") {
             init_tasks_page(this, &tasks);
         }
+        if let Some(fw) = xml_init::load_ui_xml("pda_fraction_war.xml") {
+            init_fraction_war_page(this, &fw);
+        }
         if let Some(ranking) = xml_init::load_ui_xml("pda_ranking.xml") {
-            init_ranking_page(this, &ranking);
+            init_ranking_page(this, Rc::new(ranking));
         }
         if let Some(logs) = xml_init::load_ui_xml("pda_logs.xml") {
-            init_logs_page(this, &logs);
+            init_logs_page(this, Rc::new(logs));
         }
         // Over the pages: the noise, caption, clock, close button and the tabs.
         xml_init::create_static(&xml, "noice_static", Some(this), 0);
@@ -1006,6 +1449,7 @@ pub trait PdaWndExt: Window {
         }
         for (page, name) in [
             (&d.task_wnd, "eptTasks"),
+            (&d.fraction_war.wnd, "eptFractionWar"),
             (&d.ranking_wnd, "eptRanking"),
             (&d.logs_wnd, "eptLogs"),
         ] {
@@ -1015,6 +1459,7 @@ pub trait PdaWndExt: Window {
         }
         if let Some(caption) = part(&d.caption) {
             caption.set_text(&translate(match id {
+                "eptFractionWar" => "pda_btn_fractionwar",
                 "eptRanking" => "pda_btn_ranking",
                 "eptLogs" => "pda_btn_logs",
                 _ => "pda_btn_quests",
@@ -1117,6 +1562,35 @@ pub trait PdaWndExt: Window {
     fn get_map(&self) -> Option<Wnd> {
         part(&self.pda().map)
     }
+
+    fn has_fraction_war(&self) -> bool {
+        self.pda().fraction_war.wnd.borrow().is_some()
+            || self.pda().fraction_list.borrow().is_some()
+    }
+
+    fn set_faction_war(&self, view: &FactionWarView) {
+        let d = self.pda();
+        update_fraction_war_page(&d.fraction_war, view);
+        rebuild_ranking_factions(d, view);
+        for (slot, val) in d.stat_values.iter().zip(&view.stats) {
+            if let Some(w) = part(slot) {
+                w.set_text(val);
+            }
+        }
+    }
+
+    fn set_log_entries(&self, entries: &[PdaLogEntry]) {
+        let d = self.pda();
+        let show_news = part(&d.filter_news).is_none_or(|c| c.get_check());
+        let show_talk = part(&d.filter_talk).is_none_or(|c| c.get_check());
+        let mask = u8::from(show_news) | (u8::from(show_talk) << 1);
+        if *d.shown_logs.borrow() == entries && d.shown_logs_mask.get() == mask {
+            return;
+        }
+        *d.shown_logs.borrow_mut() = entries.to_vec();
+        d.shown_logs_mask.set(mask);
+        rebuild_logs_list(d);
+    }
 }
 
 impl<T: Window + ?Sized> PdaWndExt for T {}
@@ -1156,14 +1630,27 @@ pub fn pda_wnd_update(this: &dyn Window) {
     if let Some(period) = part(&d.period) {
         period.set_text(&format!("{day:02}.{month:02}.{year:04}"));
     }
+    if let Some(date) = part(&d.logs_date) {
+        date.set_text(&format!(
+            "{hour:02}:{minute:02} {day:02}.{month:02}.{year:04}"
+        ));
+    }
     let actor = d.actor.borrow().clone();
     if let Some(actor) = actor {
-        let (name, icon, money) = {
+        let (name, community, icon, money) = {
             let actor = actor.borrow();
-            (actor.name.clone(), actor.icon.clone(), actor.money)
+            (
+                actor.name.clone(),
+                actor.community.clone(),
+                actor.icon.clone(),
+                actor.money,
+            )
         };
         if let Some(rank_name) = part(&d.rank_name) {
             rank_name.set_text(&translate(&name));
+        }
+        if let Some(rank_comm) = part(&d.rank_community) {
+            rank_comm.set_text(&translate(&community));
         }
         if let Some(rank_icon) = part(&d.rank_icon)
             && rank_icon.st().item.borrow().texture() != icon
@@ -1251,6 +1738,16 @@ pub fn pda_wnd_send_message(
         {
             map.view_actor();
         }
+        return;
+    }
+    if (is(&d.filter_news) || is(&d.filter_talk))
+        && matches!(message, msg::CHECK_BUTTON_SET | msg::CHECK_BUTTON_RESET)
+    {
+        let show_news = part(&d.filter_news).is_none_or(|c| c.get_check());
+        let show_talk = part(&d.filter_talk).is_none_or(|c| c.get_check());
+        d.shown_logs_mask
+            .set(u8::from(show_news) | (u8::from(show_talk) << 1));
+        rebuild_logs_list(d);
         return;
     }
     window_send_message(this, sender, message, data_of);

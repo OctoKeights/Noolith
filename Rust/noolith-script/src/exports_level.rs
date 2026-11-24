@@ -284,5 +284,7 @@ pub fn register_level(lua: &mut Lua) -> Result<(), String> {
     });
     // `eGameIDSingle` = 1 (`xrServer_Objects_Abstract.h`).
     namespace_function(lua, "level", "game_id", |s| push_number(s, 1.0));
+    namespace_function(lua, "level", "set_surge_phase", |_| Ok(0));
+    namespace_function(lua, "level", "set_gameover", |_| Ok(0));
     Ok(())
 }

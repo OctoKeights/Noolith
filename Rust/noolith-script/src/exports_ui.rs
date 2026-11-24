@@ -33,6 +33,7 @@ use noolith_data::ui::game::{CustomStatic, GameUi};
 use noolith_data::ui::input::{KeyBindings, all_keys};
 use noolith_data::ui::key_binding::{KeyBinding, KeyBindingExt};
 use noolith_data::ui::main_menu::{MMShniaga, MenuGameState, PageId, ShniagaData, ShniagaExt};
+use noolith_data::ui::pda::FactionStateView;
 use noolith_data::ui::window::*;
 use noolith_data::ui::xml::XmlReader;
 use noolith_data::ui::xml_init;
@@ -157,6 +158,11 @@ pub struct KeyBindingsTable;
 impl ScriptClass for KeyBindingsTable {}
 pub struct FontClass;
 impl ScriptClass for FontClass {}
+
+/// Clear Sky's `FactionState` passed into `pda.fill_faction_state`.
+#[derive(Clone, Default)]
+pub struct ScriptFactionState(pub Rc<RefCell<FactionStateView>>);
+impl ScriptClass for ScriptFactionState {}
 
 const WINDOWS_TABLE: &CStr = c"noolith.ui_windows";
 
@@ -2363,7 +2369,37 @@ fn register_holders(lua: &mut Lua) -> Result<(), String> {
         .function("update_fake_indicators", f!(|_s| Ok(0)))
         .function("show_messages", f!(|_s| Ok(0)))
         .function("hide_messages", f!(|_s| Ok(0)))
+        .function("HideWheelMenu", f!(|_s| Ok(0)))
+        .function(
+            "AddCustomStaticStrelok",
+            f!(|s| {
+                let game = s.with(1, |h: &GameUiHandle| h.game.clone()).map_err(q)?;
+                let made = game.add_custom_static("cs_strelok_health", true);
+                s.push_object(CustomStaticHandle(made))?;
+                Ok(1)
+            }),
+        )
+        .function(
+            "GetCustomStaticStrelok",
+            f!(|s| {
+                let game = s.with(1, |h: &GameUiHandle| h.game.clone()).map_err(q)?;
+                match game.get_custom_static("cs_strelok_health") {
+                    Some(found) => s.push_object(CustomStaticHandle(found))?,
+                    None => s.push(&Value::Nil),
+                }
+                Ok(1)
+            }),
+        )
+        .function(
+            "RemoveCustomStaticStrelok",
+            f!(|s| {
+                let game = s.with(1, |h: &GameUiHandle| h.game.clone()).map_err(q)?;
+                game.remove_custom_static("cs_strelok_health");
+                Ok(0)
+            }),
+        )
         .register()?;
+    register_faction_state(lua)?;
     lua.register(
         "get_hud",
         f!(|s| {
@@ -2403,6 +2439,124 @@ fn register_holders(lua: &mut Lua) -> Result<(), String> {
         }),
     );
     Ok(())
+}
+
+fn register_faction_state(lua: &mut Lua) -> Result<(), String> {
+    macro_rules! str_prop {
+        ($b:expr_2021, $name:literal, |$st:ident| $get:expr_2021, |$stm:ident, $val:ident| $set:expr_2021) => {
+            $b.property(
+                $name,
+                f!(|s| {
+                    let rc = s.with(1, |h: &ScriptFactionState| h.0.clone()).map_err(q)?;
+                    let $st = rc.try_borrow().map_err(q)?;
+                    text(s, $get)
+                }),
+                Some(f!(|s| {
+                    let rc = s.with(1, |h: &ScriptFactionState| h.0.clone()).map_err(q)?;
+                    let $val = text_of(s, 2);
+                    let mut $stm = rc.try_borrow_mut().map_err(q)?;
+                    $set;
+                    Ok(0)
+                })),
+            )
+        };
+    }
+    macro_rules! num_prop {
+        ($b:expr_2021, $name:literal, |$st:ident| $get:expr_2021, |$stm:ident, $s:ident| $set:expr_2021) => {
+            $b.property(
+                $name,
+                f!(|s| {
+                    let rc = s.with(1, |h: &ScriptFactionState| h.0.clone()).map_err(q)?;
+                    let $st = rc.try_borrow().map_err(q)?;
+                    number(s, f64::from($get))
+                }),
+                Some(f!(|$s| {
+                    let rc = $s
+                        .with(1, |h: &ScriptFactionState| h.0.clone())
+                        .map_err(q)?;
+                    let mut $stm = rc.try_borrow_mut().map_err(q)?;
+                    $set;
+                    Ok(0)
+                })),
+            )
+        };
+    }
+
+    let mut b = lua
+        .class::<ScriptFactionState>("FactionState")
+        .constructor(|_| Ok(ScriptFactionState::default()));
+    b = str_prop!(b, "faction_id", |st| st.faction_id.clone(), |st, v| st
+        .faction_id =
+        v);
+    b = str_prop!(b, "name", |st| st.name.clone(), |st, v| st.name = v);
+    b = str_prop!(b, "icon", |st| st.icon.clone(), |st, v| st.icon = v);
+    b = str_prop!(b, "icon_big", |st| st.icon_big.clone(), |st, v| st
+        .icon_big =
+        v);
+    b = str_prop!(b, "target", |st| st.target.clone(), |st, v| st.target = v);
+    b = str_prop!(b, "target_desc", |st| st.target_desc.clone(), |st, v| st
+        .target_desc =
+        v);
+    b = str_prop!(b, "location", |st| st.location.clone(), |st, v| st
+        .location =
+        v);
+    b = str_prop!(b, "war_state1", |st| st.war_state[0].clone(), |st, v| st
+        .war_state[0] =
+        v);
+    b = str_prop!(b, "war_state2", |st| st.war_state[1].clone(), |st, v| st
+        .war_state[1] =
+        v);
+    b = str_prop!(b, "war_state3", |st| st.war_state[2].clone(), |st, v| st
+        .war_state[2] =
+        v);
+    b = str_prop!(b, "war_state4", |st| st.war_state[3].clone(), |st, v| st
+        .war_state[3] =
+        v);
+    b = str_prop!(b, "war_state5", |st| st.war_state[4].clone(), |st, v| st
+        .war_state[4] =
+        v);
+    b = str_prop!(
+        b,
+        "war_state_hint1",
+        |st| st.war_state_hint[0].clone(),
+        |st, v| st.war_state_hint[0] = v
+    );
+    b = str_prop!(
+        b,
+        "war_state_hint2",
+        |st| st.war_state_hint[1].clone(),
+        |st, v| st.war_state_hint[1] = v
+    );
+    b = str_prop!(
+        b,
+        "war_state_hint3",
+        |st| st.war_state_hint[2].clone(),
+        |st, v| st.war_state_hint[2] = v
+    );
+    b = str_prop!(
+        b,
+        "war_state_hint4",
+        |st| st.war_state_hint[3].clone(),
+        |st, v| st.war_state_hint[3] = v
+    );
+    b = str_prop!(
+        b,
+        "war_state_hint5",
+        |st| st.war_state_hint[4].clone(),
+        |st, v| st.war_state_hint[4] = v
+    );
+    b = num_prop!(b, "member_count", |st| st.member_count, |st, s| st
+        .member_count =
+        int_at(s, 2));
+    b = num_prop!(b, "resource", |st| st.resource, |st, s| st.resource =
+        number_at(s, 2));
+    b = num_prop!(b, "power", |st| st.power, |st, s| st.power =
+        number_at(s, 2));
+    b = num_prop!(b, "bonus", |st| st.bonus, |st, s| st.bonus = int_at(s, 2));
+    b = num_prop!(b, "actor_goodwill", |st| st.actor_goodwill, |st, s| st
+        .actor_goodwill =
+        int_at(s, 2));
+    b.register()
 }
 
 fn register_xml_init(lua: &mut Lua) -> Result<(), String> {

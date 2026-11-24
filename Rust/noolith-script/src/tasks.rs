@@ -31,7 +31,10 @@ use noolith_data::game::tasks::{
 };
 use noolith_data::text::from_game_bytes;
 use noolith_data::ui::hud::HudExt;
-use noolith_data::ui::pda::{MapSpot, MapWndExt, PdaWndExt, TaskListEntry, TaskView};
+use noolith_data::ui::pda::{
+    FactionStateView, FactionWarView, MapSpot, MapWndExt, PdaLogEntry, PdaWndExt, TaskListEntry,
+    TaskView,
+};
 use std::any::{Any, TypeId};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -544,6 +547,140 @@ impl Core {
         if let Some(map) = pda.get_map() {
             map.set_spots(spots);
         }
+        let logs: Vec<PdaLogEntry> = self
+            .news()
+            .borrow()
+            .all()
+            .iter()
+            .map(|n| PdaLogEntry {
+                time_ms: n.receive_time,
+                caption: n.caption.clone(),
+                text: n.text.clone(),
+                texture: n.texture.clone(),
+                texture_rect: n.texture_rect,
+                talk: n.kind == GameNewsType::Talk,
+            })
+            .collect();
+        pda.set_log_entries(&logs);
+        if pda.has_fraction_war() {
+            let now_ms = self.host().time_global();
+            let last_ms = self.ui_state.last_faction_war_ms.get();
+            if last_ms == 0 || now_ms.wrapping_sub(last_ms) >= 2500 {
+                self.ui_state.last_faction_war_ms.set(now_ms.max(1));
+                if let Some(fw) = self.query_faction_war() {
+                    pda.set_faction_war(&fw);
+                }
+            }
+        }
+    }
+
+    /// Queries Clear Sky's `pda.fill_faction_state`, `pda.get_max_*`, and
+    /// `pda.get_stat(0..8)` into a `FactionWarView`.
+    pub fn query_faction_war(&self) -> Option<FactionWarView> {
+        let l = self.state();
+        // SAFETY: `l` is the engine's own Lua state.
+        let has_fill = unsafe {
+            let top = lua_gettop(l);
+            let ok = self.function_object("pda.fill_faction_state", LUA_TFUNCTION);
+            lua_settop(l, top);
+            ok
+        };
+        if !has_fill {
+            return None;
+        }
+        let fill = |faction_id: &str| -> Option<FactionStateView> {
+            let rc = Rc::new(RefCell::new(FactionStateView {
+                faction_id: faction_id.to_string(),
+                ..FactionStateView::default()
+            }));
+            // SAFETY: `l` is the engine's own Lua state.
+            let ok = unsafe {
+                let top = lua_gettop(l);
+                let pushed = if self.function_object("pda.fill_faction_state", LUA_TFUNCTION) {
+                    let mut st = Stack { l };
+                    st.push_object(crate::exports_ui::ScriptFactionState(rc.clone()))
+                        .is_ok()
+                        && lua_pcall(l, 1, 0, 0) == 0
+                } else {
+                    false
+                };
+                lua_settop(l, top);
+                pushed
+            };
+            ok.then(|| rc.borrow().clone())
+        };
+        let call_num = |func: &str| -> f32 {
+            // SAFETY: `l` is the engine's own Lua state.
+            unsafe {
+                let top = lua_gettop(l);
+                let mut v = 1.0f32;
+                if self.function_object(func, LUA_TFUNCTION) && lua_pcall(l, 0, 1, 0) == 0 {
+                    v = lua_tonumber(l, -1) as f32;
+                }
+                lua_settop(l, top);
+                v
+            }
+        };
+        let raw_comm = self.alife().map_or_else(String::new, |alife| {
+            let idx = alife.community_of(ACTOR);
+            if idx < 0 {
+                String::new()
+            } else {
+                alife.with_communities(self, |t| t.name(idx).to_string())
+            }
+        });
+        let stripped = raw_comm.strip_prefix("actor_").unwrap_or(raw_comm.as_str());
+        let our_id = match stripped {
+            "csky" | "stalker" | "bandit" | "dolg" | "freedom" => stripped,
+            _ => "actor",
+        };
+        let enemy_id = match our_id {
+            "csky" => Some("renegade"),
+            "stalker" => Some("bandit"),
+            "bandit" => Some("stalker"),
+            "dolg" => Some("freedom"),
+            "freedom" => Some("dolg"),
+            _ => None,
+        };
+        let our = fill(our_id).unwrap_or_default();
+        let enemy = enemy_id.and_then(fill);
+        let mut ranking_factions: Vec<FactionStateView> =
+            ["stalker", "bandit", "csky", "dolg", "freedom", "renegade"]
+                .into_iter()
+                .filter_map(fill)
+                .collect();
+        ranking_factions.sort_by(|a, b| b.power.total_cmp(&a.power));
+        let mut stats: [String; 9] = Default::default();
+        let game_ms = self.host().game_time();
+        let total_secs = (game_ms / 1000) % (100 * 3600);
+        stats[0] = format!(
+            "{:02}:{:02}:{:02}",
+            total_secs / 3600,
+            (total_secs / 60) % 60,
+            total_secs % 60
+        );
+        for (idx, slot) in stats.iter_mut().enumerate().skip(1) {
+            // SAFETY: `l` is the engine's own Lua state.
+            unsafe {
+                let top = lua_gettop(l);
+                if self.function_object("pda.get_stat", LUA_TFUNCTION) {
+                    lua_pushnumber(l, idx as f64);
+                    if lua_pcall(l, 1, 1, 0) == 0 {
+                        *slot = Stack { l }.string_lenient(-1);
+                    }
+                }
+                lua_settop(l, top);
+            }
+        }
+        Some(FactionWarView {
+            our,
+            enemy,
+            max_member_count: call_num("pda.get_max_member_count"),
+            max_resource: call_num("pda.get_max_resource"),
+            max_power: call_num("pda.get_max_power"),
+            ranking_factions,
+            stats,
+        })
     }
 
     /// Returns the news (the HUD's message list and the PDA's log).

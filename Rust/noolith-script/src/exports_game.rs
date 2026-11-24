@@ -1020,9 +1020,83 @@ pub(crate) fn register_game_rest(lua: &mut Lua) -> Result<(), String> {
         s.push(&Value::Str(text));
         Ok(1)
     });
+    namespace_function(lua, "game", "setDisableAllInput", |s| {
+        if let Some(core) = s.core() {
+            core.host().set_input_enabled(!s.boolean(1));
+        }
+        Ok(0)
+    });
+    register_csee_globals(lua);
     register_sound_impl(lua);
     register_actor_stats(lua);
     register_console(lua)?;
     register_file_system(lua)?;
     register_saved_games(lua)
+}
+
+/// Clear Sky Enhanced Edition (`mtb-*`) globals: `MTB_SetSaveMarker`, platform
+/// constants, and achievement hooks.
+fn register_csee_globals(lua: &mut Lua) {
+    let _ = lua.run_str(
+        "rawset(_G, 'MTB_SetSaveMarker', function(p, is_save, check, prefix) \
+            local fn = rawget(_G, 'set_save_marker') \
+            if fn ~= nil then return fn(p, is_save and 'save' or 'load', check, prefix) end \
+        end) \
+        rawset(_G, 'platform_ids', { \
+            PLATFORM_WIN64 = 0, PLATFORM_ORBIS = 1, PLATFORM_PROSPERO = 2, \
+            PLATFORM_DURANGO = 3, PLATFORM_GDK = 4, PLATFORM_GDK_1440 = 5, \
+            PLATFORM_GDK_4K = 6, PLATFORM_NX64 = 7 \
+        })",
+    );
+    for name in [
+        "inc_achievement_counter",
+        "unlock_trophy",
+        "set_current_user",
+        "CPPLog",
+    ] {
+        lua.register(name, |_| Ok(0));
+    }
+    for name in [
+        "get_achievement_counter",
+        "get_achievement_bytes",
+        "get_achievement_state",
+        "get_achievement_type",
+        "get_platform_id",
+    ] {
+        lua.register(name, |s| {
+            s.push_number(0.0);
+            Ok(1)
+        });
+    }
+    for name in [
+        "check_achievement_mask",
+        "get_achievement_mask",
+        "is_trophy_unlocked",
+        "check_achievement_unlocked",
+        "is_using_4k_movies",
+        "is_next_gen",
+        "is_switch_in_TV",
+    ] {
+        lua.register(name, |s| {
+            s.push_bool(false);
+            Ok(1)
+        });
+    }
+    for name in [
+        "get_achievement_visible",
+        "Is_EULA_accepted",
+        "Is_Lang_Chosen",
+    ] {
+        lua.register(name, |s| {
+            s.push_bool(true);
+            Ok(1)
+        });
+    }
+    for name in [
+        "get_achievement_name",
+        "get_achievement_description",
+        "get_achievement_icon",
+    ] {
+        lua.register(name, |s| push_text(s, ""));
+    }
 }

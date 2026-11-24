@@ -56,6 +56,9 @@ pub struct UiState {
     pub(crate) search: RefCell<Option<Rc<crate::inventory::HeldThings>>>,
     pub(crate) trade: RefCell<Option<Rc<crate::inventory::TraderThings>>>,
     pub(crate) upgrade: RefCell<Option<Rc<crate::inventory::MechanicThings>>>,
+    pub(crate) actor_menu_mode: Cell<i32>,
+    pub(crate) talk_menu_shown: Cell<bool>,
+    pub(crate) last_faction_war_ms: Cell<u32>,
 }
 
 /// A weak handle to the engine's `Core`, for UI callbacks and windows that may
@@ -323,6 +326,18 @@ impl Core {
             set_current_dialog_holder(Some(&game.holder));
             game.set_game_time(self.host().game_time());
             game.on_frame();
+            let cur_mode = if !game.is_inventory_shown() {
+                0
+            } else if game.is_trade_shown() {
+                2
+            } else if game.is_upgrade_shown() {
+                3
+            } else if game.is_search_shown() {
+                4
+            } else {
+                1
+            };
+            self.set_actor_menu_mode(cur_mode);
             game.render();
             set_current_dialog_holder(current.as_ref());
         }
@@ -594,6 +609,38 @@ impl Core {
 
     /// Runs the console commands that are the UI's (the key bindings, the main
     /// menu). Returns true if it was one.
+    pub(crate) fn set_actor_menu_mode(&self, mode: i32) {
+        let prev = self.ui_state.actor_menu_mode.replace(mode);
+        if prev == mode {
+            return;
+        }
+        if prev != 0 && mode != 0 {
+            self.notify_actor_menu_mode(0);
+        }
+        self.notify_actor_menu_mode(mode);
+    }
+
+    /// Invokes `pda.actor_menu_mode(mode)` (Clear Sky) and
+    /// `actor_menu.actor_menu_mode(mode)` (Call of Pripyat) when defined.
+    pub(crate) fn notify_actor_menu_mode(&self, mode: i32) {
+        let l = self.state();
+        for func in ["pda.actor_menu_mode", "actor_menu.actor_menu_mode"] {
+            // SAFETY: `l` is the engine's own Lua state.
+            unsafe {
+                let top = lua_gettop(l);
+                lua_pushcclosure(l, crate::engine::traceback, 0);
+                if self.function_object(func, LUA_TFUNCTION) {
+                    lua_pushnumber(l, f64::from(mode));
+                    if lua_pcall(l, 1, 0, top + 1) != 0 {
+                        let message = Stack { l }.string_lenient(-1);
+                        self.log(LogLevel::Error, &format!("{func}: {message}"));
+                    }
+                }
+                lua_settop(l, top);
+            }
+        }
+    }
+
     pub(crate) fn ui_console(&self, text: &str) -> bool {
         if text.starts_with("bind ")
             || text.starts_with("bind_sec ")

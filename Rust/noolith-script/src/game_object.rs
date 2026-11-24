@@ -119,6 +119,15 @@ pub struct ScriptAnimation {
     pub use_movement_controller: bool,
 }
 
+/// Target passed to `game_object:set_smart_cover_target`.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum SmartCoverTarget {
+    #[default]
+    None,
+    Pos(Fvector),
+    Obj(u16),
+}
+
 /// `CStalkerMovementManager`'s, `CSightManager`'s and `CObjectHandler`'s state
 /// as the scripts set it: the states asked for are the states it's in.
 #[derive(Clone, Debug, PartialEq)]
@@ -169,6 +178,20 @@ pub struct PersonState {
     pub danger_pos: Fvector,
     pub danger_type: i32,
     pub danger_who: u16,
+    // Smart cover and loophole state (`CAI_Stalker` / `stalker_movement_manager_smart_cover`).
+    pub dest_smart_cover: Option<String>,
+    pub dest_loophole: Option<String>,
+    pub in_smart_cover: bool,
+    pub use_smart_covers_only: bool,
+    pub loophole_direction_distance: f32,
+    pub idle_min_time: f32,
+    pub idle_max_time: f32,
+    pub lookout_min_time: f32,
+    pub lookout_max_time: f32,
+    pub smart_cover_target: SmartCoverTarget,
+    pub smart_cover_target_selector: Option<(c_int, Option<c_int>)>,
+    pub smart_cover_substate: u8,
+    pub smart_cover_default: bool,
 }
 
 impl Default for PersonState {
@@ -207,6 +230,19 @@ impl Default for PersonState {
             danger_pos: Fvector::default(),
             danger_type: 1,
             danger_who: 0xFFFF,
+            dest_smart_cover: None,
+            dest_loophole: None,
+            in_smart_cover: false,
+            use_smart_covers_only: false,
+            loophole_direction_distance: 4.0,
+            idle_min_time: 0.0,
+            idle_max_time: 0.0,
+            lookout_min_time: 0.0,
+            lookout_max_time: 0.0,
+            smart_cover_target: SmartCoverTarget::None,
+            smart_cover_target_selector: None,
+            smart_cover_substate: 0,
+            smart_cover_default: false,
         }
     }
 }
@@ -372,12 +408,13 @@ impl Core {
     /// Lets go of the binder and the callbacks.
     fn clear_binder(&self, object: &ObjectRef) {
         self.clear_world_state(object);
-        let (binder, callbacks, enemy_cb) = {
+        let (binder, callbacks, enemy_cb, cover_cb) = {
             let mut o = object.borrow_mut();
             (
                 o.binder.take(),
                 std::mem::take(&mut o.callbacks),
                 o.person.enemy_callback.take(),
+                o.person.smart_cover_target_selector.take(),
             )
         };
         let l = self.state();
@@ -392,9 +429,9 @@ impl Core {
                     luaL_unref(l, LUA_REGISTRYINDEX, object);
                 }
             }
-            if let Some((fn_ref, obj_ref)) = enemy_cb {
-                luaL_unref(l, LUA_REGISTRYINDEX, fn_ref);
-                if let Some(obj_ref) = obj_ref {
+            for cb in [enemy_cb, cover_cb].into_iter().flatten() {
+                luaL_unref(l, LUA_REGISTRYINDEX, cb.0);
+                if let Some(obj_ref) = cb.1 {
                     luaL_unref(l, LUA_REGISTRYINDEX, obj_ref);
                 }
             }

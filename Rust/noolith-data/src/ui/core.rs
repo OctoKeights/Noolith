@@ -675,31 +675,60 @@ impl StringTable {
     }
 
     /// `translate(id)`: returns the string for an id, or the id itself when there's
-    /// none.
+    /// none. Inline `#key#` tokens (Clear Sky Enhanced Edition) and `$$ACTION_*$$`
+    /// bindings are expanded when present.
     pub fn translate(&self, id: &str) -> String {
-        let Some(text) = self.strings.get(id) else {
-            return id.to_string();
+        let base = match self.strings.get(id) {
+            Some(found) => found.clone(),
+            None if id.contains('#') => self.expand_hash_tokens(id),
+            None => return id.to_string(),
         };
-        // "$$ACTION_quick_use_1$$": the key bound to the action.
-        if !text.contains("$$ACTION_") {
-            return text.clone();
+        if !base.contains("$$ACTION_") {
+            return base;
         }
         let mut out = String::new();
         let mut pos = 0;
-        while pos < text.len() {
-            let b = text[pos..].find("$$ACTION_").map(|b| b + pos);
-            let e = b.and_then(|b| text[b + 9..].find("$$").map(|e| e + b + 9));
+        while pos < base.len() {
+            let b = base[pos..].find("$$ACTION_").map(|b| b + pos);
+            let e = b.and_then(|b| base[b + 9..].find("$$").map(|e| e + b + 9));
             let (Some(b), Some(e)) = (b, e) else {
-                out += &text[pos..];
+                out += &base[pos..];
                 break;
             };
-            out += &text[pos..b];
+            out += &base[pos..b];
             let key = self
                 .action_key
                 .as_ref()
-                .map_or_else(String::new, |action_key| action_key(&text[b + 9..e]));
+                .map_or_else(String::new, |action_key| action_key(&base[b + 9..e]));
             out += if key.is_empty() { "?" } else { &key };
             pos = e + 2;
+        }
+        out
+    }
+
+    fn expand_hash_tokens(&self, text: &str) -> String {
+        let mut out = String::new();
+        let mut pos = 0;
+        while pos < text.len() {
+            let Some(b) = text[pos..].find('#').map(|i| pos + i) else {
+                out += &text[pos..];
+                break;
+            };
+            let Some(e) = text[b + 1..].find('#').map(|i| b + 1 + i) else {
+                out += &text[pos..];
+                break;
+            };
+            let token = &text[b + 1..e];
+            if !token.is_empty()
+                && let Some(val) = self.strings.get(token)
+            {
+                out += &text[pos..b];
+                out += val;
+                pos = e + 1;
+            } else {
+                out += &text[pos..=b];
+                pos = b + 1;
+            }
         }
         out
     }

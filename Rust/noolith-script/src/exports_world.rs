@@ -1326,6 +1326,8 @@ impl Core {
                 db.anomaly_by_name = {} \
                 db.level_doors = {} \
                 db.no_weap_zones = {} \
+                db.sl_by_name = {} \
+                db.bridge_by_name = {} \
             end \
             if rawget(_G, 'smart_terrain_control') then \
                 smart_terrain_control.current_smart_id = nil \
@@ -1878,6 +1880,10 @@ pub(crate) fn add_world(class: ClassBuilder<'_, ObjectHandle>) -> ClassBuilder<'
         .function(
             "disable_anomaly",
             f!(|s| write(s, |o| o.world.anomaly_enabled = false)),
+        )
+        .function(
+            "anomaly_enabled",
+            f!(|s| boolean(s, read(s, |o| o.world.anomaly_enabled)?)),
         )
         .function(
             "get_anomaly_power",

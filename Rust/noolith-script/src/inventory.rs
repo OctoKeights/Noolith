@@ -1799,12 +1799,14 @@ impl Core {
             *game.on_trade_closed.borrow_mut() = Some(Rc::new(move || {
                 let Some(core) = core.upgrade() else { return };
                 core.ui_state.trade.borrow_mut().take();
+                core.set_actor_menu_mode(0);
                 if core.talk_active() {
                     core.talk_need_update_questions();
                 }
             }));
             game.show_trade(Some(trader));
         }
+        self.set_actor_menu_mode(2);
         true
     }
 
@@ -1822,6 +1824,7 @@ impl Core {
             }
         }
         self.ui_state.trade.borrow_mut().take();
+        self.set_actor_menu_mode(0);
     }
 
     /// Returns the trader of the trade on, if one is.
@@ -1876,7 +1879,18 @@ impl Core {
         self.stop_search();
         self.stop_upgrade();
         let (name, community, icon, _) = self.character_of(partner_id);
-        let upgr_ini = self.open_config("misc/stalkers_upgrade_info.ltx");
+        let cs_upgrade_rules = !self.host().file_exists(&format!(
+            "{}/misc/stalkers_upgrade_info.ltx",
+            self.config_dir()
+        )) && self.host().file_exists(&format!(
+            "{}/misc/stalkers_upgarde_info.ltx",
+            self.config_dir()
+        ));
+        let upgr_ini = self.open_config(if cs_upgrade_rules {
+            "misc/stalkers_upgarde_info.ltx"
+        } else {
+            "misc/stalkers_upgrade_info.ltx"
+        });
         let mechanic = [specific.as_str(), profile.as_str(), obj_name.as_str()]
             .into_iter()
             .find(|s| !s.is_empty() && upgr_ini.section_exist(s))
@@ -1885,6 +1899,7 @@ impl Core {
 
         let system = Rc::new(self.system_ini().borrow().clone());
         let mut manager = UpgradeManager::new(system);
+        manager.clear_sky_rules = cs_upgrade_rules;
         let c_pre = CorePtr::new(self);
         let c_eff = CorePtr::new(self);
         let c_req = CorePtr::new(self);
@@ -1948,12 +1963,14 @@ impl Core {
             *game.on_upgrade_closed.borrow_mut() = Some(Rc::new(move || {
                 let Some(core) = core.upgrade() else { return };
                 core.ui_state.upgrade.borrow_mut().take();
+                core.set_actor_menu_mode(0);
                 if core.talk_active() {
                     core.talk_need_update_questions();
                 }
             }));
             game.show_upgrade(Some(partner));
         }
+        self.set_actor_menu_mode(3);
         true
     }
 
@@ -1971,6 +1988,7 @@ impl Core {
             }
         }
         self.ui_state.upgrade.borrow_mut().take();
+        self.set_actor_menu_mode(0);
     }
 
     /// Returns the active technician upgrade partner, if one is open.
@@ -2096,10 +2114,12 @@ impl Core {
             *game.on_search_closed.borrow_mut() = Some(Rc::new(move || {
                 if let Some(core) = core.upgrade() {
                     core.ui_state.search.borrow_mut().take();
+                    core.set_actor_menu_mode(0);
                 }
             }));
             game.show_search(Some(things));
         }
+        self.set_actor_menu_mode(4);
         true
     }
 
@@ -2117,6 +2137,7 @@ impl Core {
             }
         }
         self.ui_state.search.borrow_mut().take();
+        self.set_actor_menu_mode(0);
     }
 
     /// Returns what is being searched, if anything is.

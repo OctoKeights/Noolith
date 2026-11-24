@@ -1904,9 +1904,27 @@ impl ALife {
 
             let mut fire_script_anim = false;
             let mut fire_waypoint: Option<(i32, u32)> = None;
+            let mut fire_cover_selector: Option<(c_int, Option<c_int>)> = None;
             let mut stalker_fire_target: Option<(u16, Fvector)> = None;
             let mut monster_melee_target: Option<(u16, Fvector)> = None;
             let mut want_smart_task = false;
+
+            let smart_cover_goal: Option<(Fvector, u32)> = if is_stalker {
+                game_obj
+                    .as_ref()
+                    .and_then(|go| go.try_borrow().ok()?.person.dest_smart_cover.clone())
+                    .and_then(|name| {
+                        let cov_id = core.objects.borrow().values().find_map(|obj| {
+                            let o = obj.try_borrow().ok()?;
+                            (o.desc.name == name).then_some(o.desc.id)
+                        })?;
+                        let sc = self.object(cov_id)?;
+                        let s = sc.borrow();
+                        Some((s.position, s.level_vertex_id))
+                    })
+            } else {
+                None
+            };
 
             if is_stalker
                 && let Some(go) = &game_obj
@@ -1942,6 +1960,26 @@ impl ALife {
                     } else if sight_vec.square_magnitude() > 1e-4 {
                         stalker_fire_target =
                             Some((0xFFFF, self_pos.mad(sight_vec.normalize_safe(), 25.0)));
+                    }
+                } else if o.person.in_smart_cover
+                    && matches!(o.person.smart_cover_substate, 2 | 3)
+                    && clock >= o.person.next_shot_ms
+                {
+                    o.person.next_shot_ms = clock.wrapping_add(850);
+                    let target = o.person.smart_cover_target;
+                    drop(o);
+                    match target {
+                        crate::game_object::SmartCoverTarget::Obj(tid) => {
+                            if let Some(t) = core.find_object(tid)
+                                && let Ok(tb) = t.try_borrow()
+                            {
+                                stalker_fire_target = Some((tid, tb.position()));
+                            }
+                        }
+                        crate::game_object::SmartCoverTarget::Pos(tp) => {
+                            stalker_fire_target = Some((0xFFFF, tp));
+                        }
+                        crate::game_object::SmartCoverTarget::None => {}
                     }
                 }
             }
@@ -2004,6 +2042,45 @@ impl ALife {
                             }
                             c.running = false;
                             o.person.path_completed = true;
+                            if let Some((cp, _)) = smart_cover_goal
+                                && ((cp.x - here[0]).powi(2) + (cp.z - here[2]).powi(2)).sqrt()
+                                    <= 1.5
+                            {
+                                o.person.in_smart_cover = true;
+                                if think {
+                                    fire_cover_selector = o.person.smart_cover_target_selector;
+                                }
+                            }
+                        } else if let Some((cp, cvid)) = smart_cover_goal {
+                            let far = ((cp.x - here[0]).powi(2) + (cp.z - here[2]).powi(2)).sqrt();
+                            if far <= 1.5 {
+                                if c.walker.moving() {
+                                    c.walker.place(graph, &here, c.heading);
+                                }
+                                c.running = false;
+                                o.person.in_smart_cover = true;
+                                o.person.path_completed = true;
+                                if think {
+                                    fire_cover_selector = o.person.smart_cover_target_selector;
+                                }
+                            } else {
+                                o.person.in_smart_cover = false;
+                                o.person.path_completed = false;
+                                c.running = o.person.movement_type == 1;
+                                let p = [cp.x, cp.y, cp.z];
+                                let target = if graph.valid_vertex_id(cvid) {
+                                    cvid
+                                } else {
+                                    graph.vertex_near(&p)
+                                };
+                                if paths_left > 0
+                                    && (target != c.target_vertex || !c.walker.moving())
+                                {
+                                    paths_left -= 1;
+                                    c.target_vertex = target;
+                                    let _ = c.walker.go_to(graph, target, &p, 60000);
+                                }
+                            }
                         } else if o.person.path_type == 2
                             && !o.person.patrol_path.is_empty()
                             && let Some(path) = spawn
@@ -2439,6 +2516,31 @@ impl ALife {
                                 Arg::Number(f64::from(pt_idx)),
                             ],
                         );
+                    }
+                }
+                if let Some((fn_ref, obj_ref)) = fire_cover_selector {
+                    let l = core.state();
+                    // SAFETY: `l` is the engine's live Lua state; registry refs belong to `go`.
+                    unsafe {
+                        let top = lua_gettop(l);
+                        lua_pushcclosure(l, crate::engine::traceback, 0);
+                        lua_rawgeti(l, LUA_REGISTRYINDEX, fn_ref);
+                        let nargs = if let Some(obj_ref) = obj_ref {
+                            lua_rawgeti(l, LUA_REGISTRYINDEX, obj_ref);
+                            core.push_game_object(go);
+                            2
+                        } else {
+                            core.push_game_object(go);
+                            1
+                        };
+                        if lua_pcall(l, nargs, 0, top + 1) != 0 {
+                            let msg = Stack { l }.string_lenient(-1);
+                            core.log(
+                                LogLevel::Error,
+                                &format!("smart_cover_target_selector: {msg}"),
+                            );
+                        }
+                        lua_settop(l, top);
                     }
                 }
             }
