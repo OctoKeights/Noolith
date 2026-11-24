@@ -27,13 +27,15 @@
   8. particles;
   9. tools.
 
-  As of 23 November 2026, all nine stages (1 to 9) of the Bevy port are done: the game shell,
-  levels and Solari path tracing, skinned models and Avian physics, the player, weapons and 3D
-  reverb sound, LuaJIT scripting, A-Life and anomalies, the games' UI, videos and saved games,
-  GPU compute / CPU fallback particles, and Stage 9's developer console, `ShowTexture` viewer,
-  unattended `noolith.Test` runner, `LoadTimes` and WGSL GPU texture enhancing. *Call of Pripyat*
-  is now the first full start-to-end playthrough target, followed by *Clear Sky*, *Shadow of
-  Chernobyl* and *Anomaly* (see below).
+  As of 24 November 2026, all nine stages (1 to 9) of the Bevy port and the *Call of Pripyat*
+  vertical slice are in place: the game shell, levels and Solari path tracing, skinned models and
+  Avian physics, the player, weapons and 3D reverb sound, LuaJIT scripting, persistent A-Life
+  across level changers, SavedGame v2 serialization, online NPC and monster AI, anomalies,
+  detectors, bolts, hand grenades, technician upgrades, the games' UI, videos, GPU compute / CPU
+  fallback particles, and Stage 9's developer console, `ShowTexture` viewer, unattended
+  `noolith.Test` runner, `LoadTimes` and WGSL GPU texture enhancing. In-game *Call of Pripyat*
+  playthrough verification comes next, followed by *Clear Sky*, *Shadow of Chernobyl* and
+  *Anomaly* (see below).
 
 ## What the Unreal version had (to 19 November 2026)
 
@@ -478,18 +480,29 @@ Nothing in the game uses them yet.
 Now that all nine stages of the Bevy port are done and `noolith-ffi` is retired, completion
 proceeds game by game in order of closeness to a full loop (`docs/PLAYTHROUGH_GAPS.md`):
 
-1. **First vertical slice — *Call of Pripyat*:** closest to a start-to-end playthrough (zero
-   missing script exports on Zaton's start, unified `CUIActorMenu` and `CUIPdaWnd` layouts):
-   - persistent A-Life simulation and script state across level changers (Zaton, Jupiter,
-     Pripyat, X-8 and the underpass);
-   - full saved games (`STATE_Write` on server entities, binder `save`/`load` packets, info
-     portions, tasks and world item state);
+1. **First vertical slice — *Call of Pripyat*:** implemented across `noolith-data`, `noolith-game`,
+   `noolith-script` and `noolith-bevy`, and verified with zero script errors, zero warnings and
+   zero missing exports across all five levels (`zaton`, `jupiter`, `jupiter_underground`,
+   `pripyat`, `labx8`) in `noolith-script-harness`:
+   - persistent A-Life simulation and script state across level changers (`CSE_ALifeLevelChanger`,
+     `ChangeLevel` and `jump_to_level`);
+   - full saved games (`SavedGame` v2: `STATE_Write`/`UPDATE_Write` on server entities, online
+     `object_binder:save`/`load` packets with `keep_saved_data_anyway`, info portions, goodwill,
+     tasks, news, map spots, world items, weapon addons, upgrades and scenario autosaves);
    - AI (`docs/ALIFE_SCRIPT_PORT.md`, step 5): movement manager on scheme paths, script
-     animations and sight, perception/memory, stalker and monster combat, and scripted doors,
-     buttons and hanging lamps;
+     animations and sight, perception/memory, stalker and monster combat with incoming hits on
+     the player, plus scripted doors (`ph_door`, `bind_door_labx8`), wall buttons/codelocks,
+     hanging lamps, campfires, anomalies (`enable_anomaly`/`disable_anomaly`, moving
+     `CTorridZone` fireballs, `FollowByPath` artefacts) and Pripyat evacuation helicopters
+     (`CHelicopter`);
    - camera animations (`.anm`), tutorial/cutscene sequences (`game.start_tutorial`), script
-     dialog windows (`start_stop_menu`), emissions, artefact detectors, grenades, upgrades and
-     sleeping.
+     dialog windows (`start_stop_menu`), weather FX / surge playback (`set_weather_fx`),
+     sleeping (`change_game_time`, `g_sleep_time`), artefact detectors (left-hand model, beeps,
+     LED flash, ranked artefact reveal), bolts, hand grenades (`grenade_blast`,
+     `grenade_fragments`), technician repairs and upgrades (`mmUpgrade`), and CoP minimap/PDA
+     secondary tasks.
+   - Next: end-to-end interactive playthrough testing and polish (under-barrel grenade launchers,
+     bullet tracers/wallmarks, anomaly camera/wind polish, local NPC obstacle steering).
 2. ***Clear Sky*:** `smart_cover` and loophole exports, `profile_name`, and the faction war.
 3. ***Shadow of Chernobyl*:** its separate `maingame.xml` HUD and 6-tab PDA layouts (diary,
    contacts, encyclopedia, ranking), plus `entity_action` scripted stalker control (`script`,

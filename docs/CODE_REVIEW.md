@@ -24,22 +24,13 @@ only.
 
 #### Bugs
 
-- **Weapons:** no tracers or wallmarks yet (stage 8), grenades and launchers don't fire, and
-  people and monsters don't shoot back (no AI yet), so bullets never hit the player.
-- **Items** lying in the level start as their sections have them (the spawns' own item state,
-  such as a weapon's ammo or condition, isn't read yet); Call of Pripyat's `all.spawn` items
-  aren't placed.
-- **Anomalies:** fireballs (`CTorridZone`) stand still (object animations aren't read yet); the
-  zones' camera effects and the blowouts' wind aren't shown; bolts and detectors aren't there
-  yet; Call of Pripyat's anomaly fields spawn artefacts from their scripts
-  (`bind_anomaly_field`), which don't run on zones yet. What X-Ray does every frame (secondary
-  hits, a gravitational mine's hits while pulling) is scaled to a 60 fps frame.
-- **People and monsters** walk to the first point of their job and stand (no logic schemes
-  yet), don't step round each other or the player, and take the ground's height from the level
-  graph's cells.
-- **A-Life:** every level entered starts a new game (the scripts start over, so the simulation
-  does too), and the simulation isn't saved (no `STATE_Write`). There are no saved games in the
-  Bevy version yet (stage 7).
+- **Weapons:** no bullet tracers or wallmarks yet, and under-barrel grenade launchers don't fire
+  projectiles yet (hand grenades, bolts and NPC gunfire against the player do).
+- **Anomalies:** the zones' camera effects and the blowouts' wind aren't shown yet. What X-Ray
+  does every frame (secondary hits, a gravitational mine's hits while pulling) is scaled to a
+  60 fps frame.
+- **People and monsters** don't steer locally round each other or the player yet, and take the
+  ground's height from the level graph's cells.
 - **The server entities' state** is read in more than one place: every class in the script
   engine's core, for the simulation, and zones again in `noolith-data`, for `level.spawn`'s
   anomalies. One reader would serve both.
@@ -53,6 +44,28 @@ only.
 
 ### Fixed during the Bevy port
 
+- ***Call of Pripyat* vertical slice** (23–24 November):
+  - **Persistent A-Life and saved games:** `Engine` and `ALife` persist across
+    `CSE_ALifeLevelChanger`, `ChangeLevel` and `jump_to_level`; `SavedGame` v2 serializes server
+    entities (`STATE_Write`/`UPDATE_Write`), online `object_binder:save`/`load` packets (including
+    `keep_saved_data_anyway`), info portions, goodwill, tasks, news, map spots, world items,
+    weapon addons and upgrades, plus scenario `save` console commands; and unowned online A-Life
+    items (`all.spawn` and script-spawned items/artefacts) appear in the level.
+  - **AI movement, perception and combat:** online stalkers and monsters follow logic scheme
+    patrol paths, play script animations and sight targets, update visual/sound/hit memory, shoot
+    and melee enemies and the player (capsule hit tests and `Hit` delivery), and transition smart
+    terrain jobs cleanly across all five *Call of Pripyat* levels.
+  - **Scripted world, anomalies and survival:** `ph_door` hinged/sliding doors, `bind_door_labx8`
+    animated doors, wall buttons/codelocks, `hanging_lamp` toggles, signal flares, `CHelicopter`
+    paths/rotors/searchlights, `enable_anomaly`/`disable_anomaly`, `campfire:turn_on`/`turn_off`,
+    moving `CTorridZone` `.anm` fireballs, `FollowByPath` artefacts, `.anm` camera effectors,
+    `set_weather_fx` surge effects, `g_sleep_time` sleeping and pre-release `use_object`
+    callbacks (`drug_anabiotic`) are wired end to end.
+  - **Detectors, bolts, grenades, upgrades and HUD/PDA:** left-hand artefact detectors beep, flash
+    and reveal ranked artefacts (`active_detector`); bolts trigger anomaly bolt particles; hand
+    grenades throw and detonate with `grenade_blast` cover rays and `grenade_fragments` shrapnel;
+    technicians repair and install upgrades via `mmUpgrade` and `inventory_upgrades.script`; and
+    `CUIZoneMap` and `CUIPdaWnd` show the compass, minimap contacts/spots and secondary tasks.
 - **Audit and hardening pass before stage 7** (22 November):
   - **Bevy lighting, sky and meshes:** `O_HLAMP` hanging lamps fade by distance and share
     `SHADOWED_LAMPS = 8` with static lamps; `SolariPlugins` isn't added under `--raster`; the
