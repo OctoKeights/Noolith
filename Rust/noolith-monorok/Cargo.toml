@@ -1,0 +1,14 @@
+[package]
+name = "noolith-monorok"
+description = "Noolith's game front end on the Monorok Engine (Vulkan ray tracing, Jolt physics, spatial audio, Flexbox/Sprite UI)."
+version.workspace = true
+authors.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+build = "build.rs"
+
+[dependencies]
+noolith-data = { path = "../noolith-data" }
+noolith-game = { path = "../noolith-game" }
+monorok = { workspace = true }

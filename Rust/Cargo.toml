@@ -1,15 +1,42 @@
-# The Rust rewrite of Noolith's game core. See docs/RUST_REWRITE.md.
+# The Rust rewrite of Noolith's game core and Monorok front end. See docs/RUST_REWRITE.md.
 [workspace]
 resolver = "2"
-members = ["noolith-converter", "noolith-data", "noolith-game", "noolith-parity", "noolith-script"]
-# The Bevy viewer is a workspace of its own (see its Cargo.toml).
-exclude = ["noolith-bevy"]
+members = [
+    "noolith-converter",
+    "noolith-data",
+    "noolith-game",
+    "noolith-monorok",
+    "noolith-parity",
+    "noolith-script",
+]
 
 [workspace.package]
 version = "0.1.0"
 authors = ["Sam Keightley <288668458+OctoKeights@users.noreply.github.com>"]
 edition = "2024"
 license = "MIT"
+
+[workspace.dependencies]
+# Monorok Engine (https://github.com/OctoKeights/Monorok), zero third-party crates,
+# held to one commit by `rev` as Noolith holds rustbcx, rustb-vorbis and theora_nrp.
+monorok = { git = "https://github.com/OctoKeights/Monorok", rev = "a98aaa8b8772032ce5cc4dd7616fc5f1842c5211", default-features = false, features = [
+    "physics",
+    "ai",
+    "audio",
+    "render",
+    "shaders",
+    "animation",
+    "ui",
+    "assets",
+    "backend-vulkan",
+] }
+
+[profile.dev]
+opt-level = 1
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+opt-level = 2
 
 [profile.release]
 debug = 1
