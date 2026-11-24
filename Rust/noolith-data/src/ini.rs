@@ -108,6 +108,8 @@ impl IniFiles for DiskFiles {
 pub struct Ini {
     file_name: String,
     sections: Vec<Section>,
+    readonly: bool,
+    override_names: bool,
 }
 
 fn normalize(path: &str) -> String {
@@ -218,6 +220,8 @@ impl Ini {
         let mut ini = Ini {
             file_name: normalize(file),
             sections: Vec::new(),
+            readonly: false,
+            override_names: false,
         };
         if let Some(text) = files.read(&ini.file_name) {
             let folder = folder_of(&ini.file_name).to_string();
@@ -252,6 +256,26 @@ impl Ini {
 
     pub fn file_name(&self) -> &str {
         &self.file_name
+    }
+
+    pub fn set_file_name(&mut self, name: &str) {
+        self.file_name = normalize(name);
+    }
+
+    pub fn is_readonly(&self) -> bool {
+        self.readonly
+    }
+
+    pub fn set_readonly(&mut self, readonly: bool) {
+        self.readonly = readonly;
+    }
+
+    pub fn override_names(&self) -> bool {
+        self.override_names
+    }
+
+    pub fn set_override_names(&mut self, override_names: bool) {
+        self.override_names = override_names;
     }
 
     /// Where the section with this name (in any case) is, or would go.
@@ -323,6 +347,34 @@ impl Ini {
         }
     }
 
+    pub fn remove_section(&mut self, section: &str) {
+        if let Ok(at) = self.position(section) {
+            self.sections.remove(at);
+        }
+    }
+
+    /// Formats all sections and lines as an `.ltx` text file.
+    pub fn to_ltx_string(&self) -> String {
+        let mut out = String::new();
+        for (idx, section) in self.sections.iter().enumerate() {
+            if idx > 0 {
+                out.push('\n');
+            }
+            out.push('[');
+            out.push_str(&section.name);
+            out.push_str("]\n");
+            for item in &section.data {
+                out.push_str(&item.name);
+                if item.has_value {
+                    out.push_str(" = ");
+                    out.push_str(&item.value);
+                }
+                out.push('\n');
+            }
+        }
+        out
+    }
+
     /// X-Ray's `IsBOOL`: true for "on", "yes", "true" and "1", in any case.
     pub fn is_bool(value: &str) -> bool {
         ["on", "yes", "true", "1"]
@@ -330,13 +382,19 @@ impl Ini {
             .any(|word| value.eq_ignore_ascii_case(word))
     }
 
-    fn insert_section(&mut self, section: Section) {
-        // X-Ray stops with "Duplicate section". Here the first one is kept.
-        if let Err(at) = self
+    fn insert_section(&mut self, section: Section, modify_existing: bool) {
+        match self
             .sections
             .binary_search_by(|have| have.name.as_str().cmp(section.name.as_str()))
         {
-            self.sections.insert(at, section);
+            Ok(at) if modify_existing || self.override_names => {
+                self.sections[at] = section;
+            }
+            Ok(_) => {}
+            Err(at) if !modify_existing || self.override_names => {
+                self.sections.insert(at, section);
+            }
+            Err(_) => {}
         }
     }
 
@@ -373,14 +431,18 @@ impl Ini {
         }
     }
 
-    /// `[name]:parent, parent`: a new section, with the lines of the parents
-    /// that are already loaded (a later parent's line replaces an earlier one's).
-    fn start_section(&self, line: &str) -> Section {
+    /// `[name]:parent, parent` or Anomaly DLTX `![name]:parent`: starts a
+    /// section, seeding from an existing section when `modify` is true.
+    fn start_section(&self, line: &str, modify: bool) -> Section {
         let mut section = Section::default();
+        let open = usize::from(modify) + 1;
         let Some(close) = line.find(']') else {
             return section;
         };
-        section.name = lower(&line[1..close]);
+        section.name = lower(&line[open..close]);
+        if modify && let Some(existing) = self.find_section(&section.name) {
+            section.data = existing.data.clone();
+        }
         if let Some((_, parents)) = line.split_once("]:") {
             for parent in list_items(parents, ',') {
                 if let Some(parent) = self.find_section(parent) {
@@ -393,40 +455,61 @@ impl Ini {
         section
     }
 
+    fn apply_body_line(section: &mut Section, line: &str, modify: bool, lines: &mut Lines<'_>) {
+        if modify
+            && let Some(removed) = line.strip_prefix('!')
+            && !removed.contains('=')
+        {
+            let key = trim(removed);
+            if !key.is_empty() {
+                section.remove(key);
+            }
+            return;
+        }
+        let item = match line.split_once('=') {
+            Some((name, value)) => {
+                let name = trim(name);
+                let name = if modify {
+                    trim(name.strip_prefix('!').unwrap_or(name))
+                } else {
+                    name
+                };
+                let value = read_value(value, lines);
+                Item {
+                    name: name.to_string(),
+                    has_value: !value.is_empty(),
+                    value,
+                }
+            }
+            None => Item {
+                name: trim(line).to_string(),
+                ..Item::default()
+            },
+        };
+        if !item.name.is_empty() {
+            section.insert(item);
+        }
+    }
+
     fn load_text(&mut self, text: &str, folder: &str, files: &dyn IniFiles) {
-        let mut current: Option<Section> = None;
+        let mut current: Option<(Section, bool)> = None;
         let mut lines = Lines { rest: text };
         while let Some(raw) = lines.next() {
             let line = strip_comment(trim(raw));
             if line.starts_with('#') && line.contains("#include") {
                 self.include(line, folder, files);
-            } else if line.starts_with('[') {
-                if let Some(done) = current.take() {
-                    self.insert_section(done);
+            } else if line.starts_with('[') || line.starts_with("![") {
+                if let Some((done, modify)) = current.take() {
+                    self.insert_section(done, modify);
                 }
-                current = Some(self.start_section(line));
-            } else if let Some(section) = current.as_mut() {
-                let item = match line.split_once('=') {
-                    Some((name, value)) => {
-                        let value = read_value(value, &mut lines);
-                        Item {
-                            name: trim(name).to_string(),
-                            has_value: !value.is_empty(),
-                            value,
-                        }
-                    }
-                    None => Item {
-                        name: trim(line).to_string(),
-                        ..Item::default()
-                    },
-                };
-                if !item.name.is_empty() {
-                    section.insert(item);
-                }
+                let modify = line.starts_with("![");
+                current = Some((self.start_section(line, modify), modify));
+            } else if let Some((section, modify)) = current.as_mut() {
+                Self::apply_body_line(section, line, *modify, &mut lines);
             }
         }
-        if let Some(done) = current {
-            self.insert_section(done);
+        if let Some((done, modify)) = current {
+            self.insert_section(done, modify);
         }
     }
 }
@@ -569,5 +652,27 @@ mod tests {
         assert_eq!(ini.read_string("a", "x"), Some("open"));
         assert_eq!(ini.read_string("a", "y"), Some("2"));
         assert!(ini.section_exist("b"));
+    }
+
+    #[test]
+    fn dltx_overrides_and_serialization_round_trip() {
+        let text = "[wpn_ak74]\nrpm = 600\ncost = 4000\nobsolete = yes\n\
+                    ![wpn_ak74]\nrpm = 650\n!obsolete\n![missing_sect]\nx = 1\n";
+        let mut ini = Ini::parse(text, "", &NoFiles);
+        assert_eq!(ini.read_string("wpn_ak74", "rpm"), Some("650"));
+        assert_eq!(ini.read_string("wpn_ak74", "cost"), Some("4000"));
+        assert!(!ini.line_exist("wpn_ak74", "obsolete"));
+        assert!(!ini.section_exist("missing_sect"));
+
+        ini.write_string("extra", "flag", "");
+        let dumped = ini.to_ltx_string();
+        let reloaded = Ini::parse(&dumped, "", &NoFiles);
+        assert_eq!(reloaded.read_string("wpn_ak74", "rpm"), Some("650"));
+        assert!(reloaded.line_exist("extra", "flag"));
+        assert_eq!(reloaded.read_string("extra", "flag"), None);
+
+        let mut re = reloaded;
+        re.remove_section("extra");
+        assert!(!re.section_exist("extra"));
     }
 }

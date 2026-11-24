@@ -34,6 +34,8 @@ pub mod exports_ai;
 #[cfg(has_luajit)]
 pub mod exports_alife;
 #[cfg(has_luajit)]
+pub mod exports_anomaly;
+#[cfg(has_luajit)]
 pub mod exports_game;
 #[cfg(has_luajit)]
 pub mod exports_ini;
@@ -66,6 +68,12 @@ pub mod game_object;
 pub mod game_time;
 #[cfg(has_luajit)]
 pub mod inventory;
+#[cfg(has_luajit)]
+pub mod lfs;
+#[cfg(has_luajit)]
+pub mod lua_extensions;
+#[cfg(has_luajit)]
+pub mod marshal;
 pub mod math;
 #[cfg(has_luajit)]
 pub mod net_packet;

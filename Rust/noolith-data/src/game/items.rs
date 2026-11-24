@@ -32,6 +32,9 @@ pub const TORCH_SLOT: i32 = 10;
 pub const ARTEFACT_SLOT: i32 = 11;
 pub const HELMET_SLOT: i32 = 12;
 pub const SLOT_COUNT: i32 = 13;
+/// Extended upper bound when a mod config (`slots_count` in `[inventory]`, e.g.
+/// Anomaly) defines additional equipment slots beyond Call of Pripyat's 12.
+pub const MAX_SLOT_COUNT: i32 = 17;
 
 /// What kind of thing an item is, from its section's class (clsid).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -350,8 +353,16 @@ impl ItemCatalogue {
         i.cost = self.float(section, "cost", 0.0);
         // `CInventoryItem::Load`: "slot" counts from 0, and the slots from 1.
         if ini.line_exist(section, "slot") {
+            let slot_limit = if ini.line_exist("inventory", "slots_count") {
+                (f32_to_i32(self.float("inventory", "slots_count", 12.0)) + 1)
+                    .clamp(SLOT_COUNT, MAX_SLOT_COUNT)
+            } else if ini.line_exist("inventory", "slot_persistent_13") {
+                MAX_SLOT_COUNT
+            } else {
+                SLOT_COUNT
+            };
             let s = int("slot", -1.0);
-            i.slot = if s >= 0 && s + 1 < SLOT_COUNT {
+            i.slot = if s >= 0 && s + 1 < slot_limit {
                 s + 1
             } else {
                 NO_SLOT
@@ -376,7 +387,8 @@ impl ItemCatalogue {
             }
             ItemKind::Ammo => i.box_size = int("box_size", 1.0).max(1),
             ItemKind::Eatable => {
-                i.portions = int("eat_portions_num", 1.0).max(1);
+                let portions = int("eat_portions_num", 1.0).max(1);
+                i.portions = int("max_uses", portions as f32).max(1);
                 i.eat_health = self.float(section, "eat_health", 0.0);
                 i.eat_power = self.float(section, "eat_power", 0.0);
                 i.eat_max_power = self.float(section, "eat_max_power", 0.0);

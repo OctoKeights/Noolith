@@ -27,7 +27,7 @@ use noolith_data::game::actor::Item;
 use noolith_data::game::actor::ItemRef;
 use noolith_data::game::characters::SpecificCharacter;
 use noolith_data::game::items::ItemInfo;
-use noolith_data::game::items::{NO_SLOT, SLOT_COUNT};
+use noolith_data::game::items::{MAX_SLOT_COUNT, NO_SLOT};
 use noolith_data::game::trade::{TradeDeal, trade_price};
 use noolith_data::game::upgrades::{UpgradeHost, UpgradeManager};
 use noolith_data::ini::Ini;
@@ -46,7 +46,7 @@ const NO_OWNER: u16 = 0xFFFF;
 #[derive(Default)]
 pub struct ActorItems {
     /// The player's item to the simulation's object.
-    server_of: BTreeMap<u32, u16>,
+    pub(crate) server_of: BTreeMap<u32, u16>,
     /// And back.
     item_of: BTreeMap<u16, u32>,
     /// The actor's objects that the player's inventory can't hold (no such item
@@ -120,14 +120,14 @@ impl Core {
 
     /// Returns the player's item that an object of the actor's stands for, or none
     /// for anyone else's.
-    fn player_item(&self, item: u16) -> Option<ItemRef> {
+    pub(crate) fn player_item(&self, item: u16) -> Option<ItemRef> {
         let player = self.game_actor()?;
         let id = *self.actor_items.borrow().item_of.get(&item)?;
 
         player.borrow().inventory.find(id)
     }
 
-    fn player_item_object(&self, item: Option<ItemRef>) -> Option<ObjectRef> {
+    pub(crate) fn player_item_object(&self, item: Option<ItemRef>) -> Option<ObjectRef> {
         let id = item?.borrow().id;
         let object = *self.actor_items.borrow().server_of.get(&id)?;
         self.carried_object(object)
@@ -793,12 +793,13 @@ fn activate_slot(stack: &mut Stack) -> Result<i32, String> {
         None => this.try_borrow_mut().map_err(q)?.person.active_slot = slot,
         Some(player) => {
             let mut p = player.borrow_mut();
-            p.active_slot =
-                if slot < SLOT_COUNT as u32 && p.inventory.item_from_slot(slot as i32).is_some() {
-                    slot as i32
-                } else {
-                    NO_SLOT
-                };
+            p.active_slot = if slot < MAX_SLOT_COUNT as u32
+                && p.inventory.item_from_slot(slot as i32).is_some()
+            {
+                slot as i32
+            } else {
+                NO_SLOT
+            };
         }
     }
     Ok(0)
@@ -818,7 +819,7 @@ fn make_item_active(stack: &mut Stack) -> Result<i32, String> {
                 .info
                 .as_ref()
                 .map_or(NO_SLOT, |info| info.slot);
-            if slot > NO_SLOT && slot < SLOT_COUNT {
+            if slot > NO_SLOT && slot < MAX_SLOT_COUNT {
                 let mut p = player.borrow_mut();
                 let _ = p.inventory.to_slot(Some(&carried), slot);
                 p.active_slot = slot;

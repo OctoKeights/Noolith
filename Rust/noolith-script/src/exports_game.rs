@@ -645,7 +645,19 @@ impl Core {
             "$game_spawn$" => format!("{d}/spawns/"),
             "$game_anims$" => format!("{d}/anims/"),
             "$game_saves$" => self.saves_root(),
-            "$game_data$" | "$fs_root$" | "$app_data_root$" => format!("{d}/"),
+            "$app_data_root$" => {
+                let ad = self.host().appdata_dir();
+                if ad.is_empty() {
+                    format!("{d}/")
+                } else {
+                    let mut ad = ad.replace('\\', "/");
+                    if !ad.ends_with('/') {
+                        ad.push('/');
+                    }
+                    ad
+                }
+            }
+            "$game_data$" | "$fs_root$" => format!("{d}/"),
             _ => String::new(),
         }
     }

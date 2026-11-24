@@ -340,6 +340,8 @@ pub fn register_objects(lua: &mut Lua) -> Result<(), String> {
     let game_object = crate::tasks::add_tasks(game_object);
     // World entities, physics, lamps, helicopters, hits & monster actions.
     let game_object = crate::exports_world::add_world(game_object);
+    // Anomaly `cast_*`, belt/ruck/ammo/uses, and actor condition methods.
+    let game_object = crate::exports_anomaly::add_game_object(game_object);
     // A trader's terms and stock (ScriptTrade.cpp).
     crate::trade::add_trade(game_object).register()?;
 

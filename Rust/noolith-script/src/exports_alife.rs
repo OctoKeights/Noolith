@@ -11,7 +11,7 @@ use crate::exports_server::ServerHandle;
 use crate::ffi::*;
 use crate::math::Fvector;
 use crate::server_objects::*;
-use crate::state::{Lua, Stack, Value};
+use crate::state::{Lua, Stack, Value, push_function};
 use noolith_data::cpp::{f64_to_i32, f64_to_u32};
 use std::rc::Rc;
 
@@ -239,6 +239,123 @@ fn iterate_objects(stack: &mut Stack) -> Result<i32, String> {
     Ok(0)
 }
 
+fn clone_weapon(stack: &mut Stack) -> Result<i32, String> {
+    let (core, alife) = simulator(stack)?;
+    let Some(src) = server_object(stack, 2) else {
+        return push_object(core, None);
+    };
+    let Value::Str(section) = stack.value(3) else {
+        return Err(QUIET.to_string());
+    };
+    let position = stack.get::<Fvector>(4).map_err(|_| QUIET.to_string())?;
+    let level_vertex = f64_to_u32(stack.number_lenient(5));
+    let game_vertex = id_arg(stack, 6);
+    let parent = if stack.top() >= 7 {
+        id_arg(stack, 7)
+    } else {
+        0xFFFF
+    };
+    let registration = stack.top() < 8 || stack.boolean(8);
+    let made = if parent != 0xFFFF && alife.object(parent).is_none() {
+        None
+    } else {
+        alife.spawn_item(
+            core,
+            &section,
+            SpawnPlace {
+                position,
+                level_vertex,
+                game_vertex,
+            },
+            parent,
+            registration,
+        )
+    };
+    if let Some(dst) = &made
+        && let (Ok(s), Ok(mut d)) = (src.try_borrow(), dst.try_borrow_mut())
+    {
+        d.condition = s.condition;
+        d.upgrades = s.upgrades.clone();
+        d.addon_flags = s.addon_flags;
+        d.ammo_type = s.ammo_type;
+        d.ammo_elapsed = s.ammo_elapsed;
+    }
+    push_object(core, made.as_ref())
+}
+
+struct AlifeIdIter {
+    ids: Vec<u16>,
+    cursor: usize,
+    with_key: bool,
+}
+
+impl ScriptClass for AlifeIdIter {}
+
+fn alife_iter_step(stack: &mut Stack) -> Result<i32, String> {
+    let Some(core) = stack.core().and_then(|c| c.weak().upgrade()) else {
+        return Ok(0);
+    };
+    let Some(alife) = core.alife() else {
+        return Ok(0);
+    };
+    loop {
+        let next = stack
+            .with_mut(1, |it: &mut AlifeIdIter| {
+                if it.cursor >= it.ids.len() {
+                    None
+                } else {
+                    let id = it.ids[it.cursor];
+                    it.cursor += 1;
+                    Some((id, it.with_key))
+                }
+            })
+            .ok()
+            .flatten();
+        let Some((id, with_key)) = next else {
+            stack.push(&Value::Nil);
+            return Ok(1);
+        };
+        if alife.object(id).is_some() {
+            if with_key {
+                stack.push_number(f64::from(id));
+                alife.push_script_object(&core, id);
+                return Ok(2);
+            }
+            alife.push_script_object(&core, id);
+            return Ok(1);
+        }
+    }
+}
+
+fn objects_iter(stack: &mut Stack) -> Result<i32, String> {
+    let (_, alife) = simulator(stack)?;
+    let ids = alife.ids();
+    // SAFETY: `stack.l` is live; pushing stateless C iterator closure + state object.
+    unsafe { push_function(stack.l, alife_iter_step) };
+    stack.push_object(AlifeIdIter {
+        ids,
+        cursor: 0,
+        with_key: true,
+    })?;
+    Ok(2)
+}
+
+fn children_iter(stack: &mut Stack) -> Result<i32, String> {
+    let (_, alife) = simulator(stack)?;
+    let parent = id_arg(stack, 2);
+    let ids = alife
+        .object(parent)
+        .map_or_else(Vec::new, |obj| obj.borrow().children.clone());
+    // SAFETY: `stack.l` is live; pushing iterator closure + state object.
+    unsafe { push_function(stack.l, alife_iter_step) };
+    stack.push_object(AlifeIdIter {
+        ids,
+        cursor: 0,
+        with_key: false,
+    })?;
+    Ok(2)
+}
+
 fn nothing(_: &mut Stack) -> Result<i32, String> {
     Ok(0)
 }
@@ -264,6 +381,8 @@ fn number(stack: &mut Stack, value: f64) -> Result<i32, String> {
 /// Registers `alife_simulator`, `alife()` and `relation_registry`
 /// (`ExportALife`).
 pub fn register_alife(lua: &mut Lua) -> Result<(), String> {
+    lua.class::<AlifeIdIter>("__noolith_alife_iter")
+        .register()?;
     lua.class::<ALifeHandle>("alife_simulator")
         .function(
             "actor",
@@ -320,7 +439,22 @@ pub fn register_alife(lua: &mut Lua) -> Result<(), String> {
         )
         .function("create", f!(create))
         .function("create_ammo", f!(create_ammo))
+        .function("clone_weapon", f!(clone_weapon))
+        .function(
+            "register",
+            f!(|s| {
+                simulator(s)?;
+                if s.top() >= 2 {
+                    s.push_copy(2);
+                    Ok(1)
+                } else {
+                    Ok(0)
+                }
+            }),
+        )
         .function("release", f!(release))
+        .function("objects", f!(objects_iter))
+        .function("children", f!(children_iter))
         .function("set_switch_online", f!(|s| set_flag(s, SWITCH_ONLINE)))
         .function("set_switch_offline", f!(|s| set_flag(s, SWITCH_OFFLINE)))
         .function("set_interactive", f!(|s| set_flag(s, INTERACTIVE)))
@@ -328,11 +462,17 @@ pub fn register_alife(lua: &mut Lua) -> Result<(), String> {
             "teleport_object",
             f!(|s| {
                 let (_, alife) = simulator(s)?;
-                let position = s.get::<Fvector>(5).map_err(|_| QUIET.to_string())?;
+                // Supports both `(id, gvid, lvid, pos)` and Anomaly's `(id, pos, lvid, gvid)`.
+                let (gvid, lvid, position) = if let Ok(pos) = s.get::<Fvector>(3) {
+                    (id_arg(s, 5), f64_to_u32(s.number_lenient(4)), pos)
+                } else {
+                    let pos = s.get::<Fvector>(5).map_err(|_| QUIET.to_string())?;
+                    (id_arg(s, 3), f64_to_u32(s.number_lenient(4)), pos)
+                };
                 if let Some(object) = alife.object(id_arg(s, 2)) {
                     let mut o = object.borrow_mut();
-                    o.game_vertex_id = id_arg(s, 3);
-                    o.level_vertex_id = f64_to_u32(s.number_lenient(4));
+                    o.game_vertex_id = gvid;
+                    o.level_vertex_id = lvid;
                     o.position = position;
                 }
                 Ok(0)

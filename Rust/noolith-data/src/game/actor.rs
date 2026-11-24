@@ -17,7 +17,7 @@ use crate::game::combat::{
 use crate::game::grenade::{GrenadeParams, GrenadeThrow};
 use crate::game::items::{
     BOLT_SLOT, DETECTOR_SLOT, GRENADE_SLOT, HELMET_SLOT, INV_SLOT_2, INV_SLOT_3, ItemCatalogue,
-    ItemInfo, ItemKind, NO_SLOT, OUTFIT_SLOT, SLOT_COUNT,
+    ItemInfo, ItemKind, MAX_SLOT_COUNT, NO_SLOT, OUTFIT_SLOT,
 };
 use crate::game::upgrades::UpgradeManager;
 use crate::game::weapon::{
@@ -310,7 +310,7 @@ impl Inventory {
             Some(info) => info.slot,
             None => return false,
         };
-        if slot <= NO_SLOT || slot >= SLOT_COUNT {
+        if slot <= NO_SLOT || slot >= MAX_SLOT_COUNT {
             return false;
         }
         if item_slot != slot {

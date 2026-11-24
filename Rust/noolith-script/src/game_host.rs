@@ -14,7 +14,9 @@
 //! The front end moves the clock on and sets the time of day each frame
 //! through the [`GameClock`] it is given.
 
-use crate::engine::{DiskHost, FrameInfo, Host, LogLevel, SoundPlay};
+use crate::engine::{
+    DiskHost, FrameInfo, FsDirEntry, FsMetadata, Host, LogLevel, SoundPlay, TargetQuery,
+};
 use noolith_data::text::{from_game_bytes, lower};
 use noolith_data::texture::{NTEX_HEADER_SIZE, read_ntex_dimensions};
 use std::cell::{Cell, RefCell};
@@ -145,9 +147,17 @@ impl<F: Host> GameHost<F> {
         {
             config_dir = format!("{data_dir}/config");
         }
+        let disk = DiskHost::default();
+        let front_appdata = front.appdata_dir();
+        let appdata = if front_appdata.is_empty() {
+            format!("{data_dir}/appdata")
+        } else {
+            front_appdata
+        };
+        disk.set_roots(&data_dir, &appdata);
         GameHost {
             front,
-            disk: DiskHost::default(),
+            disk,
             clock,
             data_dir,
             config_dir,
@@ -257,6 +267,54 @@ impl<F: Host> Host for GameHost<F> {
 
     fn file_exists(&self, path: &str) -> bool {
         self.disk.file_exists(path)
+    }
+
+    fn appdata_dir(&self) -> String {
+        let front_dir = self.front.appdata_dir();
+        if front_dir.is_empty() {
+            self.disk.appdata_dir()
+        } else {
+            front_dir
+        }
+    }
+
+    fn fs_metadata(&self, path: &str) -> Option<FsMetadata> {
+        self.front
+            .fs_metadata(path)
+            .or_else(|| self.disk.fs_metadata(path))
+    }
+
+    fn fs_read_dir(&self, path: &str) -> Result<Vec<FsDirEntry>, String> {
+        self.front
+            .fs_read_dir(path)
+            .or_else(|_| self.disk.fs_read_dir(path))
+    }
+
+    fn fs_mkdir(&self, path: &str) -> Result<(), String> {
+        self.disk.fs_mkdir(path)
+    }
+
+    fn fs_rmdir(&self, path: &str) -> Result<(), String> {
+        self.disk.fs_rmdir(path)
+    }
+
+    fn fs_touch(&self, path: &str, atime: Option<u64>, mtime: Option<u64>) -> Result<(), String> {
+        self.disk.fs_touch(path, atime, mtime)
+    }
+
+    fn write_file_bytes(&self, path: &str, bytes: &[u8]) -> Result<(), String> {
+        self.disk.write_file_bytes(path, bytes)?;
+        self.configs.borrow_mut().remove(path);
+        self.configs.borrow_mut().remove(&path.replace('\\', "/"));
+        Ok(())
+    }
+
+    fn target_ray_query(&self) -> TargetQuery {
+        self.front.target_ray_query()
+    }
+
+    fn play_hud_motion(&self, section: &str, anm: &str, speed: f32) -> u32 {
+        self.front.play_hud_motion(section, anm, speed)
     }
 
     fn time_global(&self) -> u32 {

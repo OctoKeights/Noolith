@@ -6,9 +6,12 @@
 use crate::engine::SharedIni;
 use crate::engine_class::ScriptClass;
 use crate::exports::runtime_error;
+use crate::ffi::*;
+use crate::math::Fvector;
 use crate::state::{Lua, Stack, Value};
-use noolith_data::ini::Ini;
-use noolith_data::text::{atof, strtol};
+use noolith_data::cpp::{f64_to_i32, f64_to_u32};
+use noolith_data::ini::{Ini, get_item};
+use noolith_data::text::{atof, strtol, to_game_bytes};
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -69,19 +72,89 @@ fn read(this: &mut ScriptIni, stack: &mut Stack) -> Result<Option<String>, Strin
 }
 
 fn open(stack: &mut Stack) -> Result<ScriptIni, String> {
-    // `ini_file("misc\\file.ltx")` is from the configs folder ($game_config$), and
-    // `ini_file("$game_config$", "misc\\file.ltx")` is the same.
-    let file = if stack.top() >= 3 {
-        text(stack, 3)
+    // Supports:
+    //   `ini_file("misc\\file.ltx")` -> configs folder, readonly = true
+    //   `ini_file("$game_config$", "misc\\file.ltx")` -> alias + fname (2 strings)
+    //   `ini_file("appdata\\axr_options.ltx", false[, load])` -> Anomaly `ini_file_ex`
+    let top = stack.top();
+    let two_strings = top >= 3 && matches!(stack.value(3), Value::Str(_));
+    let (file, readonly, load) = if two_strings {
+        let alias = text(stack, 2);
+        let rel = text(stack, 3).unwrap_or_default();
+        let ro = if top >= 4 && matches!(stack.value(4), Value::Bool(_)) {
+            stack.boolean(4)
+        } else {
+            true
+        };
+        let path = match (stack.core(), alias.as_deref()) {
+            (Some(core), Some(a)) if a != "$game_config$" => {
+                let root = core.fs_root(Some(a));
+                if root.is_empty() {
+                    rel
+                } else {
+                    format!("{root}{rel}")
+                }
+            }
+            _ => rel,
+        };
+        (path, ro, true)
     } else {
-        text(stack, 2)
+        let f = text(stack, 2).unwrap_or_default();
+        let ro = if top >= 3 && matches!(stack.value(3), Value::Bool(_)) {
+            stack.boolean(3)
+        } else {
+            true
+        };
+        let ld = if top >= 4 && matches!(stack.value(4), Value::Bool(_)) {
+            stack.boolean(4)
+        } else {
+            true
+        };
+        (f, ro, ld)
+    };
+    let mut ini = stack
+        .core()
+        .map_or_else(Ini::new, |core| core.open_ini_path(&file, load));
+    ini.set_readonly(readonly);
+    Ok(ScriptIni::new(ini))
+}
+
+fn write_ini_value(this: &mut ScriptIni, stack: &mut Stack, value: String) -> Result<i32, String> {
+    let section = text(stack, 2).unwrap_or_default();
+    let line = text(stack, 3).unwrap_or_default();
+    this.ini.borrow_mut().write_string(&section, &line, &value);
+    Ok(0)
+}
+
+fn save_ini_to(
+    this: &mut ScriptIni,
+    stack: &mut Stack,
+    new_path: Option<String>,
+) -> Result<i32, String> {
+    let Some(core) = stack.core() else {
+        stack.push_bool(false);
+        return Ok(1);
+    };
+    let (target_raw, content) = {
+        let mut ini = this.ini.borrow_mut();
+        if let Some(p) = new_path.filter(|p| !p.is_empty()) {
+            ini.set_file_name(&p);
+        }
+        (ini.file_name().to_string(), ini.to_ltx_string())
+    };
+    if target_raw.is_empty() {
+        stack.push_bool(false);
+        return Ok(1);
     }
-    .unwrap_or_default();
-    Ok(ScriptIni::new(
-        stack
-            .core()
-            .map_or_else(Ini::new, |core| core.open_config(&file)),
-    ))
+    let ok = core
+        .resolve_sandbox_write(&target_raw)
+        .and_then(|resolved| {
+            core.host()
+                .write_file_bytes(&resolved, &to_game_bytes(&content))
+        })
+        .is_ok();
+    stack.push_bool(ok);
+    Ok(1)
 }
 
 /// Registers `ini_file`, `system_ini`, `game_ini` and `create_ini_file`.
@@ -137,13 +210,253 @@ pub fn register_ini(lua: &mut Lua) -> Result<(), String> {
             Ok(3)
         })
         .method("w_string", |this, s| {
-            let (section, line, value) = (text(s, 2).unwrap_or_default(), text(s, 3).unwrap_or_default(), text(s, 4).unwrap_or_default());
-            this.ini.borrow_mut().write_string(&section, &line, &value);
+            let value = text(s, 4).unwrap_or_default();
+            write_ini_value(this, s, value)
+        })
+        .method("w_bool", |this, s| {
+            let v = if s.boolean(4) { "true" } else { "false" }.to_string();
+            write_ini_value(this, s, v)
+        })
+        .method("w_u8", |this, s| {
+            let v = (f64_to_u32(s.number_lenient(4)) as u8).to_string();
+            write_ini_value(this, s, v)
+        })
+        .method("w_u16", |this, s| {
+            let v = (f64_to_u32(s.number_lenient(4)) as u16).to_string();
+            write_ini_value(this, s, v)
+        })
+        .method("w_u32", |this, s| {
+            let v = f64_to_u32(s.number_lenient(4)).to_string();
+            write_ini_value(this, s, v)
+        })
+        .method("w_s8", |this, s| {
+            let v = (f64_to_i32(s.number_lenient(4)) as i8).to_string();
+            write_ini_value(this, s, v)
+        })
+        .method("w_s16", |this, s| {
+            let v = (f64_to_i32(s.number_lenient(4)) as i16).to_string();
+            write_ini_value(this, s, v)
+        })
+        .method("w_s32", |this, s| {
+            let v = f64_to_i32(s.number_lenient(4)).to_string();
+            write_ini_value(this, s, v)
+        })
+        .method("w_float", |this, s| {
+            let n = s.number_lenient(4) as f32;
+            let v = if n.is_finite() { format!("{n}") } else { "0".to_string() };
+            write_ini_value(this, s, v)
+        })
+        .method("w_vector", |this, s| {
+            let v = s.get::<Fvector>(4).unwrap_or_default();
+            write_ini_value(this, s, format!("{},{},{}", v.x, v.y, v.z))
+        })
+        .method("r_u8", |this, s| {
+            let value = read(this, s)?;
+            s.push_number(f64::from(value.map_or(0, |v| strtol(&v).0 as u8)));
+            Ok(1)
+        })
+        .method("r_u16", |this, s| {
+            let value = read(this, s)?;
+            s.push_number(f64::from(value.map_or(0, |v| strtol(&v).0 as u16)));
+            Ok(1)
+        })
+        .method("r_s8", |this, s| {
+            let value = read(this, s)?;
+            s.push_number(f64::from(value.map_or(0, |v| strtol(&v).0 as i8)));
+            Ok(1)
+        })
+        .method("r_s16", |this, s| {
+            let value = read(this, s)?;
+            s.push_number(f64::from(value.map_or(0, |v| strtol(&v).0 as i16)));
+            Ok(1)
+        })
+        .method("r_vector", |this, s| {
+            let value = read(this, s)?.unwrap_or_default();
+            let v = Fvector::new(
+                atof(&get_item(&value, 0, ',')) as f32,
+                atof(&get_item(&value, 1, ',')) as f32,
+                atof(&get_item(&value, 2, ',')) as f32,
+            );
+            s.push_object(v)?;
+            Ok(1)
+        })
+        .method("r_bool_ex", |this, s| {
+            let (sec, line) = (text(s, 2), text(s, 3));
+            let default = s.top() >= 4 && s.boolean(4);
+            let ini = this.ini.borrow();
+            let res = match (sec.as_deref(), line.as_deref()) {
+                (Some(sec), Some(line)) if ini.line_exist(sec, line) => {
+                    ini.read_string(sec, line).is_some_and(Ini::is_bool)
+                }
+                _ => default,
+            };
+            s.push_bool(res);
+            Ok(1)
+        })
+        .method("r_string_ex", |this, s| {
+            let (sec, line) = (text(s, 2), text(s, 3));
+            let ini = this.ini.borrow();
+            let found = match (sec.as_deref(), line.as_deref()) {
+                (Some(sec), Some(line)) if ini.line_exist(sec, line) => {
+                    ini.read_string(sec, line).map(str::to_string)
+                }
+                _ => None,
+            };
+            drop(ini);
+            match found {
+                Some(v) => push_text(s, Some(v)),
+                None if s.top() >= 4 => {
+                    s.push_copy(4);
+                    Ok(1)
+                }
+                None => push_text(s, None),
+            }
+        })
+        .method("r_float_ex", |this, s| {
+            let (sec, line) = (text(s, 2), text(s, 3));
+            let ini = this.ini.borrow();
+            let found = match (sec.as_deref(), line.as_deref()) {
+                (Some(sec), Some(line)) if ini.line_exist(sec, line) => {
+                    ini.read_string(sec, line).map(|v| atof(v) as f32)
+                }
+                _ => None,
+            };
+            drop(ini);
+            match found {
+                Some(v) => {
+                    s.push_number(f64::from(v));
+                    Ok(1)
+                }
+                None if s.top() >= 4 => {
+                    s.push_copy(4);
+                    Ok(1)
+                }
+                None => push_text(s, None),
+            }
+        })
+        .method("r_value", |this, s| {
+            let (sec, line) = (text(s, 2), text(s, 3));
+            let mode = if s.top() >= 4 { f64_to_i32(s.number_lenient(4)) } else { 0 };
+            let ini = this.ini.borrow();
+            let raw = match (sec.as_deref(), line.as_deref()) {
+                (Some(sec), Some(line)) if ini.line_exist(sec, line) => {
+                    Some(ini.read_string(sec, line).unwrap_or("").to_string())
+                }
+                _ => None,
+            };
+            drop(ini);
+            let Some(v) = raw else {
+                if s.top() >= 5 {
+                    s.push_copy(5);
+                } else {
+                    s.push(&Value::Nil);
+                }
+                return Ok(1);
+            };
+            match mode {
+                1 => s.push_bool(Ini::is_bool(&v)),
+                2 => s.push_number(atof(&v)),
+                _ => s.push(&Value::Str(v)),
+            }
+            Ok(1)
+        })
+        .method("readonly", |this, s| {
+            s.push_bool(this.ini.borrow().is_readonly());
+            Ok(1)
+        })
+        .method("set_readonly", |this, s| {
+            this.ini.borrow_mut().set_readonly(s.boolean(2));
             Ok(0)
+        })
+        .method("set_override_names", |this, s| {
+            this.ini.borrow_mut().set_override_names(s.boolean(2));
+            Ok(0)
+        })
+        .method("save", |this, s| save_ini_to(this, s, None))
+        .method("save_as", |this, s| {
+            let new_path = text(s, 2);
+            save_ini_to(this, s, new_path)
+        })
+        .method("section_for_each", |this, s| {
+            let l = s.l;
+            // SAFETY: verify arg 2 is a Lua function before iterating.
+            let is_fn = unsafe { s.top() >= 2 && lua_isfunction(l, 2) };
+            if !is_fn {
+                return Ok(0);
+            }
+            // Snapshot section names and drop borrow BEFORE invoking Lua callback so
+            // callbacks can freely read or mutate `self` without RefCell borrow panics.
+            let names: Vec<String> = this
+                .ini
+                .borrow()
+                .sections()
+                .iter()
+                .map(|sec| sec.name.clone())
+                .collect();
+            for name in names {
+                let bytes = to_game_bytes(&name);
+                // SAFETY: `l` is live; calling `callback(section_name)` with traceback.
+                unsafe {
+                    let top = lua_gettop(l);
+                    lua_pushcclosure(l, crate::engine::traceback, 0);
+                    lua_pushvalue(l, 2);
+                    lua_pushlstring(l, bytes.as_ptr().cast(), bytes.len());
+                    if lua_pcall(l, 1, 1, top + 1) != 0 {
+                        let mut len = 0usize;
+                        let ptr = lua_tolstring(l, -1, &mut len);
+                        let err = if ptr.is_null() {
+                            "section_for_each error".to_string()
+                        } else {
+                            noolith_data::text::from_game_bytes(std::slice::from_raw_parts(
+                                ptr.cast::<u8>(),
+                                len,
+                            ))
+                        };
+                        lua_settop(l, top);
+                        return Err(err);
+                    }
+                    let stop = lua_toboolean(l, -1) != 0;
+                    lua_settop(l, top);
+                    if stop {
+                        break;
+                    }
+                }
+            }
+            Ok(0)
+        })
+        .method("collect_section", |this, s| {
+            let sec = text(s, 2);
+            let l = s.l;
+            // SAFETY: creating Lua result table on `l`.
+            unsafe { lua_newtable(l) };
+            let out = s.top();
+            let ini = this.ini.borrow();
+            if let Some(found) = sec.as_deref().and_then(|name| ini.find_section(name)) {
+                for item in &found.data {
+                    let k = to_game_bytes(&item.name);
+                    // SAFETY: populating `out` table with `item.name -> item.value | true`.
+                    unsafe {
+                        lua_pushlstring(l, k.as_ptr().cast(), k.len());
+                        if item.has_value {
+                            let v = to_game_bytes(&item.value);
+                            lua_pushlstring(l, v.as_ptr().cast(), v.len());
+                        } else {
+                            lua_pushboolean(l, 1);
+                        }
+                        lua_rawset(l, out);
+                    }
+                }
+            }
+            Ok(1)
         })
         .method("remove_line", |this, s| {
             let (section, line) = (text(s, 2).unwrap_or_default(), text(s, 3).unwrap_or_default());
             this.ini.borrow_mut().remove_line(&section, &line);
+            Ok(0)
+        })
+        .method("remove_section", |this, s| {
+            let section = text(s, 2).unwrap_or_default();
+            this.ini.borrow_mut().remove_section(&section);
             Ok(0)
         })
         .register()?;

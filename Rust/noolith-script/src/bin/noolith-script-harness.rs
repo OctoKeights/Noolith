@@ -34,7 +34,7 @@
 #[cfg(has_luajit)]
 mod harness {
     use noolith_data::ui::hud::HudExt;
-    use noolith_script::engine::{DiskHost, FrameInfo};
+    use noolith_script::engine::{DiskHost, FrameInfo, FsDirEntry, FsMetadata};
     use noolith_script::game_object::ObjectSpawn;
     use noolith_script::{Engine, Host, LogLevel};
     use std::cell::{Cell, RefCell};
@@ -105,6 +105,32 @@ mod harness {
         }
         fn file_exists(&self, path: &str) -> bool {
             self.disk.file_exists(path)
+        }
+        fn appdata_dir(&self) -> String {
+            self.disk.appdata_dir()
+        }
+        fn fs_metadata(&self, path: &str) -> Option<FsMetadata> {
+            self.disk.fs_metadata(path)
+        }
+        fn fs_read_dir(&self, path: &str) -> Result<Vec<FsDirEntry>, String> {
+            self.disk.fs_read_dir(path)
+        }
+        fn fs_mkdir(&self, path: &str) -> Result<(), String> {
+            self.disk.fs_mkdir(path)
+        }
+        fn fs_rmdir(&self, path: &str) -> Result<(), String> {
+            self.disk.fs_rmdir(path)
+        }
+        fn fs_touch(
+            &self,
+            path: &str,
+            atime: Option<u64>,
+            mtime: Option<u64>,
+        ) -> Result<(), String> {
+            self.disk.fs_touch(path, atime, mtime)
+        }
+        fn write_file_bytes(&self, path: &str, bytes: &[u8]) -> Result<(), String> {
+            self.disk.write_file_bytes(path, bytes)
         }
         fn time_global(&self) -> u32 {
             self.disk.time_global()
@@ -321,6 +347,7 @@ mod harness {
                     .set(((loaded_save.game_time - start_ms) / 86_400_000) as u32);
             }
         }
+        disk.set_roots(&data_dir, &format!("{data_dir}/appdata"));
         let host = HarnessHost {
             disk,
             quiet,
@@ -349,11 +376,8 @@ mod harness {
                 actor.borrow_mut().from_json(&loaded_save.actor, &catalogue);
             }
         }
-        if stub_marshal {
-            // Anomaly's engine has marshal built in. For checking the rest, this is a
-            // stand-in that only fails when used.
-            let _ = engine.run_string("package.preload.marshal = function() local function no() error('marshal is not ported') end return {encode = no, decode = no} end");
-        }
+        // `marshal` is now built into `Engine`; `--stub-marshal` is kept as a CLI no-op.
+        let _ = stub_marshal;
         let started = engine.start();
         println!(
             "== start: {} ({} s)",

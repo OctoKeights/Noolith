@@ -56,6 +56,7 @@ unsafe extern "C-unwind" {
 
     pub fn lua_gettop(l: *mut lua_State) -> c_int;
     pub fn lua_settop(l: *mut lua_State, index: c_int);
+    pub fn lua_checkstack(l: *mut lua_State, extra: c_int) -> c_int;
     pub fn lua_gc(l: *mut lua_State, what: c_int, data: c_int) -> c_int;
     pub fn luaJIT_profile_start(
         l: *mut lua_State,

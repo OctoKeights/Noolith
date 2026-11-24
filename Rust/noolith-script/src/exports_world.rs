@@ -86,6 +86,7 @@ pub struct WorldObjectState {
     pub last_hit_who: u16,
     pub last_hit_time: u32,
     pub last_hit_dir: Fvector,
+    pub anomaly: Box<crate::exports_anomaly::AnomalyObjectState>,
 }
 
 impl Default for WorldObjectState {
@@ -146,6 +147,7 @@ impl Default for WorldObjectState {
             last_hit_who: 0xFFFF,
             last_hit_time: 0,
             last_hit_dir: Fvector::default(),
+            anomaly: Box::default(),
         }
     }
 }
@@ -2804,7 +2806,8 @@ pub fn register_world(lua: &mut Lua) -> Result<(), String> {
         )
         .register()?;
 
-    lua.class::<ArtefactHandle>("CArtefact")
+    let artefact_cls = lua
+        .class::<ArtefactHandle>("CArtefact")
         .function(
             "FollowByPath",
             f!(|s| {
@@ -2840,8 +2843,8 @@ pub fn register_world(lua: &mut Lua) -> Result<(), String> {
                     .unwrap_or(0);
                 number(s, f64::from(rank))
             }),
-        )
-        .register()?;
+        );
+    crate::exports_anomaly::add_artefact_methods(artefact_cls).register()?;
 
     lua.class::<HangingLampHandle>("hanging_lamp")
         .function(

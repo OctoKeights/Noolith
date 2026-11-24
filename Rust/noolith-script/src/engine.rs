@@ -169,6 +169,79 @@ pub trait Host {
     fn rain_factor(&self) -> f32 {
         0.0
     }
+    /// Writable userdata folder (`$app_data_root$`), or empty for `<data_dir>/appdata`.
+    fn appdata_dir(&self) -> String {
+        String::new()
+    }
+    fn fs_metadata(&self, _path: &str) -> Option<FsMetadata> {
+        None
+    }
+    fn fs_read_dir(&self, _path: &str) -> Result<Vec<FsDirEntry>, String> {
+        Err("directory not found".to_string())
+    }
+    fn fs_mkdir(&self, _path: &str) -> Result<(), String> {
+        Err("filesystem writes are not enabled on this host".to_string())
+    }
+    fn fs_rmdir(&self, _path: &str) -> Result<(), String> {
+        Err("filesystem writes are not enabled on this host".to_string())
+    }
+    fn fs_touch(
+        &self,
+        _path: &str,
+        _atime: Option<u64>,
+        _mtime: Option<u64>,
+    ) -> Result<(), String> {
+        Err("filesystem writes are not enabled on this host".to_string())
+    }
+    fn write_file_bytes(&self, _path: &str, _bytes: &[u8]) -> Result<(), String> {
+        Err("filesystem writes are not enabled on this host".to_string())
+    }
+    /// Player crosshair raycast state for Anomaly's `level.get_target_*`.
+    fn target_ray_query(&self) -> TargetQuery {
+        TargetQuery::default()
+    }
+    /// Plays a scripted HUD motion (`game.play_hud_motion`) and returns duration in ms.
+    fn play_hud_motion(&self, _section: &str, _anm: &str, speed: f32) -> u32 {
+        (500.0 / speed.max(0.1)).round() as u32
+    }
+}
+
+/// Metadata returned by [`Host::fs_metadata`] for `lfs.attributes`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct FsMetadata {
+    pub is_dir: bool,
+    pub size: u64,
+    pub modified_unix_secs: u64,
+    pub accessed_unix_secs: u64,
+    pub created_unix_secs: u64,
+    pub readonly: bool,
+}
+
+/// One child entry returned by [`Host::fs_read_dir`] for `lfs.dir`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FsDirEntry {
+    pub name: String,
+    pub is_dir: bool,
+}
+
+/// Result of the player's crosshair raycast (`level.get_target_*`).
+#[derive(Clone, Copy, Debug)]
+pub struct TargetQuery {
+    pub target_id: Option<u16>,
+    pub distance: f32,
+    pub element: i32,
+    pub position: [f32; 3],
+}
+
+impl Default for TargetQuery {
+    fn default() -> Self {
+        Self {
+            target_id: None,
+            distance: 100.0,
+            element: -1,
+            position: [0.0; 3],
+        }
+    }
 }
 
 /// A world sound the scripts play (`sound_object`, X-Ray's `CScriptSound` and
@@ -275,6 +348,8 @@ pub struct DiskHost {
     pub assume_sounds: Cell<bool>,
     /// How many sounds were taken as present.
     pub assumed: Rc<Cell<u32>>,
+    pub appdata_root: RefCell<String>,
+    pub data_root: RefCell<String>,
     last_base: RefCell<String>,
     last_number: Cell<i32>,
 }
@@ -298,9 +373,27 @@ impl Default for DiskHost {
             teleported_heading: Rc::default(),
             assume_sounds: Cell::new(false),
             assumed: Rc::default(),
+            appdata_root: RefCell::new(String::new()),
+            data_root: RefCell::new(String::new()),
             last_base: RefCell::new(String::new()),
             last_number: Cell::new(0),
         }
+    }
+}
+
+impl DiskHost {
+    pub fn set_roots(&self, data_dir: &str, appdata_dir: &str) {
+        *self.data_root.borrow_mut() = lexically_clean_path(data_dir).unwrap_or_default();
+        *self.appdata_root.borrow_mut() = lexically_clean_path(appdata_dir).unwrap_or_default();
+    }
+
+    fn ensure_write_allowed(&self, path: &str) -> Result<String, String> {
+        let cleaned = lexically_clean_path(path)?;
+        let appdata = self.appdata_root.borrow().clone();
+        if appdata.is_empty() || !path_is_within(&cleaned, &appdata) {
+            return Err("permission denied: path outside writable appdata sandbox".to_string());
+        }
+        Ok(cleaned)
     }
 }
 
@@ -462,6 +555,138 @@ impl Host for DiskHost {
         names.sort();
         names
     }
+    fn appdata_dir(&self) -> String {
+        self.appdata_root.borrow().clone()
+    }
+    fn fs_metadata(&self, path: &str) -> Option<FsMetadata> {
+        let found = if std::path::Path::new(path).exists() {
+            std::path::PathBuf::from(path)
+        } else {
+            ignoring_case(path)?
+        };
+        let meta = std::fs::metadata(&found).ok()?;
+        let unix = |t: std::io::Result<std::time::SystemTime>| -> u64 {
+            t.ok()
+                .and_then(|s| s.duration_since(std::time::UNIX_EPOCH).ok())
+                .map_or(0, |d| d.as_secs())
+        };
+        Some(FsMetadata {
+            is_dir: meta.is_dir(),
+            size: if meta.is_dir() { 0 } else { meta.len() },
+            modified_unix_secs: unix(meta.modified()),
+            accessed_unix_secs: unix(meta.accessed()),
+            created_unix_secs: unix(meta.created()),
+            readonly: meta.permissions().readonly(),
+        })
+    }
+    fn fs_read_dir(&self, path: &str) -> Result<Vec<FsDirEntry>, String> {
+        let folder = if std::path::Path::new(path).is_dir() {
+            std::path::PathBuf::from(path)
+        } else if let Some(found) = ignoring_case(path).filter(|p| p.is_dir()) {
+            found
+        } else {
+            return Err("No such file or directory".to_string());
+        };
+        let rd = std::fs::read_dir(folder).map_err(|e| e.to_string())?;
+        let mut out = Vec::new();
+        for entry in rd.flatten() {
+            if let Ok(name) = entry.file_name().into_string() {
+                let is_dir = entry.file_type().is_ok_and(|ft| ft.is_dir());
+                out.push(FsDirEntry { name, is_dir });
+            }
+        }
+        out.sort_by(|a, b| a.name.cmp(&b.name));
+        Ok(out)
+    }
+    fn fs_mkdir(&self, path: &str) -> Result<(), String> {
+        let cleaned = self.ensure_write_allowed(path)?;
+        std::fs::create_dir_all(&cleaned).map_err(|e| e.to_string())
+    }
+    fn fs_rmdir(&self, path: &str) -> Result<(), String> {
+        let cleaned = self.ensure_write_allowed(path)?;
+        std::fs::remove_dir(&cleaned).map_err(|e| e.to_string())
+    }
+    fn fs_touch(&self, path: &str, _atime: Option<u64>, _mtime: Option<u64>) -> Result<(), String> {
+        let cleaned = self.ensure_write_allowed(path)?;
+        if !std::path::Path::new(&cleaned).exists() {
+            if let Some(parent) = std::path::Path::new(&cleaned).parent() {
+                std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+            }
+            std::fs::OpenOptions::new()
+                .create(true)
+                .write(true)
+                .truncate(false)
+                .open(&cleaned)
+                .map(|_| ())
+                .map_err(|e| e.to_string())?;
+        }
+        Ok(())
+    }
+    fn write_file_bytes(&self, path: &str, bytes: &[u8]) -> Result<(), String> {
+        let cleaned = self.ensure_write_allowed(path)?;
+        if let Some(parent) = std::path::Path::new(&cleaned).parent() {
+            std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        }
+        std::fs::write(&cleaned, bytes).map_err(|e| e.to_string())
+    }
+}
+
+/// Lexically resolves `.` and `..` without touching the OS, rejecting NULs and UNC paths.
+pub(crate) fn lexically_clean_path(raw: &str) -> Result<String, String> {
+    if raw.contains('\0') {
+        return Err("invalid path containing NUL".to_string());
+    }
+    let replaced = raw.trim().replace('\\', "/");
+    if replaced.starts_with("//") {
+        return Err("UNC paths are not allowed".to_string());
+    }
+    let (prefix, rest) = if replaced.len() >= 2 && replaced.as_bytes()[1] == b':' {
+        (&replaced[..2], &replaced[2..])
+    } else if let Some(stripped) = replaced.strip_prefix('/') {
+        ("/", stripped)
+    } else {
+        ("", replaced.as_str())
+    };
+    let absolute = !prefix.is_empty();
+    let mut parts: Vec<&str> = Vec::new();
+    for seg in rest.split('/') {
+        if seg.is_empty() || seg == "." {
+            continue;
+        }
+        if seg == ".." {
+            if parts.last().is_some_and(|&last| last != "..") {
+                parts.pop();
+            } else if absolute {
+                return Err("path escapes root".to_string());
+            } else {
+                parts.push("..");
+            }
+        } else {
+            parts.push(seg);
+        }
+    }
+    let joined = parts.join("/");
+    Ok(match prefix {
+        "" => joined,
+        "/" => format!("/{joined}"),
+        drive => {
+            if joined.is_empty() {
+                drive.to_string()
+            } else {
+                format!("{drive}/{joined}")
+            }
+        }
+    })
+}
+
+/// Case-insensitive component-boundary prefix check (`child` == `root` or `root/...`).
+pub(crate) fn path_is_within(child: &str, root: &str) -> bool {
+    let c = lower(child.trim_end_matches('/'));
+    let r = lower(root.trim_end_matches('/'));
+    if r.is_empty() {
+        return false;
+    }
+    c == r || (c.starts_with(&r) && c.as_bytes().get(r.len()) == Some(&b'/'))
 }
 
 /// Returns the file a path names when the case of its letters is not minded, as
@@ -601,6 +826,19 @@ pub struct Core {
     pub(crate) pending_actor_hits: RefCell<Vec<noolith_data::game::combat::Hit>>,
     /// True when the front end traces `npc_shots` through 3D colliders (`BulletsPlugin`).
     pub(crate) external_ballistics: Cell<bool>,
+    /// Per-engine virtual working directory (`lfs.currentdir` / `lfs.chdir`).
+    pub(crate) virtual_cwd: RefCell<String>,
+    /// Anomaly `ScriptLight` instances keyed by light handle ID.
+    pub(crate) script_lights: RefCell<BTreeMap<u32, crate::exports_anomaly::ScriptLightState>>,
+    /// Anomaly `ScriptGlow` instances keyed by glow handle ID.
+    pub(crate) script_glows: RefCell<BTreeMap<u32, crate::exports_anomaly::ScriptGlowState>>,
+    pub(crate) next_light_id: Cell<u32>,
+    pub(crate) weather_paused: Cell<bool>,
+    pub(crate) weather_overrides: RefCell<BTreeMap<String, crate::exports_anomaly::WeatherVal>>,
+    pub(crate) weapon_lowered: Cell<bool>,
+    pub(crate) active_cam: Cell<i32>,
+    pub(crate) blocked_actions: Cell<u64>,
+    pub(crate) hud_adjust_enabled: Cell<bool>,
 }
 
 unsafe fn pop_string(l: *mut lua_State) -> String {
@@ -953,6 +1191,162 @@ impl Core {
             &format!("{}/", self.config_dir),
             &HostFiles(&*self.host),
         )
+    }
+
+    /// Writable appdata directory (`Host::appdata_dir` if configured, otherwise `<data_dir>/appdata`).
+    pub fn appdata_root_dir(&self) -> String {
+        let host_dir = self.host.appdata_dir();
+        let raw = if host_dir.is_empty() {
+            format!("{}/appdata", self.data_dir)
+        } else {
+            host_dir
+        };
+        lexically_clean_path(&raw).unwrap_or_else(|_| format!("{}/appdata", self.data_dir))
+    }
+
+    pub fn virtual_cwd(&self) -> String {
+        self.virtual_cwd.borrow().clone()
+    }
+
+    pub fn set_virtual_cwd(&self, cwd: &str) {
+        *self.virtual_cwd.borrow_mut() = cwd.trim_end_matches('/').to_string();
+    }
+
+    /// Resolves a read path inside `{appdata_root_dir, saves_root, data_dir}`, returning
+    /// candidate normalized paths (appdata overlay first, then data_dir) or an error if
+    /// the path escapes the game sandbox.
+    pub fn resolve_sandbox_read_candidates(&self, raw: &str) -> Result<Vec<String>, String> {
+        let cleaned = lexically_clean_path(raw)?;
+        let appdata = self.appdata_root_dir();
+        let saves = lexically_clean_path(&self.saves_root()).unwrap_or_default();
+        let data = lexically_clean_path(&self.data_dir).unwrap_or_else(|_| self.data_dir.clone());
+        let is_abs =
+            cleaned.starts_with('/') || (cleaned.len() >= 2 && cleaned.as_bytes()[1] == b':');
+        if is_abs {
+            if path_is_within(&cleaned, &appdata)
+                || (!saves.is_empty() && path_is_within(&cleaned, &saves))
+                || path_is_within(&cleaned, &data)
+            {
+                return Ok(vec![cleaned]);
+            }
+            return Err("permission denied: path outside game sandbox".to_string());
+        }
+        if cleaned.starts_with("..") {
+            let cwd = self.virtual_cwd();
+            let joined = lexically_clean_path(&format!("{cwd}/{cleaned}"))?;
+            if path_is_within(&joined, &appdata)
+                || (!saves.is_empty() && path_is_within(&joined, &saves))
+                || path_is_within(&joined, &data)
+            {
+                return Ok(vec![joined]);
+            }
+            return Err("permission denied: path escapes game sandbox".to_string());
+        }
+        let mut out = Vec::new();
+        if cleaned == "appdata" || cleaned.starts_with("appdata/") {
+            let suffix = cleaned.strip_prefix("appdata").unwrap_or("");
+            out.push(format!("{appdata}{suffix}"));
+        }
+        let stripped = cleaned.strip_prefix("gamedata/").unwrap_or(&cleaned);
+        let cwd = self.virtual_cwd();
+        if cwd != data {
+            let from_cwd = lexically_clean_path(&format!("{cwd}/{cleaned}"))?;
+            if path_is_within(&from_cwd, &appdata) || path_is_within(&from_cwd, &data) {
+                out.push(from_cwd);
+            }
+        }
+        let in_appdata = lexically_clean_path(&format!("{appdata}/{stripped}"))?;
+        if path_is_within(&in_appdata, &appdata) && !out.contains(&in_appdata) {
+            out.push(in_appdata);
+        }
+        let in_data = lexically_clean_path(&format!("{data}/{stripped}"))?;
+        if path_is_within(&in_data, &data) && !out.contains(&in_data) {
+            out.push(in_data);
+        }
+        if out.is_empty() {
+            Err("permission denied: path outside game sandbox".to_string())
+        } else {
+            Ok(out)
+        }
+    }
+
+    /// Resolves a write path strictly inside `{appdata_root_dir, saves_root}`.
+    pub fn resolve_sandbox_write(&self, raw: &str) -> Result<String, String> {
+        let cleaned = lexically_clean_path(raw)?;
+        let appdata = self.appdata_root_dir();
+        let saves = lexically_clean_path(&self.saves_root()).unwrap_or_default();
+        let is_abs =
+            cleaned.starts_with('/') || (cleaned.len() >= 2 && cleaned.as_bytes()[1] == b':');
+        if is_abs {
+            if path_is_within(&cleaned, &appdata)
+                || (!saves.is_empty() && path_is_within(&cleaned, &saves))
+            {
+                return Ok(cleaned);
+            }
+            return Err("permission denied: write path outside appdata sandbox".to_string());
+        }
+        if cleaned.starts_with("..") {
+            let cwd = self.virtual_cwd();
+            let joined = lexically_clean_path(&format!("{cwd}/{cleaned}"))?;
+            if path_is_within(&joined, &appdata)
+                || (!saves.is_empty() && path_is_within(&joined, &saves))
+            {
+                return Ok(joined);
+            }
+            return Err("permission denied: write path escapes appdata sandbox".to_string());
+        }
+        let rel = cleaned
+            .strip_prefix("appdata/")
+            .unwrap_or(if cleaned == "appdata" { "" } else { &cleaned });
+        let target = if rel.is_empty() {
+            appdata.clone()
+        } else {
+            lexically_clean_path(&format!("{appdata}/{rel}"))?
+        };
+        if path_is_within(&target, &appdata) {
+            Ok(target)
+        } else {
+            Err("permission denied: write path escapes appdata sandbox".to_string())
+        }
+    }
+
+    /// Opens an ini by sandboxed path or `$game_config$`-relative name, optionally skipping load.
+    pub fn open_ini_path(&self, path: &str, load: bool) -> Ini {
+        let norm = path.replace('\\', "/");
+        let appdata = self.appdata_root_dir();
+        let data = lexically_clean_path(&self.data_dir).unwrap_or_else(|_| self.data_dir.clone());
+        let is_explicit = norm.starts_with("appdata/")
+            || norm.starts_with("gamedata/")
+            || path_is_within(&norm, &appdata)
+            || path_is_within(&norm, &data);
+        if is_explicit {
+            let target = if norm.starts_with("appdata/") || path_is_within(&norm, &appdata) {
+                self.resolve_sandbox_write(&norm).unwrap_or(norm)
+            } else {
+                self.resolve_sandbox_read_candidates(&norm)
+                    .ok()
+                    .and_then(|mut c| {
+                        c.iter()
+                            .find(|p| self.host.file_exists(p))
+                            .cloned()
+                            .or_else(|| c.drain(..).next())
+                    })
+                    .unwrap_or(norm)
+            };
+            if load {
+                Ini::load(&target, &HostFiles(&*self.host))
+            } else {
+                let mut ini = Ini::new();
+                ini.set_file_name(&target);
+                ini
+            }
+        } else if load {
+            self.open_config(&norm)
+        } else {
+            let mut ini = Ini::new();
+            ini.set_file_name(&format!("{}/{norm}", self.config_dir));
+            ini
+        }
     }
 
     pub(crate) fn state(&self) -> *mut lua_State {
@@ -1604,6 +1998,16 @@ impl Engine {
             npc_shots: RefCell::default(),
             pending_actor_hits: RefCell::default(),
             external_ballistics: Cell::new(false),
+            virtual_cwd: RefCell::new(data_dir_copy.clone()),
+            script_lights: RefCell::default(),
+            script_glows: RefCell::default(),
+            next_light_id: Cell::new(1),
+            weather_paused: Cell::new(false),
+            weather_overrides: RefCell::default(),
+            weapon_lowered: Cell::new(false),
+            active_cam: Cell::new(0),
+            blocked_actions: Cell::new(0),
+            hud_adjust_enabled: Cell::new(false),
         });
         let _ = core.self_weak.set(Rc::downgrade(&core));
         let core_ptr = Rc::as_ptr(&core);
@@ -1631,6 +2035,9 @@ impl Engine {
         self.lua.register("print", print_fn);
         self.lua.register("__noolith_missing", missing_fn);
         crate::catalogue::register_helpers(&mut self.lua);
+        crate::marshal::register_marshal(&mut self.lua);
+        crate::lua_extensions::register_lua_extensions(&mut self.lua);
+        crate::lfs::register_lfs(&mut self.lua);
         // The scripts use `math.random` without seeding it, as X-Ray seeds it.
         let _ = self
             .lua
