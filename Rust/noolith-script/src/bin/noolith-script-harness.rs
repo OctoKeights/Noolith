@@ -133,6 +133,12 @@ mod harness {
         fn set_torch_enabled(&self, enabled: bool) {
             self.disk.set_torch_enabled(enabled);
         }
+        fn set_weather(&self, name: &str, now: bool) -> bool {
+            self.disk.set_weather(name, now)
+        }
+        fn weather_name(&self) -> String {
+            self.disk.weather_name()
+        }
         fn set_weather_fx(&self, name: &str, from_time: f32) -> bool {
             self.disk.set_weather_fx(name, from_time)
         }
