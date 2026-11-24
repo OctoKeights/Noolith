@@ -22,19 +22,6 @@ only.
 
 ### Open
 
-#### Bugs
-
-- **Weapons:** no bullet tracers or wallmarks yet, and under-barrel grenade launchers don't fire
-  projectiles yet (hand grenades, bolts and NPC gunfire against the player do).
-- **Anomalies:** the zones' camera effects and the blowouts' wind aren't shown yet. What X-Ray
-  does every frame (secondary hits, a gravitational mine's hits while pulling) is scaled to a
-  60 fps frame.
-- **People and monsters** don't steer locally round each other or the player yet, and take the
-  ground's height from the level graph's cells.
-- **The server entities' state** is read in more than one place: every class in the script
-  engine's core, for the simulation, and zones again in `noolith-data`, for `level.spawn`'s
-  anomalies. One reader would serve both.
-
 #### Performance
 
 - **Under `--raster`, Zaton's remaining frame time** is to be re-measured on hardware now that
@@ -43,6 +30,36 @@ only.
   skip ray-tracing BLASes, and terrain skips unused triplanar and bump taps.
 
 ### Fixed during the Bevy port
+
+- ***Call of Pripyat* polish, *Clear Sky*, *Shadow of Chernobyl*, and *Anomaly* extensions**
+  (24 November):
+  - **Unified server entity decoding:** `CSE_Shape` and zone state (`CustomZone`,
+    `AnomalousZone`, `ZoneVisual`, `TorridZone`, `LevelChanger`) are decoded once in
+    `noolith-data::game::server_entities` and shared by `noolith-data` and `noolith-script`.
+  - **Weapons, tracers, wallmarks, anomalies, and local steering:** under-barrel grenade
+    launchers (`V` mode toggle, `VOG-25`/`M209` ballistic missiles and detonation, inventory
+    context-menu addon attach/detach), additive bullet tracers and surface-aligned impact
+    wallmarks, `.anm`/`.ppe` anomaly effector playback (`eff_night_vision`, `postprocess_*`),
+    blowout wind impulses and `dt * 60.0` secondary zone hits, navmesh-clamped local NPC/player
+    obstacle steering, and thread-local `CombatRng` are wired end to end.
+  - ***Clear Sky* vertical slice:** `smart_cover` and loophole script tables/methods, torso
+    `set_sight` target vectors, `profile_name`, `memory_position`/`memory_time`, the
+    `CUIFactionWarWnd` / `FactionState` PDA tab, and *Clear Sky Enhanced Edition* (`mtb-*`)
+    support run cleanly across all 12 single-player levels.
+  - ***Shadow of Chernobyl* vertical slice:** `maingame.xml` + `motion_icon.xml` HUD, the 7-tab
+    PDA (`Tasks`, `Map`, `Diary`, `Contacts`, `Ranking`, `Statistics`, `Encyclopedia`),
+    `ArticleLibrary` unlocks, `CUIListWnd` / `CUIListItemEx` and 4-arg `SetTextColor`,
+    `entity_action` / `move` / `look` stalker and monster control, Sidorovich `CAI_Trader`
+    animations/sounds, `CCar` BTR turrets, and `color` / `noise` / `duality` / `effector_params`
+    / `effector` post-process classes run cleanly across all 18 single-player levels.
+  - ***Anomaly* Lua and engine APIs:** binary cycle-safe `marshal`, sandboxed `lfs` (confined to
+    `appdata` for writes and `{appdata, saves, data}` for reads, with virtual per-`Core` CWD),
+    DLTX (`![section]`, `!key`) and `ini_file` read/write/save/`section_for_each` extensions,
+    `lua_extensions` string/table/math helpers, 16-slot inventory support, and `exports_anomaly`
+    classes (`CInventoryItem`, `CWeapon`, `CCustomOutfit`, `CHelmet`, `CEatableItem`,
+    `CWeaponAmmo`, `CInventoryOwner`, `CActor`, `CActorCondition`, `ScriptLight`, `ScriptGlow`,
+    `ray_pick`), `cast_*` methods, and `weather`/`hud_adjust`/`game`/`level`/`alife_simulator`
+    additions are implemented and covered by unit tests.
 
 - ***Call of Pripyat* vertical slice** (23–24 November):
   - **Persistent A-Life and saved games:** `Engine` and `ALife` persist across

@@ -499,16 +499,41 @@ proceeds game by game in order of closeness to a full loop (`docs/PLAYTHROUGH_GA
      dialog windows (`start_stop_menu`), weather FX / surge playback (`set_weather_fx`),
      sleeping (`change_game_time`, `g_sleep_time`), artefact detectors (left-hand model, beeps,
      LED flash, ranked artefact reveal), bolts, hand grenades (`grenade_blast`,
-     `grenade_fragments`), technician repairs and upgrades (`mmUpgrade`), and CoP minimap/PDA
-     secondary tasks.
-   - Next: end-to-end interactive playthrough testing and polish (under-barrel grenade launchers,
-     bullet tracers/wallmarks, anomaly camera/wind polish, local NPC obstacle steering).
-2. ***Clear Sky*:** `smart_cover` and loophole exports, `profile_name`, and the faction war.
-3. ***Shadow of Chernobyl*:** its separate `maingame.xml` HUD and 6-tab PDA layouts (diary,
-   contacts, encyclopedia, ranking), plus `entity_action` scripted stalker control (`script`,
-   `command`, `get_enemy`, `hit()`).
-4. ***Anomaly*:** `marshal`, `lfs`, `ini_file_ex` read/write additions, `lua_extensions` string
-   and table helpers, and the extended `lua_help.script` classes and `game_object` methods.
+     `grenade_fragments`), under-barrel grenade launchers (`wpn_addon_grenade_launcher`,
+     launched `VOG-25`/`M209` ballistic missiles, context-menu addon mounting/detaching), bullet
+     tracers and surface wallmarks, anomaly camera/wind effects and frame-rate-independent
+     secondary hits, navmesh-clamped local NPC obstacle steering, unified `STATE_Read` shape and
+     zone decoding across crates, technician repairs and upgrades (`mmUpgrade`), and CoP
+     minimap/PDA secondary tasks.
+2. ***Clear Sky*:** implemented and verified across all 12 single-player levels (`marsh` through
+   `stancia_2`) in `noolith-script-harness` with zero script errors: `smart_cover` and loophole
+   exports (`smart_cover.object`, `loophole.enterable`, `set_dest_smart_cover`,
+   `set_dest_loophole`, `set_smart_cover_target*`, `target_fire`/`target_fire_no_lookout`/
+   `target_default` and torso `set_sight` vectors), `profile_name`, the `CUIFactionWarWnd` /
+   `FactionState` faction war PDA tab, and *Clear Sky Enhanced Edition* (`mtb-*` / `platform_ids`)
+   compatibility.
+3. ***Shadow of Chernobyl*:** implemented and verified across all 18 single-player levels
+   (`l01_escape` through `l12_stancia_2`) in `noolith-script-harness` with zero script errors and
+   zero missing exports on `l01_escape` and `l12_stancia`: `maingame.xml` + `motion_icon.xml` HUD,
+   the 7-tab PDA (`Tasks`, `Map`, `Diary`, `Contacts`, `Ranking`, `Statistics`, `Encyclopedia`),
+   `ArticleLibrary` encyclopedia/journal unlocks (`callback.article_info`), 3-arg XML task state
+   callbacks and ms-to-seconds `give_task`, `CUIListWnd` / `CUIListItemEx` and 4-arg
+   `SetTextColor`, `entity_action` / `move` / `look` scripted stalker and monster control,
+   Sidorovich `CAI_Trader` animations and sounds, `CCar` BTR turrets, and `color` / `noise` /
+   `duality` / `effector_params` / `effector` post-process classes.
+4. ***Anomaly*:** implemented in `noolith-data` and `noolith-script`: cycle-safe binary `marshal`
+   (`encode`, `decode`, `clone` with `constants` and raw binary strings), sandboxed `lfs`
+   (`attributes`, `dir`, `mkdir`, `rmdir`, `touch`, virtual per-engine `currentdir`/`chdir` and
+   writable `$app_data_root$`), DLTX overrides (`![section]`, `!key`) and `ini_file` read/write
+   additions (`ini_file(fname, readonly)`, `set_override_names`, `set_readonly`, `save`,
+   `save_as`, `section_for_each`, `collect_section`, `remove_section`, typed `w_*` and `r_*`),
+   `lua_extensions` (`string.trim*`/`gsplit`, `table.size`/`keys`/`values`/`random`/`spairs`/
+   `copy`/`merge`/`invert`, `math.clamp`/`round`/`lerp`/`isnan`), 16-slot inventory support, and
+   the extended `lua_help.script` classes and namespaces (`CInventoryItem`, `CWeapon`,
+   `CCustomOutfit`, `CHelmet`, `CEatableItem`, `CWeaponAmmo`, `CInventoryOwner`, `CActor`,
+   `CActorCondition`, `ScriptLight`, `ScriptGlow`, `ray_pick`, `cast_*`, belt/ruck/slot/ammo/uses
+   helpers, `main_hud_shown`, `weather`, `hud_adjust`, `game.*`, `level.*`, and
+   `alife_simulator:clone_weapon`/`objects`/`children`).
 5. **Physics and world polish:** game materials on physics bodies (friction, bounce, impact
    sounds), breakable joints and objects, wallmark/decal shaders, and `level.hom`/`level.som`
    occlusion.
