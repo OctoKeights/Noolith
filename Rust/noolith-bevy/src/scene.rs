@@ -86,6 +86,7 @@ pub enum LookKind {
     },
     Glass,
     Water,
+    Wallmark,
     Terrain(TerrainLook),
 }
 
@@ -491,6 +492,7 @@ impl Builder<'_> {
                 let kind = match surface {
                     Surface::Water => LookKind::Water,
                     Surface::Glass => LookKind::Glass,
+                    Surface::Wallmark => LookKind::Wallmark,
                     Surface::Foliage => LookKind::Surface {
                         bump,
                         foliage: true,

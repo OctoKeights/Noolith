@@ -49,7 +49,7 @@ use crate::bullets::SpawnWallmark;
 use crate::lamps;
 use crate::level::{self, LevelPart, Rendering};
 use crate::loading::LevelChoice;
-use crate::materials::{DrawSettings, Drawn, Raster};
+use crate::materials::{DrawSettings, Drawn};
 use crate::models::{self, ModelAssets, Placing, RuntimeModel, RuntimeModels};
 use crate::particles::PlayParticles;
 use crate::scripts::{Scripts, ScriptsFrame};
@@ -501,12 +501,7 @@ fn spawn_part<'a>(
 ) -> EntityCommands<'a> {
     let drawn = &drawing.looks[look];
     let mut part = commands.spawn((Mesh3d(drawing.meshes[mesh].clone()), Transform::IDENTITY));
-    match &drawn.raster {
-        Raster::Standard(material) => part.insert(MeshMaterial3d(material.clone())),
-        Raster::Surface(material) => part.insert(MeshMaterial3d(material.clone())),
-        Raster::Terrain(material) => part.insert(MeshMaterial3d(material.clone())),
-        Raster::Water(material) => part.insert(MeshMaterial3d(material.clone())),
-    };
+    drawn.raster.insert_into(&mut part);
     if !drawn.casts_shadows {
         part.insert(NotShadowCaster);
     }

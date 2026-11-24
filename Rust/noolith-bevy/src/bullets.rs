@@ -31,11 +31,12 @@ use noolith_data::game::grenade::{
 use noolith_data::ini::get_item;
 use noolith_data::texture::read_ntex;
 use noolith_game::bullets::{Creature, Flights, Met, Tracer, Wallmark};
-use noolith_game::materials::texture_key;
+use noolith_game::materials::{texture_key, wallmark_style};
 
 use crate::game::{Game, GameFrame, WeaponFrame};
 use crate::level::{self, LevelPart, Rendering};
 use crate::loading::LevelChoice;
+use crate::materials::{WallmarkMaterial, dynamic_wallmark_material};
 use crate::models::{AnimatedModel, ModelAssets, RuntimeModels};
 use crate::particles::PlayParticles;
 use crate::people::{Flesh, Hurt, People};
@@ -48,8 +49,10 @@ use crate::{AppState, space, textures};
 
 const MAX_WALLMARKS: usize = 256;
 const WALLMARK_TTL_S: f32 = 120.0;
+const WALLMARK_FADE_S: f32 = 15.0;
 
-/// Queues a surface wallmark (bullet hole, blast scorch, or physics collide mark).
+/// Queues a surface wallmark (bullet hole, blast scorch, blood splatter, or
+/// physics collide mark).
 #[derive(Message, Clone, Debug)]
 pub struct SpawnWallmark(pub Wallmark);
 
@@ -58,9 +61,9 @@ pub struct SpawnWallmark(pub Wallmark);
 struct Bullets {
     flights: Flights,
     pending_wallmarks: Vec<Wallmark>,
-    wallmarks: VecDeque<(Entity, f32)>,
+    wallmarks: VecDeque<(Entity, Handle<WallmarkMaterial>, f32)>,
     wallmark_quad: Option<Handle<Mesh>>,
-    wallmark_materials: HashMap<String, Option<Handle<StandardMaterial>>>,
+    wallmark_images: HashMap<String, Option<Handle<Image>>>,
     tracer_entity: Option<Entity>,
     tracer_mesh: Option<Handle<Mesh>>,
     tracer_material: Option<Handle<StandardMaterial>>,
@@ -763,6 +766,19 @@ fn fly(
                     "Noolith: a bullet hit {} on {:?}: {}",
                     flesh.id, hurt.bone, hurt.power
                 );
+                if hurt.power > 0.02
+                    && let Some(game) = &game
+                {
+                    spawn_blood_wallmark(
+                        game.player.system_ini(),
+                        &rays,
+                        body,
+                        point,
+                        space::xray_direction(hit.direction),
+                        hurt.power,
+                        &mut bullets,
+                    );
+                }
                 hurts.write(Hurt {
                     id: flesh.id,
                     hit: hurt,
@@ -800,6 +816,67 @@ fn fly(
     }
 }
 
+fn spawn_blood_wallmark(
+    ini: &noolith_data::ini::Ini,
+    rays: &Rays,
+    victim: Entity,
+    hit_point: Vec3,
+    bullet_dir: Vec3,
+    power: f32,
+    bullets: &mut Bullets,
+) {
+    let Some(marks) = ini.read_string("bloody_marks", "wallmarks") else {
+        return;
+    };
+    let count = marks.split(',').filter(|s| !s.trim().is_empty()).count();
+    if count == 0 {
+        return;
+    }
+    bullets.roll_seed = bullets
+        .roll_seed
+        .wrapping_mul(1_664_525)
+        .wrapping_add(1_013_904_223);
+    let pick_idx = (bullets.roll_seed as usize) % count;
+    let tex = get_item(marks, pick_idx as u32, ',');
+    if tex.is_empty() {
+        return;
+    }
+    let max_dist = ini
+        .read_string("bloody_marks", "dist")
+        .map_or(2.0, |s| noolith_data::text::atof(s) as f32)
+        .max(0.5);
+    let min_size = ini
+        .read_string("bloody_marks", "min_size")
+        .map_or(0.06, |s| noolith_data::text::atof(s) as f32)
+        .max(0.03);
+    let max_size = ini
+        .read_string("bloody_marks", "max_size")
+        .map_or(0.4, |s| noolith_data::text::atof(s) as f32)
+        .max(min_size);
+    let nominal = ini
+        .read_string("bloody_marks", "nominal_hit")
+        .map_or(0.5, |s| noolith_data::text::atof(s) as f32)
+        .max(0.05);
+    let size = min_size + (max_size - min_size) * (power / nominal).clamp(0.0, 1.0);
+    let cast_vec = (bullet_dir.normalize_or_zero() + Vec3::NEG_Y * 0.35).normalize_or(Vec3::NEG_Y);
+    let Ok(dir) = Dir3::new(cast_vec) else {
+        return;
+    };
+    let filter = SpatialQueryFilter::default().with_excluded_entities([victim]);
+    if let Some(hit) = rays.query.cast_ray(hit_point, dir, max_dist, true, &filter) {
+        let hit_body = rays.body(hit.entity);
+        if rays.kinds.get(hit_body) == Ok(&RigidBody::Static) {
+            let pt = hit_point + *dir * hit.distance;
+            bullets.pending_wallmarks.push(Wallmark {
+                texture: tex,
+                point: space::xray_position(pt),
+                normal: space::to_xray_direction(hit.normal),
+                size,
+            });
+        }
+    }
+}
+
 fn load_fx_image(
     game_dir: &std::path::Path,
     name: &str,
@@ -826,32 +903,38 @@ fn draw_tracers_and_wallmarks(
     mut visibilities: Query<&mut Visibility>,
     meshes: Option<ResMut<Assets<Mesh>>>,
     materials: Option<ResMut<Assets<StandardMaterial>>>,
+    mut wallmark_materials: Option<ResMut<Assets<WallmarkMaterial>>>,
     images: Option<ResMut<Assets<Image>>>,
 ) {
     for queued in external_wallmarks.read() {
         bullets.pending_wallmarks.push(queued.0.clone());
     }
     let dt = time.delta_secs();
-    for (_, ttl) in &mut bullets.wallmarks {
+    for (_, _, ttl) in &mut bullets.wallmarks {
         *ttl -= dt;
     }
     while bullets
         .wallmarks
         .front()
-        .is_some_and(|(_, ttl)| *ttl <= 0.0)
+        .is_some_and(|(_, _, ttl)| *ttl <= 0.0)
     {
-        if let Some((ent, _)) = bullets.wallmarks.pop_front() {
+        if let Some((ent, mat_handle, _)) = bullets.wallmarks.pop_front() {
             commands.entity(ent).try_despawn();
+            if let Some(wm_assets) = wallmark_materials.as_deref_mut() {
+                wm_assets.remove(&mat_handle);
+            }
         }
     }
-    let (Some(mut meshes), Some(mut materials), Some(mut images)) = (meshes, materials, images)
+    let (Some(mut meshes), Some(mut materials), Some(mut wm_materials), Some(mut images)) =
+        (meshes, materials, wallmark_materials, images)
     else {
         bullets.pending_wallmarks.clear();
         return;
     };
     let game_dir = choice.as_deref().map(|c| c.game_dir.as_path());
+    let now_s = time.elapsed_secs();
 
-    // 1. Spawn queued bullet & blast wallmarks onto static world geometry.
+    // 1. Spawn queued bullet, blast, blood, and impact wallmarks onto static world geometry.
     if !bullets.pending_wallmarks.is_empty() {
         let quad = bullets
             .wallmark_quad
@@ -866,45 +949,44 @@ fn draw_tracers_and_wallmarks(
             let Some(dir_path) = game_dir else {
                 continue;
             };
-            let mat = bullets
-                .wallmark_materials
+            let img = bullets
+                .wallmark_images
                 .entry(wm.texture.clone())
-                .or_insert_with(|| {
-                    let img = load_fx_image(dir_path, &wm.texture, &mut images)?;
-                    Some(materials.add(StandardMaterial {
-                        base_color_texture: Some(img),
-                        alpha_mode: AlphaMode::Blend,
-                        perceptual_roughness: 1.0,
-                        reflectance: 0.0,
-                        depth_bias: 16.0,
-                        ..default()
-                    }))
-                })
+                .or_insert_with(|| load_fx_image(dir_path, &wm.texture, &mut images))
                 .clone();
-            let Some(mat) = mat else {
+            let Some(img) = img else {
                 continue;
             };
             let normal = space::xray_direction(wm.normal).normalize_or_zero();
             if normal == Vec3::ZERO {
                 continue;
             }
+            let style = wallmark_style(&wm.texture);
+            let mat = wm_materials.add(dynamic_wallmark_material(
+                img,
+                style,
+                now_s,
+                WALLMARK_TTL_S,
+                WALLMARK_FADE_S,
+            ));
             bullets.roll_seed = bullets
                 .roll_seed
                 .wrapping_mul(1_664_525)
                 .wrapping_add(1_013_904_223);
             let roll = (bullets.roll_seed as f32 / u32::MAX as f32) * std::f32::consts::TAU;
-            let pos = space::from_xray_position(wm.point) + normal * 0.004;
+            let pos = space::from_xray_position(wm.point) + normal * 0.005;
             let rot = Quat::from_rotation_arc(Vec3::Z, normal) * Quat::from_rotation_z(roll);
             let side = (wm.size * 2.0).clamp(0.04, 2.5);
             while bullets.wallmarks.len() >= MAX_WALLMARKS {
-                if let Some((old, _)) = bullets.wallmarks.pop_front() {
+                if let Some((old, old_mat, _)) = bullets.wallmarks.pop_front() {
                     commands.entity(old).try_despawn();
+                    wm_materials.remove(&old_mat);
                 }
             }
             let ent = commands
                 .spawn((
                     Mesh3d(quad.clone()),
-                    MeshMaterial3d(mat),
+                    MeshMaterial3d(mat.clone()),
                     Transform {
                         translation: pos,
                         rotation: rot,
@@ -914,7 +996,7 @@ fn draw_tracers_and_wallmarks(
                     DespawnOnExit(AppState::Playing),
                 ))
                 .id();
-            bullets.wallmarks.push_back((ent, WALLMARK_TTL_S));
+            bullets.wallmarks.push_back((ent, mat, WALLMARK_TTL_S));
         }
     }
 

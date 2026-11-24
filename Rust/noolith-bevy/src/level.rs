@@ -46,7 +46,7 @@ use crate::grass::LevelGrass;
 use crate::items;
 use crate::lamps;
 use crate::loading::LevelChoice;
-use crate::materials::{self, DrawSettings, Drawn, MaterialAssets, Raster};
+use crate::materials::{self, DrawSettings, Drawn, MaterialAssets};
 use crate::models;
 use crate::particles::LevelStaticParticles;
 use crate::physics::{self, PhysicModel, PlacedPhysic, ShellOrigin};
@@ -454,12 +454,7 @@ fn spawn_level(
             LevelPart,
             DespawnOnExit(AppState::Playing),
         ));
-        match &drawn.raster {
-            Raster::Standard(material) => entity.insert(MeshMaterial3d(material.clone())),
-            Raster::Surface(material) => entity.insert(MeshMaterial3d(material.clone())),
-            Raster::Terrain(material) => entity.insert(MeshMaterial3d(material.clone())),
-            Raster::Water(material) => entity.insert(MeshMaterial3d(material.clone())),
-        };
+        drawn.raster.insert_into(&mut entity);
         if !drawn.casts_shadows {
             entity.insert(NotShadowCaster);
         }

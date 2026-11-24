@@ -25,7 +25,7 @@ use bevy::pbr::{ExtendedMaterial, MaterialExtension};
 use bevy::prelude::*;
 use bevy::render::render_resource::{AsBindGroup, Face, ShaderType};
 use bevy::shader::ShaderRef;
-use noolith_game::materials::{Shininess, ShininessSettings};
+use noolith_game::materials::{Shininess, ShininessSettings, WallmarkStyle};
 
 use crate::scene::{Blend, Look, LookKind, TerrainLook};
 
@@ -35,6 +35,8 @@ pub type SurfaceMaterial = ExtendedMaterial<StandardMaterial, Surface>;
 pub type TerrainMaterial = ExtendedMaterial<StandardMaterial, TerrainLayers>;
 /// X-Ray's water.
 pub type WaterMaterial = ExtendedMaterial<StandardMaterial, Water>;
+/// X-Ray's static level wallmarks and dynamic bullet, scorch, and blood decals.
+pub type WallmarkMaterial = ExtendedMaterial<StandardMaterial, WallmarkExt>;
 
 /// `Surface::uniform`'s flags.
 const USE_BUMP: u32 = 1;
@@ -163,6 +165,77 @@ impl MaterialExtension for Water {
     }
 }
 
+/// `WallmarkUniform::flags` bits read by `shaders/wallmark.wesl`.
+pub const WALLMARK_MULTIPLY: u32 = 1;
+pub const WALLMARK_DYNAMIC: u32 = 4;
+
+/// Uniform parameters for `shaders/wallmark.wesl`.
+#[derive(Clone, Copy, Debug, Default, ShaderType, Reflect)]
+pub struct WallmarkUniform {
+    pub spawn_time: f32,
+    pub ttl: f32,
+    pub fade_duration: f32,
+    pub flags: u32,
+}
+
+/// Extension material for static level wallmarks and runtime surface decals.
+#[derive(Asset, AsBindGroup, Reflect, Debug, Clone, Default)]
+pub struct WallmarkExt {
+    #[uniform(100)]
+    pub uniform: WallmarkUniform,
+}
+
+impl MaterialExtension for WallmarkExt {
+    fn fragment_shader() -> ShaderRef {
+        shader(embedded_path!("shaders/wallmark.wesl"))
+    }
+}
+
+/// Builds a [`WallmarkMaterial`] for a dynamic bullet hole, blast scorch, blood
+/// splatter, or impact scuff spawned at `spawn_time`.
+pub fn dynamic_wallmark_material(
+    image: Handle<Image>,
+    style: WallmarkStyle,
+    spawn_time: f32,
+    ttl: f32,
+    fade_duration: f32,
+) -> WallmarkMaterial {
+    let multiply = style == WallmarkStyle::Scorch;
+    let roughness = match style {
+        WallmarkStyle::Blood => 0.42,
+        WallmarkStyle::Alpha | WallmarkStyle::Scorch => 0.96,
+    };
+    let reflectance_val = match style {
+        WallmarkStyle::Blood => reflectance(0.35),
+        WallmarkStyle::Alpha | WallmarkStyle::Scorch => 0.0,
+    };
+    WallmarkMaterial {
+        base: StandardMaterial {
+            base_color: Color::WHITE,
+            base_color_texture: Some(image),
+            alpha_mode: if multiply {
+                AlphaMode::Multiply
+            } else {
+                AlphaMode::Blend
+            },
+            perceptual_roughness: roughness,
+            reflectance: reflectance_val,
+            cull_mode: None,
+            double_sided: true,
+            depth_bias: 24.0,
+            ..default()
+        },
+        extension: WallmarkExt {
+            uniform: WallmarkUniform {
+                spawn_time,
+                ttl,
+                fade_duration,
+                flags: WALLMARK_DYNAMIC | if multiply { WALLMARK_MULTIPLY } else { 0 },
+            },
+        },
+    }
+}
+
 fn shader(path: std::path::PathBuf) -> ShaderRef {
     ShaderRef::Path(AssetPath::from_path_buf(path).with_source("embedded"))
 }
@@ -174,10 +247,12 @@ impl Plugin for MaterialsPlugin {
         embedded_asset!(app, "shaders/surface.wesl");
         embedded_asset!(app, "shaders/terrain.wesl");
         embedded_asset!(app, "shaders/water.wesl");
+        embedded_asset!(app, "shaders/wallmark.wesl");
         app.add_plugins((
             MaterialPlugin::<SurfaceMaterial>::default(),
             MaterialPlugin::<TerrainMaterial>::default(),
             MaterialPlugin::<WaterMaterial>::default(),
+            MaterialPlugin::<WallmarkMaterial>::default(),
         ));
     }
 }
@@ -195,6 +270,7 @@ pub struct MaterialAssets<'w> {
     surface: ResMut<'w, Assets<SurfaceMaterial>>,
     terrain: ResMut<'w, Assets<TerrainMaterial>>,
     water: ResMut<'w, Assets<WaterMaterial>>,
+    wallmark: ResMut<'w, Assets<WallmarkMaterial>>,
 }
 
 /// What the looks are drawn with: how the level is lit, and the player's
@@ -225,6 +301,20 @@ pub enum Raster {
     Surface(Handle<SurfaceMaterial>),
     Terrain(Handle<TerrainMaterial>),
     Water(Handle<WaterMaterial>),
+    Wallmark(Handle<WallmarkMaterial>),
+}
+
+impl Raster {
+    /// Inserts the matching `MeshMaterial3d` component on `entity`.
+    pub fn insert_into(&self, entity: &mut EntityCommands) {
+        match self {
+            Raster::Standard(material) => entity.insert(MeshMaterial3d(material.clone())),
+            Raster::Surface(material) => entity.insert(MeshMaterial3d(material.clone())),
+            Raster::Terrain(material) => entity.insert(MeshMaterial3d(material.clone())),
+            Raster::Water(material) => entity.insert(MeshMaterial3d(material.clone())),
+            Raster::Wallmark(material) => entity.insert(MeshMaterial3d(material.clone())),
+        };
+    }
 }
 
 /// A look as Bevy's materials.
@@ -321,6 +411,27 @@ pub fn draw(
                 extension: Water::default(),
             });
             (Raster::Water(handle), false)
+        }
+        LookKind::Wallmark => {
+            let multiply = look.blend == Blend::Multiply;
+            let material = StandardMaterial {
+                perceptual_roughness: 0.95,
+                reflectance: 0.0,
+                double_sided: true,
+                cull_mode: None,
+                depth_bias: 24.0,
+                ..base
+            };
+            let handle = assets.wallmark.add(WallmarkMaterial {
+                base: material,
+                extension: WallmarkExt {
+                    uniform: WallmarkUniform {
+                        flags: if multiply { WALLMARK_MULTIPLY } else { 0 },
+                        ..default()
+                    },
+                },
+            });
+            (Raster::Wallmark(handle), false)
         }
         LookKind::Terrain(terrain) => {
             let layers = terrain_layers(terrain, shininess, settings.terrain_detail_scale, &image);
@@ -466,5 +577,32 @@ mod tests {
         assert!((reflectance(0.5) - 0.5).abs() < 1e-6);
         assert_eq!(reflectance(0.0), 0.0);
         assert_eq!(reflectance(-1.0), 0.0);
+    }
+
+    #[test]
+    fn dynamic_wallmarks_configure_alpha_scorch_and_blood_modes() {
+        let sc =
+            dynamic_wallmark_material(Handle::default(), WallmarkStyle::Scorch, 12.0, 120.0, 15.0);
+        assert_eq!(sc.base.alpha_mode, AlphaMode::Multiply);
+        assert_eq!(sc.base.depth_bias, 24.0);
+        assert_eq!(
+            sc.extension.uniform.flags,
+            WALLMARK_DYNAMIC | WALLMARK_MULTIPLY
+        );
+        assert_eq!(sc.extension.uniform.spawn_time, 12.0);
+        assert_eq!(sc.extension.uniform.ttl, 120.0);
+
+        let blood =
+            dynamic_wallmark_material(Handle::default(), WallmarkStyle::Blood, 5.0, 120.0, 15.0);
+        assert_eq!(blood.base.alpha_mode, AlphaMode::Blend);
+        assert!(blood.base.perceptual_roughness < 0.5);
+        assert!(blood.base.reflectance > 0.0);
+        assert_eq!(blood.extension.uniform.flags, WALLMARK_DYNAMIC);
+
+        let bullet =
+            dynamic_wallmark_material(Handle::default(), WallmarkStyle::Alpha, 0.0, 120.0, 15.0);
+        assert_eq!(bullet.base.alpha_mode, AlphaMode::Blend);
+        assert!(bullet.base.perceptual_roughness > 0.9);
+        assert_eq!(bullet.base.reflectance, 0.0);
     }
 }

@@ -41,7 +41,7 @@ use crate::game_ui::render::UiTextures;
 use crate::game_ui::{LoadedSave, OpenGameMainMenu, QueueUiCommand};
 use crate::level::{self, LevelPart, Rendering};
 use crate::loading::LevelChoice;
-use crate::materials::{self, MaterialAssets, Raster};
+use crate::materials::{self, MaterialAssets};
 use crate::menu::FolderBox;
 use crate::models::{self, AnimatedModel, ModelAssets, Placing, RuntimeModels, SpawnedCharacter};
 use crate::particles::{ParticleAssets, ParticleCache, PlayParticles};
@@ -1507,12 +1507,7 @@ fn cmd_spawn_model(world: &mut World, args: &[String]) {
         let drawn = &drawn_looks[look_idx];
         let mesh = mesh_handles[mesh_idx].clone();
         let mut child = commands.spawn((Mesh3d(mesh.clone()), Transform::IDENTITY));
-        match &drawn.raster {
-            Raster::Standard(m) => child.insert(MeshMaterial3d(m.clone())),
-            Raster::Surface(m) => child.insert(MeshMaterial3d(m.clone())),
-            Raster::Terrain(m) => child.insert(MeshMaterial3d(m.clone())),
-            Raster::Water(m) => child.insert(MeshMaterial3d(m.clone())),
-        };
+        drawn.raster.insert_into(&mut child);
         if !drawn.casts_shadows {
             child.insert(NotShadowCaster);
         }

@@ -12,7 +12,7 @@ use std::collections::HashMap;
 use std::path::Path;
 
 use noolith_data::json::parse_json;
-use noolith_data::mesh::{BlendMode, Mesh, MeshMaterial, NmeshSection};
+use noolith_data::mesh::{BlendMode, MATERIAL_MODULATE, Mesh, MeshMaterial, NmeshSection};
 
 /// The key a texture is kept under, from a game path ("Wood\\Wood_Board1.dds"):
 /// the first of a list, in lower case, with forward slashes and without an
@@ -296,7 +296,46 @@ pub enum Surface {
     Water,
     /// See-through glass, windows and lenses.
     Glass,
+    /// Static level wallmark or surface decal (`effects\wallmark*`, `MATERIAL_MODULATE`).
+    Wallmark,
     Terrain(Box<Terrain>),
+}
+
+/// Visual shading mode for a dynamic `WallmarksEngine` decal texture.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WallmarkStyle {
+    /// Matte lit alpha-blended impact mark (bullet holes, scratches, scuffs).
+    Alpha,
+    /// Modulated surface darkening (`AlphaMode::Multiply` blast scorch / soot).
+    Scorch,
+    /// Lit alpha-blended blood splatter with wet lower roughness.
+    Blood,
+}
+
+/// Classifies a wallmark texture path (`wm\wm_grenade`, `wm\wm_blood_1`,
+/// `wm\wm_bullet_brick_1`) into its shading style.
+pub fn wallmark_style(texture: &str) -> WallmarkStyle {
+    let lower = texture.to_ascii_lowercase();
+    if lower.contains("blood") {
+        WallmarkStyle::Blood
+    } else if lower.contains("grenade")
+        || lower.contains("explode")
+        || lower.contains("scorch")
+        || lower.contains("burn")
+    {
+        WallmarkStyle::Scorch
+    } else {
+        WallmarkStyle::Alpha
+    }
+}
+
+/// Smooth `[0, 1]` opacity factor of a dynamic wallmark at `age` seconds into
+/// `ttl`, fading linearly across the final `fade_duration` seconds.
+pub fn wallmark_fade(age: f32, ttl: f32, fade_duration: f32) -> f32 {
+    if ttl <= 0.0 {
+        return 1.0;
+    }
+    ((ttl - age.max(0.0)) / fade_duration.max(1e-3)).clamp(0.0, 1.0)
 }
 
 /// What a material is drawn with: its base material and textures.
@@ -353,10 +392,13 @@ pub fn plan(
                 || shader.contains("window")
                 || texture.contains("glass")
                 || shader.contains("lens");
+            let wallmark = shader.contains("wallmark") || (material.flags & MATERIAL_MODULATE != 0);
             if water {
                 Surface::Water
             } else if glass {
                 Surface::Glass
+            } else if wallmark {
+                Surface::Wallmark
             } else {
                 Surface::Plain
             }
@@ -640,6 +682,30 @@ mod tests {
             plan_of("effects\\lens", "textures/x", BlendMode::Translucent).surface,
             Surface::Glass
         );
+        assert_eq!(
+            plan_of(
+                "effects\\wallmarkblend",
+                "textures/wm/wm_blood_1",
+                BlendMode::Translucent
+            )
+            .surface,
+            Surface::Wallmark
+        );
+        let mut modulated = material("default", "textures/wm/wm_scorch", BlendMode::Translucent);
+        modulated.flags = MATERIAL_MODULATE;
+        assert_eq!(
+            plan(&modulated, &index, &shaders, 1.0).surface,
+            Surface::Wallmark
+        );
+        assert_eq!(wallmark_style("wm\\wm_blood_2"), WallmarkStyle::Blood);
+        assert_eq!(wallmark_style("wm\\wm_grenade"), WallmarkStyle::Scorch);
+        assert_eq!(
+            wallmark_style("wm\\wm_bullet_asfalt1"),
+            WallmarkStyle::Alpha
+        );
+        assert!((wallmark_fade(10.0, 120.0, 15.0) - 1.0).abs() < 1e-6);
+        assert!((wallmark_fade(112.5, 120.0, 15.0) - 0.5).abs() < 1e-6);
+        assert_eq!(wallmark_fade(125.0, 120.0, 15.0), 0.0);
         assert_eq!(
             plan_of("default", "textures/water/x", BlendMode::Opaque).surface,
             Surface::Plain

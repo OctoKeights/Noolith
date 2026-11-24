@@ -26,7 +26,7 @@ use bevy::tasks::{AsyncComputeTaskPool, Task, block_on};
 use noolith_game::animation::{Animator, Key, Skeleton};
 
 use crate::level::LevelPart;
-use crate::materials::{DrawSettings, Drawn, MaterialAssets, Raster};
+use crate::materials::{DrawSettings, Drawn, MaterialAssets};
 use crate::scene::{self, Look, ModelScene, PlacedModel};
 use crate::{AppState, space};
 
@@ -413,12 +413,7 @@ pub fn build(
             },
             Transform::IDENTITY,
         ));
-        match &drawn.raster {
-            Raster::Standard(material) => part.insert(MeshMaterial3d(material.clone())),
-            Raster::Surface(material) => part.insert(MeshMaterial3d(material.clone())),
-            Raster::Terrain(material) => part.insert(MeshMaterial3d(material.clone())),
-            Raster::Water(material) => part.insert(MeshMaterial3d(material.clone())),
-        };
+        drawn.raster.insert_into(&mut part);
         if !(drawing.shadows && drawn.casts_shadows) {
             part.insert(NotShadowCaster);
         }
