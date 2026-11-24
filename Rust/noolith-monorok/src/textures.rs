@@ -1,0 +1,189 @@
+//! Converted textures (`.ntex`) decoded for Monorok's [`EngineAssetStore`]:
+//! unpacks `BC1`–`BC7`, `RGBA8`, `BGRA8`, `G8`, and `RGBA16F` 2D `.ntex`
+//! files via `noolith_data::texture_enhance::decode_ntex`, swizzles `BGRA8`
+//! into `RGBA8`, caps large scene textures cleanly for fast GPU atlas upload,
+//! and reconstructs tangent-space normal maps from X-Ray's `*_bump` + `*_bump#`
+//! pair (`sload.h`).
+
+use monorok::RuntimeTextureAsset;
+use noolith_data::texture_enhance::decode_ntex;
+
+/// Maximum width/height retained on CPU for 3D scene `.ntex` uploads into
+/// Monorok's `PbrAtlasPacker`.
+pub const MAX_SCENE_TEXTURE_SIDE: u32 = 512;
+
+/// Decodes a `.ntex` buffer into a Monorok [`RuntimeTextureAsset`] (`RGBA8`),
+/// downsampling 2x box mips until both dimensions fit within `max_side`.
+/// Returns `None` for non-2D textures (such as cubemaps or volumes) or corrupt
+/// data.
+#[must_use]
+pub fn decode_ntex_to_rgba8(bytes: &[u8], max_side: u32) -> Option<RuntimeTextureAsset> {
+    let decoded = decode_ntex(bytes).ok()?;
+    if decoded.width == 0 || decoded.height == 0 {
+        return None;
+    }
+    let rgba8: Vec<u8> = decoded
+        .bgra
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .flat_map(|p| [p[2], p[1], p[0], p[3]])
+        .collect();
+    let mut tex = RuntimeTextureAsset {
+        width: decoded.width,
+        height: decoded.height,
+        rgba8,
+    };
+    let cap = max_side.max(1);
+    while tex.width > cap || tex.height > cap {
+        tex = downsample_2x(&tex);
+    }
+    Some(tex)
+}
+
+/// Box-averages a `RuntimeTextureAsset` to half resolution along each axis
+/// (`>= 1`).
+#[must_use]
+pub fn downsample_2x(src: &RuntimeTextureAsset) -> RuntimeTextureAsset {
+    let dst_w = (src.width / 2).max(1);
+    let dst_h = (src.height / 2).max(1);
+    let mut out = vec![0u8; (dst_w as usize) * (dst_h as usize) * 4];
+    for dy in 0..dst_h {
+        let sy0 = (dy * 2).min(src.height - 1);
+        let sy1 = (dy * 2 + 1).min(src.height - 1);
+        for dx in 0..dst_w {
+            let sx0 = (dx * 2).min(src.width - 1);
+            let sx1 = (dx * 2 + 1).min(src.width - 1);
+            let mut acc = [0u32; 4];
+            for (sx, sy) in [(sx0, sy0), (sx1, sy0), (sx0, sy1), (sx1, sy1)] {
+                let idx = ((sy * src.width + sx) as usize) * 4;
+                for c in 0..4 {
+                    acc[c] += u32::from(src.rgba8[idx + c]);
+                }
+            }
+            let out_idx = ((dy * dst_w + dx) as usize) * 4;
+            for c in 0..4 {
+                out[out_idx + c] = ((acc[c] + 2) / 4) as u8;
+            }
+        }
+    }
+    RuntimeTextureAsset {
+        width: dst_w,
+        height: dst_h,
+        rgba8: out,
+    }
+}
+
+/// Reconstructs a standard tangent-space `RGBA8` normal map (`0.5 * N + 0.5`)
+/// from X-Ray's `*_bump` (`normal` in `.abg`, gloss in `.r`) and optional
+/// `*_bump#` (`error` in `.rgb`), matching OpenXRay's `sload.h`:
+/// `normal = normalize(bump.abg + error.rgb - 1.0)`.
+#[must_use]
+pub fn reconstruct_xray_normal_map(
+    bump: &RuntimeTextureAsset,
+    error: Option<&RuntimeTextureAsset>,
+) -> RuntimeTextureAsset {
+    let w = bump.width.max(1);
+    let h = bump.height.max(1);
+    let mut out = vec![0u8; (w as usize) * (h as usize) * 4];
+    for y in 0..h {
+        for x in 0..w {
+            let b_idx = ((y * w + x) as usize) * 4;
+            let b_g = f32::from(bump.rgba8[b_idx + 1]) / 255.0;
+            let b_b = f32::from(bump.rgba8[b_idx + 2]) / 255.0;
+            let b_a = f32::from(bump.rgba8[b_idx + 3]) / 255.0;
+
+            let (e_r, e_g, e_b) = if let Some(err) = error {
+                let ex = (x * err.width / w).min(err.width.saturating_sub(1));
+                let ey = (y * err.height / h).min(err.height.saturating_sub(1));
+                let e_idx = ((ey * err.width + ex) as usize) * 4;
+                (
+                    f32::from(err.rgba8[e_idx]) / 255.0,
+                    f32::from(err.rgba8[e_idx + 1]) / 255.0,
+                    f32::from(err.rgba8[e_idx + 2]) / 255.0,
+                )
+            } else {
+                (0.5, 0.5, 0.5)
+            };
+
+            let nx = b_a + e_r - 1.0;
+            let ny = b_b + e_g - 1.0;
+            let nz = b_g + e_b - 1.0;
+            let len = (nx * nx + ny * ny + nz * nz).sqrt();
+            let (ux, uy, uz) = if len > 1e-5 {
+                (nx / len, ny / len, (nz / len).max(0.05))
+            } else {
+                (0.0, 0.0, 1.0)
+            };
+            let norm_len = (ux * ux + uy * uy + uz * uz).sqrt().max(1e-5);
+            out[b_idx] = ((ux / norm_len * 0.5 + 0.5).clamp(0.0, 1.0) * 255.0).round() as u8;
+            out[b_idx + 1] = ((uy / norm_len * 0.5 + 0.5).clamp(0.0, 1.0) * 255.0).round() as u8;
+            out[b_idx + 2] = ((uz / norm_len * 0.5 + 0.5).clamp(0.0, 1.0) * 255.0).round() as u8;
+            out[b_idx + 3] = 255;
+        }
+    }
+    RuntimeTextureAsset {
+        width: w,
+        height: h,
+        rgba8: out,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use noolith_data::texture::{
+        NtexMip, PixelFormat, TextureImage, TextureKind, TextureRole, write_ntex,
+    };
+
+    #[test]
+    fn ntex_decodes_to_rgba8_and_caps_dimension() {
+        let img = TextureImage {
+            kind: TextureKind::Texture2D,
+            format: PixelFormat::Rgba8,
+            width: 8,
+            height: 4,
+            depth: 1,
+            faces: 1,
+            has_alpha: true,
+            mips: vec![NtexMip {
+                width: 8,
+                height: 4,
+                depth: 1,
+                reserved: 0,
+                data_size: 8 * 4 * 4,
+            }],
+            data: [12u8, 34, 56, 200].repeat(32),
+            ..TextureImage::default()
+        };
+        let bytes = write_ntex(&img, TextureRole::Diffuse);
+        let full = decode_ntex_to_rgba8(&bytes, 16).unwrap();
+        assert_eq!((full.width, full.height), (8, 4));
+        assert_eq!(&full.rgba8[..4], &[12, 34, 56, 200]);
+
+        let capped = decode_ntex_to_rgba8(&bytes, 4).unwrap();
+        assert_eq!((capped.width, capped.height), (4, 2));
+        assert_eq!(&capped.rgba8[..4], &[12, 34, 56, 200]);
+    }
+
+    #[test]
+    fn xray_bump_pair_reconstructs_flat_tangent_normal() {
+        // bump.abg = (0.5, 0.5, 1.0) -> rgba = (gloss=128, g=255, b=128, a=128)
+        // error.rgb = (0.5, 0.5, 0.5) -> normal = (0, 0, 0.5) -> normalized (0, 0, 1)
+        let bump = RuntimeTextureAsset {
+            width: 1,
+            height: 1,
+            rgba8: vec![128, 255, 128, 128],
+        };
+        let err = RuntimeTextureAsset {
+            width: 1,
+            height: 1,
+            rgba8: vec![128, 128, 128, 255],
+        };
+        let nrm = reconstruct_xray_normal_map(&bump, Some(&err));
+        assert!(nrm.rgba8[0].abs_diff(128) <= 2);
+        assert!(nrm.rgba8[1].abs_diff(128) <= 2);
+        assert!(nrm.rgba8[2] >= 250);
+        assert_eq!(nrm.rgba8[3], 255);
+    }
+}

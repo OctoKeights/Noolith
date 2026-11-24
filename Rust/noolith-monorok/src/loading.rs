@@ -10,11 +10,11 @@ use std::time::{Duration, Instant};
 
 use monorok::ui::{FlexDirection, SpriteBatcher, UiNodeId, UiStyle, UiTree};
 use noolith_data::conversion::DataState;
-use noolith_data::level::read_level_manifest;
 use noolith_game::games::{game_title, level_title};
 use noolith_game::installs::{self, BeforeLoading, ConvertRequest};
 use noolith_game::progress::LogLevel;
 
+use crate::scene::{self, LevelScene};
 use crate::shell::{Shell, run_conversion};
 use crate::ui::{self, add_column, add_heading, add_label, add_row};
 use crate::{AppState, LevelChoice, log_warn};
@@ -22,18 +22,9 @@ use crate::{AppState, LevelChoice, log_warn};
 /// How long the loading screen takes to fade out over the level.
 pub const FADE_SECONDS: f32 = 0.6;
 
-/// Summary of a loaded level produced on the worker thread (expanded to full
-/// `scene::LevelScene` in Step 3).
-#[derive(Debug)]
-pub struct LoadedLevelManifest {
-    pub name: String,
-    pub cell_count: usize,
-    pub light_count: usize,
-}
+type Outcome = (Result<LevelScene, String>, bool);
 
-type Outcome = (Result<LoadedLevelManifest, String>, bool);
-
-#[derive(Debug, Default)]
+#[derive(Default)]
 pub struct LoadingState {
     job: Option<(Arc<Mutex<Option<Outcome>>>, Instant)>,
     fade_opacity: f32,
@@ -49,7 +40,12 @@ impl LoadingState {
         self.fade_opacity = 0.0;
     }
 
-    pub fn start(&mut self, choice: &LevelChoice, shell: &Shell) {
+    pub fn start(
+        &mut self,
+        choice: &LevelChoice,
+        character: Option<(String, String)>,
+        shell: &Shell,
+    ) {
         let choice = choice.clone();
         let tried = shell.converted_before_loading.contains(&choice.game);
         let (folders, data_root, gpu_textures, progress, converting) = shell.conversion_parts();
@@ -111,29 +107,25 @@ impl LoadingState {
             }
 
             let task = progress.begin(&format!("Loading {}", choice.level));
-            let manifest_path = choice
-                .game_dir
-                .join("levels")
-                .join(&choice.level)
-                .join("level.json");
-            let loaded = std::fs::read(&manifest_path)
-                .map_err(|e| format!("cannot read {}: {e}", manifest_path.display()))
-                .and_then(|bytes| {
-                    read_level_manifest(&bytes)
-                        .map_err(|e| format!("{}: {e}", manifest_path.display()))
-                })
-                .map(|manifest| LoadedLevelManifest {
-                    name: choice.level.clone(),
-                    cell_count: manifest.cells.len(),
-                    light_count: manifest.lights.len(),
-                });
+            let loaded = scene::load(
+                &choice.game_dir,
+                &choice.level,
+                character.as_ref(),
+                &|stage, done, total| {
+                    progress.update(task, stage, done as i64, total as i64);
+                },
+            )
+            .map_err(|e| e.to_string());
 
             match &loaded {
-                Ok(m) => progress.end(
+                Ok(sc) => progress.end(
                     task,
                     &format!(
-                        "{}: {} cells, {} lights",
-                        m.name, m.cell_count, m.light_count
+                        "{}: {} pieces, {} lights, {} props",
+                        sc.name,
+                        sc.pieces.len(),
+                        sc.lights.len(),
+                        sc.props
                     ),
                     true,
                 ),
@@ -152,7 +144,7 @@ impl LoadingState {
         &mut self,
         choice: &LevelChoice,
         shell: &mut Shell,
-    ) -> Option<(AppState, Option<LoadedLevelManifest>)> {
+    ) -> Option<(AppState, Option<LevelScene>)> {
         let (arc, started) = self.job.as_ref()?;
         let (level, converted) = arc.lock().ok().and_then(|mut g| g.take())?;
         let wall = started.elapsed().as_secs_f64();
@@ -168,9 +160,9 @@ impl LoadingState {
             );
         }
         match level {
-            Ok(manifest) => {
+            Ok(scene) => {
                 self.fade_opacity = 1.0;
-                Some((AppState::Playing, Some(manifest)))
+                Some((AppState::Playing, Some(scene)))
             }
             Err(error) => {
                 log_warn!("Noolith: can't load {}: {error}", choice.level);

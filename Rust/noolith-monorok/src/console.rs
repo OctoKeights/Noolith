@@ -51,6 +51,9 @@ pub enum ConsoleEffect {
     ReturnToMenu,
     QuitApp,
     TeleportCamera([f32; 3], Option<(f32, f32)>),
+    TimeCommand(String),
+    WeatherCommand(String),
+    SpawnStaticModel(String),
 }
 
 #[derive(Debug, Default)]
@@ -483,6 +486,19 @@ impl ConsoleState {
                 let msg = format!("Textures: {}", audit.summary());
                 log_info!("Noolith: {msg}");
                 self.log(ConsoleTone::Info, msg);
+            }
+            "noolith.time" => {
+                effects.push(ConsoleEffect::TimeCommand(rest.to_owned()));
+            }
+            "noolith.weather" => {
+                effects.push(ConsoleEffect::WeatherCommand(rest.to_owned()));
+            }
+            "noolith.spawnmodel" => {
+                if rest.is_empty() {
+                    self.log(ConsoleTone::Warn, "usage: noolith.SpawnModel <path>");
+                } else {
+                    effects.push(ConsoleEffect::SpawnStaticModel(rest.to_owned()));
+                }
             }
             _ => {
                 let msg = format!("Unknown command: {name}");

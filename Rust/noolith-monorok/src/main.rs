@@ -18,14 +18,21 @@
 
 pub mod benchmark;
 pub mod console;
+pub mod environment;
 pub mod game_menu;
+pub mod grass;
 pub mod keys;
+pub mod lamps;
+pub mod level;
 pub mod loading;
 pub mod log;
+pub mod materials;
 pub mod menu;
+pub mod scene;
 pub mod shell;
 pub mod space;
 pub mod test_run;
+pub mod textures;
 pub mod ui;
 
 use std::path::{Path, PathBuf};
@@ -34,7 +41,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
 use monorok::core::Vec3;
-use monorok::ecs::Transform;
+use monorok::ecs::{Entity, Transform};
 use monorok::input::{KeyCode, MouseButton};
 use monorok::platform::WindowConfig;
 use monorok::ui::UiNodeId;
@@ -43,9 +50,11 @@ use noolith_game::installs::{self, ConvertRequest};
 use noolith_game::settings::{self, setting};
 
 use benchmark::{Benchmark, BenchmarkState};
-use console::{ConsoleEffect, ConsoleState};
+use console::{ConsoleEffect, ConsoleState, ConsoleTone};
+use environment::parse_time_of_day;
 use game_menu::GameMenu;
-use loading::{LoadedLevelManifest, LoadingState};
+use level::ActiveLevel;
+use loading::LoadingState;
 use menu::MenuState;
 use shell::{Installed, Shell};
 use test_run::{DEFAULT_WAIT, PendingShots, TestRun, TestSequence, is_unattended};
@@ -243,25 +252,48 @@ struct NoolithApp {
     bench_state: BenchmarkState,
     state: AppState,
     active_choice: Option<LevelChoice>,
-    loaded_manifest: Option<LoadedLevelManifest>,
-    camera_view: Option<Transform>,
+    active_level: Option<ActiveLevel>,
+    menu_backdrop_entity: Option<Entity>,
+    character_arg: Option<(String, String)>,
+    start_camera_arg: Option<Transform>,
+    cam_yaw: f32,
+    cam_pitch: f32,
+    last_cursor: Option<(f32, f32)>,
     elapsed: f32,
     last_escape_down: bool,
 }
 
 impl NoolithApp {
-    fn enter_loading(&mut self, next_choice: LevelChoice) {
+    fn sync_angles_from_environment(&mut self, ctx: &EngineContext) {
+        let fwd = (ctx.environment.camera_target - ctx.environment.camera_eye).normalize_or_zero();
+        if fwd != Vec3::ZERO {
+            self.cam_pitch = fwd.y.clamp(-0.999, 0.999).asin();
+            self.cam_yaw = (-fwd.x).atan2(-fwd.z);
+        }
+    }
+
+    fn enter_loading(&mut self, next_choice: LevelChoice, ctx: &mut EngineContext) {
         self.game_menu.open = false;
-        self.loaded_manifest = None;
-        self.loading.start(&next_choice, &self.shell);
+        if let Some(prev) = self.active_level.take() {
+            prev.despawn_all(ctx);
+        }
+        self.loading
+            .start(&next_choice, self.character_arg.clone(), &self.shell);
         self.active_choice = Some(next_choice);
         self.state = AppState::Loading;
     }
 
-    fn return_to_menu(&mut self) {
+    fn return_to_menu(&mut self, ctx: &mut EngineContext) {
         self.game_menu.open = false;
         self.loading.clear();
-        self.loaded_manifest = None;
+        if let Some(prev) = self.active_level.take() {
+            prev.despawn_all(ctx);
+        }
+        if let Some(e) = self.menu_backdrop_entity
+            && let Some(r) = ctx.world.renderables.get_mut_tracked(e, ctx.world.tick)
+        {
+            r.visible = true;
+        }
         self.active_choice = None;
         self.state = AppState::Menu;
     }
@@ -279,7 +311,7 @@ impl NoolithApp {
                 }
                 UiAction::StartLevel(lvl) => {
                     self.shell.save_settings();
-                    self.enter_loading(lvl);
+                    self.enter_loading(lvl, ctx);
                 }
                 UiAction::OpenGameMainMenu { game, game_dir } => {
                     self.shell.save_settings();
@@ -323,7 +355,7 @@ impl NoolithApp {
                 }
                 UiAction::OpenSettingsOverlay => self.game_menu.open = true,
                 UiAction::CloseSettingsOverlay => self.game_menu.open = false,
-                UiAction::ReturnToMenu => self.return_to_menu(),
+                UiAction::ReturnToMenu => self.return_to_menu(ctx),
                 UiAction::QuitApp => {
                     self.shell.save_settings();
                     ctx.request_quit();
@@ -350,7 +382,7 @@ impl MonorokGame for NoolithApp {
             .level
             .as_ref()
             .map(|(place, level)| choice(place, level, &data_root));
-        let camera_view = opts
+        let start_camera_arg = opts
             .camera
             .map(|[x, y, z, yaw, pitch]| space::xray_view([x, y, z], yaw, pitch));
 
@@ -382,14 +414,14 @@ impl MonorokGame for NoolithApp {
         ctx.environment.tonemap_mode = DisplayTonemap::AcesFitted;
         ctx.environment.enable_rt_reflections = !opts.raster;
         ctx.environment.enable_volumetric_god_rays = !opts.raster;
-        if let Some(cam) = camera_view {
+        if let Some(cam) = start_camera_arg {
             ctx.environment.camera_eye = cam.position;
             ctx.environment.camera_target = cam.position + cam.forward();
         } else {
             ctx.environment.camera_eye = Vec3::new(0.0, 1.7, 4.0);
             ctx.environment.camera_target = Vec3::ZERO;
         }
-        let _ = ctx.spawn_lit_mesh(Vec3::new(0.0, 0.5, 0.0), 1);
+        let backdrop = ctx.spawn_lit_mesh(Vec3::new(0.0, 0.5, 0.0), 1);
 
         let mut app = Self {
             shell,
@@ -406,13 +438,19 @@ impl MonorokGame for NoolithApp {
             bench_state: BenchmarkState::default(),
             state: AppState::Menu,
             active_choice: None,
-            loaded_manifest: None,
-            camera_view,
+            active_level: None,
+            menu_backdrop_entity: Some(backdrop),
+            character_arg: opts.character,
+            start_camera_arg,
+            cam_yaw: 0.0,
+            cam_pitch: 0.0,
+            last_cursor: None,
             elapsed: 0.0,
             last_escape_down: false,
         };
+        app.sync_angles_from_environment(ctx);
         if let Some(initial_choice) = start {
-            app.enter_loading(initial_choice);
+            app.enter_loading(initial_choice, ctx);
         }
         app
     }
@@ -452,8 +490,8 @@ impl MonorokGame for NoolithApp {
         );
         for eff in effects {
             match eff {
-                ConsoleEffect::LoadLevel(lvl) => self.enter_loading(lvl),
-                ConsoleEffect::ReturnToMenu => self.return_to_menu(),
+                ConsoleEffect::LoadLevel(lvl) => self.enter_loading(lvl, ctx),
+                ConsoleEffect::ReturnToMenu => self.return_to_menu(ctx),
                 ConsoleEffect::QuitApp => {
                     self.shell.save_settings();
                     ctx.request_quit();
@@ -461,7 +499,76 @@ impl MonorokGame for NoolithApp {
                 ConsoleEffect::TeleportCamera(pos, angles) => {
                     let (yaw, pitch) = angles.unwrap_or((0.0, 0.0));
                     let tr = space::xray_view(pos, yaw, pitch);
-                    self.camera_view = Some(tr);
+                    ctx.environment.camera_eye = tr.position;
+                    ctx.environment.camera_target = tr.position + tr.forward();
+                    self.sync_angles_from_environment(ctx);
+                }
+                ConsoleEffect::TimeCommand(arg) => {
+                    if let Some(env) = self
+                        .active_level
+                        .as_mut()
+                        .and_then(|lvl| lvl.environment.as_mut())
+                    {
+                        if arg.is_empty() {
+                            self.console.log(ConsoleTone::Info, env.describe());
+                        } else if let Some(secs) = parse_time_of_day(&arg) {
+                            env.set_time_of_day(secs);
+                            self.console.log(ConsoleTone::Info, env.describe());
+                        } else {
+                            self.console
+                                .log(ConsoleTone::Warn, "usage: noolith.Time [hh:mm]");
+                        }
+                    } else {
+                        self.console
+                            .log(ConsoleTone::Warn, "Active level has no weather clock.");
+                    }
+                }
+                ConsoleEffect::WeatherCommand(arg) => {
+                    if let Some(env) = self
+                        .active_level
+                        .as_mut()
+                        .and_then(|lvl| lvl.environment.as_mut())
+                    {
+                        if arg.is_empty() {
+                            let names = env.weathers().join(", ");
+                            self.console
+                                .log(ConsoleTone::Info, format!("{}: {names}", env.describe()));
+                        } else if env.set_weather(&arg) {
+                            self.console.log(ConsoleTone::Info, env.describe());
+                        } else {
+                            self.console
+                                .log(ConsoleTone::Warn, format!("Unknown weather '{arg}'"));
+                        }
+                    } else {
+                        self.console
+                            .log(ConsoleTone::Warn, "Active level has no weather configs.");
+                    }
+                }
+                ConsoleEffect::SpawnStaticModel(model_name) => {
+                    if let (Some(ch), Some(lvl)) =
+                        (self.active_choice.as_ref(), self.active_level.as_mut())
+                    {
+                        match scene::load_static_model(&ch.game_dir, &model_name) {
+                            Ok(loaded) => {
+                                let tris = loaded.triangles;
+                                let key = loaded.key.clone();
+                                let fwd = (ctx.environment.camera_target
+                                    - ctx.environment.camera_eye)
+                                    .normalize_or_zero();
+                                let place = Transform::from_position(
+                                    ctx.environment.camera_eye + fwd * 3.0,
+                                );
+                                lvl.spawn_static_model(loaded, place, &self.shell, ctx);
+                                self.console.log(
+                                    ConsoleTone::Info,
+                                    format!("Spawned {key} ({tris} triangles)"),
+                                );
+                            }
+                            Err(err) => self.console.log(ConsoleTone::Warn, err),
+                        }
+                    } else {
+                        self.console.log(ConsoleTone::Warn, "Load a level first.");
+                    }
                 }
             }
         }
@@ -469,28 +576,87 @@ impl MonorokGame for NoolithApp {
         // 2. State transitions (`Loading -> Playing | Menu`).
         if self.state == AppState::Loading
             && let Some(cur_choice) = self.active_choice.clone()
-            && let Some((next_state, manifest)) =
+            && let Some((next_state, loaded_scene)) =
                 self.loading.poll_finish(&cur_choice, &mut self.shell)
         {
             self.state = next_state;
-            self.loaded_manifest = manifest;
-            if next_state == AppState::Playing {
+            if let Some(scene) = loaded_scene {
+                if let Some(e) = self.menu_backdrop_entity
+                    && let Some(r) = ctx.world.renderables.get_mut_tracked(e, ctx.world.tick)
+                {
+                    r.visible = false;
+                }
+                let spawned = ActiveLevel::spawn_from_scene(
+                    scene,
+                    &cur_choice,
+                    &self.shell,
+                    self.start_camera_arg.take(),
+                    ctx,
+                );
+                self.active_level = Some(spawned);
+                self.sync_angles_from_environment(ctx);
                 self.console.flush_on_play();
             }
         }
 
-        if let Some(cam) = self.camera_view {
-            ctx.environment.camera_eye = cam.position;
-            ctx.environment.camera_target = cam.position + cam.forward();
-        }
-
-        // 3. Cursor lock: locked only in live interactive `Playing` with no UI open.
+        // 3. Cursor lock & free-fly camera + active level systems.
         let unattended = is_unattended(self.test_run.as_ref(), self.test_seq.as_ref());
         let lock_cursor = self.state == AppState::Playing
             && !self.game_menu.open
             && !self.console.open
             && !unattended;
         ctx.set_cursor_locked(lock_cursor);
+
+        if lock_cursor {
+            let sens = self.shell.settings.get("noolith.MouseSensitivity") * 0.0028;
+            if let Some((lx, ly)) = self.last_cursor {
+                let dx = cursor.0 - lx;
+                let dy = cursor.1 - ly;
+                self.cam_yaw -= dx * sens;
+                self.cam_pitch = (self.cam_pitch - dy * sens).clamp(-1.52, 1.52);
+            }
+            self.last_cursor = Some(cursor);
+
+            let rot = space::quat_from_euler_yxz(self.cam_yaw, self.cam_pitch, 0.0);
+            let fwd = rot * Vec3::NEG_Z;
+            let right = rot * Vec3::X;
+            let speed = if ctx.is_key_down(KeyCode::ShiftLeft) {
+                18.0
+            } else {
+                6.0
+            };
+            let mut wish = Vec3::ZERO;
+            if ctx.is_key_down(KeyCode::KeyW) {
+                wish += fwd;
+            }
+            if ctx.is_key_down(KeyCode::KeyS) {
+                wish -= fwd;
+            }
+            if ctx.is_key_down(KeyCode::KeyD) {
+                wish += right;
+            }
+            if ctx.is_key_down(KeyCode::KeyA) {
+                wish -= right;
+            }
+            if ctx.is_key_down(KeyCode::Space) {
+                wish += Vec3::Y;
+            }
+            if ctx.is_key_down(KeyCode::ControlLeft) {
+                wish -= Vec3::Y;
+            }
+            if wish != Vec3::ZERO {
+                ctx.environment.camera_eye += wish.normalize_or_zero() * (speed * frame_dt);
+            }
+            ctx.environment.camera_target = ctx.environment.camera_eye + fwd;
+        } else {
+            self.last_cursor = None;
+        }
+
+        if self.state == AppState::Playing
+            && let Some(ref mut lvl) = self.active_level
+        {
+            lvl.step(frame_dt, self.game_menu.open, &self.shell, viewport, ctx);
+        }
 
         // 4. Build UI tree for the active state and process pointer interactions.
         self.ui_driver.begin_frame(&mut ctx.ui_tree);
@@ -525,8 +691,11 @@ impl MonorokGame for NoolithApp {
                     let label = self.active_choice.as_ref().map_or_else(
                         || "Level".to_owned(),
                         |ch| {
-                            if let Some(ref m) = self.loaded_manifest {
-                                format!("{} / {} ({} cells)", ch.game, ch.level, m.cell_count)
+                            if let Some(ref lvl) = self.active_level {
+                                format!(
+                                    "{} / {} ({} pieces)",
+                                    ch.game, ch.level, lvl.cell_or_piece_count
+                                )
                             } else {
                                 format!("{} / {}", ch.game, ch.level)
                             }
@@ -584,8 +753,8 @@ impl MonorokGame for NoolithApp {
                 ctx,
             );
             match transition {
-                Some(Some(next_choice)) => self.enter_loading(next_choice),
-                Some(None) => self.return_to_menu(),
+                Some(Some(next_choice)) => self.enter_loading(next_choice, ctx),
+                Some(None) => self.return_to_menu(ctx),
                 None => {}
             }
             if !done {
