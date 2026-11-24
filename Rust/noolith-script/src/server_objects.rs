@@ -285,14 +285,8 @@ pub struct GraphMovement {
     pub last_update: u64,
 }
 
-/// `CSE_Shape`'s shapes.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Shape {
-    /// 0 for a sphere, 1 for a box.
-    pub kind: u8,
-    pub sphere: [f32; 4],
-    pub obb: [f32; 12],
-}
+/// `CSE_Shape`'s shapes, shared with `noolith_data::game::server_entities`.
+pub type Shape = noolith_data::game::server_entities::SpawnShape;
 
 /// `CSE_ALifeTraderAbstract`.
 #[derive(Clone, Debug)]
@@ -932,27 +926,11 @@ impl ServerObject {
         }
     }
 
-    /// `CSE_Shape::cform_read`.
+    /// `CSE_Shape::cform_read` via `noolith_data::game::server_entities::read_shapes_packet`.
     fn read_shapes(&mut self, p: &mut NetPacket) {
         self.shapes.clear();
-        let mut count = p.r_u8();
-        while count != 0 && !p.failed {
-            let mut s = Shape {
-                kind: p.r_u8(),
-                sphere: [0.0, 0.0, 0.0, 1.0],
-                obb: [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0],
-            };
-            if s.kind == 0 {
-                for f in &mut s.sphere {
-                    *f = p.r_float();
-                }
-            } else {
-                for f in &mut s.obb {
-                    *f = p.r_float();
-                }
-            }
-            self.shapes.push(s);
-            count -= 1;
+        if let Some(shapes) = p.read_with(noolith_data::game::server_entities::read_shapes_packet) {
+            self.shapes = shapes;
         }
     }
 
@@ -1006,48 +984,31 @@ impl ServerObject {
         match level {
             Kind::Abstract => {}
             Kind::ALifeObject => {
-                if version >= 1 {
-                    if version > 24 {
-                        if version < 83 {
-                            p.r_float(); // spawn probability
-                        }
-                    } else {
-                        p.r_u8();
-                    }
-                    if version < 83 {
-                        p.r_u32();
-                    }
-                    if version < 4 {
-                        p.r_u16();
-                    }
-                    self.game_vertex_id = p.r_u16();
-                    self.distance = p.r_float();
-                }
-                if version >= 4 {
-                    self.direct_control = p.r_u32() != 0;
-                }
-                if version >= 8 {
-                    self.level_vertex_id = p.r_u32();
-                }
-                if version > 22 && version <= 79 {
-                    p.r_u16(); // spawn id
-                }
-                if version > 23 && version < 84 {
-                    p.r_string_z(); // spawn control
-                }
-                if version > 49 {
-                    self.flags = p.r_u32();
-                }
+                use noolith_data::game::server_entities::{
+                    AlifeObjectState, read_alife_object_state,
+                };
+                let mut state = AlifeObjectState {
+                    graph_id: self.game_vertex_id,
+                    distance: self.distance,
+                    direct_control: self.direct_control,
+                    node_id: self.level_vertex_id,
+                    flags: self.flags,
+                    custom_data: self.custom_data.clone(),
+                    story_id: self.story_id,
+                    spawn_story_id: self.spawn_story_id,
+                };
+                p.read_with(|r| read_alife_object_state(r, version, &mut state));
+                self.game_vertex_id = state.graph_id;
+                self.distance = state.distance;
+                self.direct_control = state.direct_control;
+                self.level_vertex_id = state.node_id;
+                self.flags = state.flags;
                 if version > 57 {
-                    self.custom_data = p.r_string_z();
+                    self.custom_data = state.custom_data;
                     self.spawn_ini_stale = true;
                 }
-                if version > 61 {
-                    self.story_id = p.r_u32();
-                }
-                if version > 111 {
-                    self.spawn_story_id = p.r_u32();
-                }
+                self.story_id = state.story_id;
+                self.spawn_story_id = state.spawn_story_id;
             }
             Kind::DynamicVisual => {
                 self.state_read(Kind::Dynamic, p);
@@ -1173,103 +1134,119 @@ impl ServerObject {
             }
             Kind::Restrictor => {
                 self.state_read(Kind::Dynamic, p);
-                self.read_shapes(p);
-                if version > 74 {
-                    self.restrictor_type = p.r_u8();
-                }
+                self.shapes.clear();
+                let mut shapes = Vec::new();
+                let mut restrictor_type = self.restrictor_type;
+                p.read_with(|r| {
+                    noolith_data::game::server_entities::read_restrictor_state(
+                        r,
+                        version,
+                        true,
+                        &mut shapes,
+                        &mut restrictor_type,
+                    )
+                });
+                self.shapes = shapes;
+                self.restrictor_type = restrictor_type;
             }
             Kind::LevelChanger => {
+                use noolith_data::game::server_entities::{
+                    LevelChangerState, read_level_changer_tail,
+                };
                 self.state_read(Kind::Restrictor, p);
-                if version < 34 {
-                    p.r_u32();
-                    p.r_u32();
-                } else {
-                    self.changer_next_graph_id = p.r_u16();
-                    self.changer_next_node_id = p.r_u32();
-                    self.changer_next_position = p.r_vec3();
-                    if version <= 53 {
-                        self.changer_next_angles = Fvector::new(0.0, p.r_float(), 0.0);
-                    } else {
-                        self.changer_next_angles = p.r_vec3();
-                    }
-                }
-                self.level_to_change = p.r_string_z();
-                self.level_point_to_change = p.r_string_z();
-                if version > 116 {
-                    self.silent_mode = p.r_u8() != 0;
-                }
+                let mut state = LevelChangerState {
+                    next_graph_id: self.changer_next_graph_id,
+                    next_node_id: self.changer_next_node_id,
+                    next_position: [
+                        self.changer_next_position.x,
+                        self.changer_next_position.y,
+                        self.changer_next_position.z,
+                    ],
+                    next_angles: [
+                        self.changer_next_angles.x,
+                        self.changer_next_angles.y,
+                        self.changer_next_angles.z,
+                    ],
+                    level: self.level_to_change.clone(),
+                    point: self.level_point_to_change.clone(),
+                    silent_mode: self.silent_mode,
+                };
+                p.read_with(|r| read_level_changer_tail(r, version, &mut state));
+                self.changer_next_graph_id = state.next_graph_id;
+                self.changer_next_node_id = state.next_node_id;
+                self.changer_next_position = Fvector::new(
+                    state.next_position[0],
+                    state.next_position[1],
+                    state.next_position[2],
+                );
+                self.changer_next_angles = Fvector::new(
+                    state.next_angles[0],
+                    state.next_angles[1],
+                    state.next_angles[2],
+                );
+                self.level_to_change = state.level;
+                self.level_point_to_change = state.point;
+                self.silent_mode = state.silent_mode;
             }
             Kind::CustomZone => {
+                use noolith_data::game::server_entities::{ZoneSpawnState, read_custom_zone_state};
                 self.state_read(Kind::Restrictor, p);
-                self.max_power = p.r_float();
-                if version < 113 {
-                    p.r_float();
-                    p.r_u32();
-                }
-                if version > 66 && version < 118 {
-                    p.r_u32();
-                }
-                if version > 102 {
-                    self.owner_id = p.r_u32();
-                }
-                if version > 105 {
-                    self.enabled_time = p.r_u32();
-                    self.disabled_time = p.r_u32();
-                }
-                if version > 106 {
-                    self.start_time_shift = p.r_u32();
-                }
+                let mut zone = ZoneSpawnState {
+                    max_power: self.max_power,
+                    owner_id: self.owner_id,
+                    enabled_time: self.enabled_time,
+                    disabled_time: self.disabled_time,
+                    start_time_shift: self.start_time_shift,
+                    ..ZoneSpawnState::default()
+                };
+                p.read_with(|r| read_custom_zone_state(r, version, &mut zone));
+                self.max_power = zone.max_power;
+                self.owner_id = zone.owner_id;
+                self.enabled_time = zone.enabled_time;
+                self.disabled_time = zone.disabled_time;
+                self.start_time_shift = zone.start_time_shift;
             }
             Kind::AnomalousZone => {
+                use noolith_data::game::server_entities::{
+                    ZoneSpawnState, read_anomalous_zone_state,
+                };
                 self.state_read(Kind::CustomZone, p);
-                if version > 21 {
-                    self.offline_interactive_radius = p.r_float();
-                    if version < 113 {
-                        p.r_float();
-                        let n = p.r_u16();
-                        let mut i = 0;
-                        while i < n && !p.failed {
-                            p.r_string_z();
-                            if version > 26 {
-                                p.r_float();
-                            } else {
-                                p.r_u32();
-                            }
-                            i += 1;
-                        }
-                    }
-                }
-                if version > 25 {
-                    self.artefact_spawn_count = p.r_u16();
-                    self.artefact_position_offset = p.r_u32();
-                }
-                if version < 67 && version > 27 {
-                    p.r_u32();
-                }
-                if version > 38 && version < 113 {
-                    p.r_float();
-                }
-                if version > 78 && version < 113 {
-                    p.r_float();
-                    p.r_float();
-                    p.r_float();
-                }
-                if version == 102 {
-                    p.r_u32();
-                }
+                let mut zone = ZoneSpawnState {
+                    offline_radius: self.offline_interactive_radius,
+                    artefact_spawn_count: self.artefact_spawn_count,
+                    artefact_position_offset: self.artefact_position_offset,
+                    ..ZoneSpawnState::default()
+                };
+                p.read_with(|r| read_anomalous_zone_state(r, version, &mut zone));
+                self.offline_interactive_radius = zone.offline_radius;
+                self.artefact_spawn_count = zone.artefact_spawn_count;
+                self.artefact_position_offset = zone.artefact_position_offset;
             }
             Kind::ZoneVisual => {
+                use noolith_data::game::server_entities::{ZoneSpawnState, read_zone_visual_state};
                 self.state_read(Kind::AnomalousZone, p);
-                self.visual_name = p.r_string_z();
-                if version > 103 {
-                    p.r_u8();
-                }
-                self.startup_animation = p.r_string_z();
-                self.attack_animation = p.r_string_z();
+                let mut zone = ZoneSpawnState {
+                    visual: self.visual_name.clone(),
+                    visual_flags: self.visual_flags,
+                    startup_animation: self.startup_animation.clone(),
+                    attack_animation: self.attack_animation.clone(),
+                    ..ZoneSpawnState::default()
+                };
+                p.read_with(|r| read_zone_visual_state(r, version, &mut zone));
+                self.visual_name = zone.visual;
+                self.visual_flags = zone.visual_flags;
+                self.startup_animation = zone.startup_animation;
+                self.attack_animation = zone.attack_animation;
             }
             Kind::TorridZone => {
+                use noolith_data::game::server_entities::{ZoneSpawnState, read_torrid_zone_state};
                 self.state_read(Kind::CustomZone, p);
-                self.motion_name = p.r_string_z();
+                let mut zone = ZoneSpawnState::default();
+                p.read_with(|r| -> Result<(), noolith_data::chunks::ReadError> {
+                    read_torrid_zone_state(r, &mut zone);
+                    Ok(())
+                });
+                self.motion_name = zone.motion;
             }
             Kind::Group => {
                 self.state_read(Kind::Dynamic, p);
@@ -1508,17 +1485,22 @@ impl ServerObject {
     }
 
     fn write_shapes(&self, p: &mut NetPacket) {
+        use noolith_data::game::server_entities::SpawnShapeType;
         let count = self.shapes.len().min(255);
         p.w_u8(count as u8);
         for s in &self.shapes[..count] {
-            p.w_u8(s.kind);
-            if s.kind == 0 {
-                for &f in &s.sphere {
-                    p.w_float(f);
+            match s.kind {
+                SpawnShapeType::Sphere => {
+                    p.w_u8(0);
+                    for &f in &s.sphere {
+                        p.w_float(f);
+                    }
                 }
-            } else {
-                for &f in &s.obb {
-                    p.w_float(f);
+                SpawnShapeType::Box => {
+                    p.w_u8(1);
+                    for &f in &s.box_matrix {
+                        p.w_float(f);
+                    }
                 }
             }
         }
@@ -1937,9 +1919,9 @@ mod tests {
             src.trader.character_name = "Test".to_string();
             src.members = vec![2, 5];
             src.shapes.push(Shape {
-                kind: 0,
+                kind: noolith_data::game::server_entities::SpawnShapeType::Sphere,
                 sphere: [1.0, 2.0, 3.0, 4.0],
-                obb: [0.0; 12],
+                box_matrix: [0.0; 12],
             });
             src.start_dialog = "hello_dialog".to_string();
             let mut sp = NetPacket::default();

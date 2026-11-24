@@ -6,6 +6,7 @@
 use crate::engine_class::ScriptClass;
 use crate::math::Fvector;
 use crate::state::{Lua, Stack};
+use noolith_data::chunks::ByteReader;
 use noolith_data::cpp::{f64_to_i32, f64_to_u64};
 use noolith_data::text::{from_game_bytes, to_game_bytes};
 use std::cell::RefCell;
@@ -137,6 +138,29 @@ impl NetPacket {
             return;
         }
         self.read_pos += bytes;
+    }
+
+    /// Runs a [`ByteReader`] decoder from `noolith_data` over the unread packet
+    /// slice, advancing `read_pos` on success or marking `failed` on error.
+    pub fn read_with<T, E>(
+        &mut self,
+        f: impl FnOnce(&mut ByteReader<'_>) -> Result<T, E>,
+    ) -> Option<T> {
+        if self.failed {
+            return None;
+        }
+        let mut r = ByteReader::new(&self.data[self.read_pos..]);
+        match f(&mut r) {
+            Ok(value) => {
+                self.read_pos += r.position();
+                Some(value)
+            }
+            Err(_) => {
+                self.failed = true;
+                self.read_pos = self.data.len();
+                None
+            }
+        }
     }
 
     pub fn r_eof(&self) -> bool {

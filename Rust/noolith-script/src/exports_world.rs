@@ -1111,13 +1111,13 @@ impl Core {
                 &[s.angle.x, s.angle.y, s.angle.z],
             );
             for shape in &s.shapes {
-                if shape.kind == 0 {
+                if shape.kind == noolith_data::game::server_entities::SpawnShapeType::Sphere {
                     shapes.add_sphere(
                         &[shape.sphere[0], shape.sphere[1], shape.sphere[2]],
                         shape.sphere[3],
                     );
                 } else {
-                    shapes.add_box(&shape.obb);
+                    shapes.add_box(&shape.box_matrix);
                 }
             }
             if !shapes.inside(&actor_pos, 0.5) {

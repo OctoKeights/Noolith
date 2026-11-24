@@ -13,6 +13,7 @@ use std::fmt;
 pub struct AlifeObjectState {
     pub graph_id: u16,
     pub distance: f32,
+    pub direct_control: bool,
     /// The level vertex.
     pub node_id: u32,
     pub flags: u32,
@@ -27,6 +28,7 @@ impl Default for AlifeObjectState {
         AlifeObjectState {
             graph_id: 0xFFFF,
             distance: 0.0,
+            direct_control: true,
             node_id: 0xFFFF_FFFF,
             flags: 0,
             custom_data: String::new(),
@@ -61,7 +63,7 @@ pub fn read_alife_object_state(
         out.distance = r.f32()?;
     }
     if version >= 4 {
-        r.u32()?; // direct control
+        out.direct_control = r.u32()? != 0;
     }
     if version >= 8 {
         out.node_id = r.u32()?;
@@ -198,6 +200,7 @@ pub struct ZoneSpawnState {
     pub artefact_position_offset: u32,
     /// `CSE_ALifeZoneVisual`: the model.
     pub visual: String,
+    pub visual_flags: u8,
     /// Its idle cycle.
     pub startup_animation: String,
     /// Its blowout cycle.
@@ -221,11 +224,138 @@ impl Default for ZoneSpawnState {
             artefact_spawn_count: 0,
             artefact_position_offset: 0,
             visual: String::new(),
+            visual_flags: 0,
             startup_animation: String::new(),
             attack_animation: String::new(),
             motion: String::new(),
         }
     }
+}
+
+/// `CSE_Shape::cform_read` as `NET_Packet` reads it: `0` is a sphere and any
+/// non-zero kind is a 12-float box matrix.
+pub fn read_shapes_packet(r: &mut ByteReader) -> Result<Vec<SpawnShape>, ReadError> {
+    let mut shapes = Vec::new();
+    for _ in 0..r.u8()? {
+        let mut s = SpawnShape::default();
+        if r.u8()? == 0 {
+            s.kind = SpawnShapeType::Sphere;
+            s.sphere = r.get()?;
+        } else {
+            s.kind = SpawnShapeType::Box;
+            s.box_matrix = r.get()?;
+        }
+        shapes.push(s);
+    }
+    Ok(shapes)
+}
+
+/// `CSE_ALifeSpaceRestrictor::STATE_Read` tail (shapes and restrictor type,
+/// after `CSE_ALifeDynamicObject`).
+pub fn read_restrictor_state(
+    r: &mut ByteReader,
+    version: u16,
+    lenient_shapes: bool,
+    shapes: &mut Vec<SpawnShape>,
+    restrictor_type: &mut u8,
+) -> Result<(), ShapeError> {
+    *shapes = if lenient_shapes {
+        read_shapes_packet(r)?
+    } else {
+        read_shapes(r)?
+    };
+    if version > 74 {
+        *restrictor_type = r.u8()?;
+    }
+    Ok(())
+}
+
+/// `CSE_ALifeCustomZone::STATE_Read` tail (after `CSE_ALifeSpaceRestrictor`).
+pub fn read_custom_zone_state(
+    r: &mut ByteReader,
+    version: u16,
+    out: &mut ZoneSpawnState,
+) -> Result<(), ReadError> {
+    out.max_power = r.f32()?;
+    if version < 113 {
+        r.f32()?;
+        r.u32()?;
+    }
+    if version > 66 && version < 118 {
+        r.u32()?;
+    }
+    if version > 102 {
+        out.owner_id = r.u32()?;
+    }
+    if version > 105 {
+        out.enabled_time = r.u32()?;
+        out.disabled_time = r.u32()?;
+    }
+    if version > 106 {
+        out.start_time_shift = r.u32()?;
+    }
+    Ok(())
+}
+
+/// `CSE_ALifeAnomalousZone::STATE_Read` tail (after `CSE_ALifeCustomZone`).
+pub fn read_anomalous_zone_state(
+    r: &mut ByteReader,
+    version: u16,
+    out: &mut ZoneSpawnState,
+) -> Result<(), ReadError> {
+    if version > 21 {
+        out.offline_radius = r.f32()?;
+        if version < 113 {
+            r.f32()?;
+            for _ in 0..r.u16()? {
+                r.string_z();
+                if version > 26 {
+                    r.f32()?;
+                } else {
+                    r.u32()?;
+                }
+            }
+        }
+    }
+    if version > 25 {
+        out.artefact_spawn_count = r.u16()?;
+        out.artefact_position_offset = r.u32()?;
+    }
+    if version < 67 && version > 27 {
+        r.u32()?;
+    }
+    if version > 38 && version < 113 {
+        r.f32()?;
+    }
+    if version > 78 && version < 113 {
+        r.f32()?;
+        r.f32()?;
+        r.f32()?;
+    }
+    if version == 102 {
+        r.u32()?;
+    }
+    Ok(())
+}
+
+/// `CSE_ALifeZoneVisual::STATE_Read` tail (after `CSE_ALifeAnomalousZone`).
+pub fn read_zone_visual_state(
+    r: &mut ByteReader,
+    version: u16,
+    out: &mut ZoneSpawnState,
+) -> Result<(), ReadError> {
+    out.visual = r.string_z();
+    if version > 103 {
+        out.visual_flags = r.u8()?;
+    }
+    out.startup_animation = r.string_z();
+    out.attack_animation = r.string_z();
+    Ok(())
+}
+
+/// `CSE_ALifeTorridZone::STATE_Read` tail (after `CSE_ALifeCustomZone`).
+pub fn read_torrid_zone_state(r: &mut ByteReader, out: &mut ZoneSpawnState) {
+    out.motion = r.string_z();
 }
 
 /// Reads the state of a zone of the given server class. Returns false if it
@@ -238,83 +368,23 @@ pub fn read_zone_spawn_state(
 ) -> bool {
     let mut read = || -> Result<(), ShapeError> {
         let mut r = ByteReader::new(data);
-        // `CSE_ALifeSpaceRestrictor`: the object, its shapes and its restrictor type.
         read_alife_object_state(&mut r, version, &mut out.object)?;
-        out.shapes = read_shapes(&mut r)?;
-        if version > 74 {
-            out.restrictor_type = r.u8()?;
-        }
-
-        // `CSE_ALifeCustomZone`.
-        out.max_power = r.f32()?;
-        if version < 113 {
-            r.f32()?;
-            r.u32()?;
-        }
-        if version > 66 && version < 118 {
-            r.u32()?;
-        }
-        if version > 102 {
-            out.owner_id = r.u32()?;
-        }
-        if version > 105 {
-            out.enabled_time = r.u32()?;
-            out.disabled_time = r.u32()?;
-        }
-        if version > 106 {
-            out.start_time_shift = r.u32()?;
-        }
-
-        if entity == ZoneEntity::Torrid {
-            out.motion = r.string_z(); // CSE_Motion::motion_read
-            return Ok(());
-        }
-        if entity == ZoneEntity::Custom {
-            return Ok(());
-        }
-
-        // `CSE_ALifeAnomalousZone`.
-        if version > 21 {
-            out.offline_radius = r.f32()?;
-            if version < 113 {
-                r.f32()?;
-                for _ in 0..r.u16()? {
-                    r.string_z();
-                    if version > 26 {
-                        r.f32()?;
-                    } else {
-                        r.u32()?;
-                    }
-                }
+        read_restrictor_state(
+            &mut r,
+            version,
+            false,
+            &mut out.shapes,
+            &mut out.restrictor_type,
+        )?;
+        read_custom_zone_state(&mut r, version, out)?;
+        match entity {
+            ZoneEntity::Custom => {}
+            ZoneEntity::Torrid => read_torrid_zone_state(&mut r, out),
+            ZoneEntity::Anomalous => read_anomalous_zone_state(&mut r, version, out)?,
+            ZoneEntity::Visual => {
+                read_anomalous_zone_state(&mut r, version, out)?;
+                read_zone_visual_state(&mut r, version, out)?;
             }
-        }
-        if version > 25 {
-            out.artefact_spawn_count = r.u16()?;
-            out.artefact_position_offset = r.u32()?;
-        }
-        if version < 67 && version > 27 {
-            r.u32()?;
-        }
-        if version > 38 && version < 113 {
-            r.f32()?;
-        }
-        if version > 78 && version < 113 {
-            r.f32()?;
-            r.f32()?;
-            r.f32()?;
-        }
-        if version == 102 {
-            r.u32()?;
-        }
-
-        if entity == ZoneEntity::Visual {
-            // `CSE_Visual::visual_read`, then the animations.
-            out.visual = r.string_z();
-            if version > 103 {
-                r.u8()?; // flags
-            }
-            out.startup_animation = r.string_z();
-            out.attack_animation = r.string_z();
         }
         Ok(())
     };
@@ -325,6 +395,8 @@ pub fn read_zone_spawn_state(
 /// (`CSE_ALifeLevelChanger`).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct LevelChangerState {
+    pub next_graph_id: u16,
+    pub next_node_id: u32,
     /// X-Ray space (metres).
     pub next_position: [f32; 3],
     /// X-Ray's angles (radians: pitch, yaw, roll).
@@ -333,6 +405,34 @@ pub struct LevelChangerState {
     pub level: String,
     /// The named point on it (`level_point_to_change`), if any.
     pub point: String,
+    pub silent_mode: bool,
+}
+
+/// `CSE_ALifeLevelChanger::STATE_Read` tail (after `CSE_ALifeSpaceRestrictor`).
+pub fn read_level_changer_tail(
+    r: &mut ByteReader,
+    version: u16,
+    out: &mut LevelChangerState,
+) -> Result<(), ReadError> {
+    if version < 34 {
+        r.u32()?;
+        r.u32()?;
+    } else {
+        out.next_graph_id = r.u16()?;
+        out.next_node_id = r.u32()?;
+        out.next_position = [r.f32()?, r.f32()?, r.f32()?];
+        out.next_angles = if version <= 53 {
+            [0.0, r.f32()?, 0.0]
+        } else {
+            [r.f32()?, r.f32()?, r.f32()?]
+        };
+    }
+    out.level = r.string_z();
+    out.point = r.string_z();
+    if version > 116 {
+        out.silent_mode = r.u8()? != 0;
+    }
+    Ok(())
 }
 
 /// `CSE_ALifeLevelChanger::STATE_Read` (xrServer_Objects_ALife.cpp), from a
@@ -344,23 +444,12 @@ pub fn read_level_changer_state(data: &[u8], version: u16) -> Option<LevelChange
     }
     let read = || -> Result<LevelChangerState, ShapeError> {
         let mut r = ByteReader::new(data);
-        // `CSE_ALifeSpaceRestrictor`: the object, its shapes and its restrictor type.
         read_alife_object_state(&mut r, version, &mut AlifeObjectState::default())?;
-        read_shapes(&mut r)?;
-        if version > 74 {
-            r.u8()?;
-        }
+        let mut shapes = Vec::new();
+        let mut restrictor_type = 0;
+        read_restrictor_state(&mut r, version, false, &mut shapes, &mut restrictor_type)?;
         let mut out = LevelChangerState::default();
-        r.u16()?; // the next game vertex
-        r.u32()?; // the next level vertex
-        out.next_position = [r.f32()?, r.f32()?, r.f32()?];
-        out.next_angles = if version <= 53 {
-            [0.0, r.f32()?, 0.0]
-        } else {
-            [r.f32()?, r.f32()?, r.f32()?]
-        };
-        out.level = r.string_z();
-        out.point = r.string_z();
+        read_level_changer_tail(&mut r, version, &mut out)?;
         Ok(out)
     };
     read().ok()
