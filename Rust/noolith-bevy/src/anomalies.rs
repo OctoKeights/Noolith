@@ -33,7 +33,8 @@
 //! Still to come: their particles (stage 8), which are most of what is seen
 //! of them; the blowout's wind; and the camera's effector.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 use std::sync::Arc;
 
 use avian3d::prelude::{ComputedMass, GravityScale, LinearVelocity, Position};
@@ -46,6 +47,9 @@ use noolith_data::conversion::converted_from;
 use noolith_data::game::anomaly::{
     Zone, ZoneArtefact, ZoneFrame, ZoneGravity, ZoneHit, ZoneKind, ZoneLift, ZoneLiftKind,
     ZoneObject, ZonePull,
+};
+use noolith_data::game::post_process::{
+    PostProcessAnimation, PostProcessEffectors, PostProcessInfo,
 };
 use noolith_data::light_animations::LightAnimationLibrary;
 use noolith_data::vfs::Vfs;
@@ -192,11 +196,30 @@ struct Done {
     animations: Vec<(Entity, String)>,
 }
 
+/// Anomaly post-process and blowout camera shake/wind rumble for the active frame.
+#[derive(Resource, Default, Clone)]
+pub struct AnomalyCameraFx {
+    pub post_process: Option<PostProcessInfo>,
+    pub shake_pitch: f32,
+    pub shake_roll: f32,
+}
+
+#[derive(Default)]
+struct ZonePpeState {
+    effectors: PostProcessEffectors,
+    cache: HashMap<String, Option<Rc<PostProcessAnimation>>>,
+    active: HashSet<i32>,
+    clock: f32,
+    explode_shake: f32,
+}
+
 pub struct AnomaliesPlugin;
 
 impl Plugin for AnomaliesPlugin {
     fn build(&self, app: &mut App) {
+        app.world_mut().insert_non_send(ZonePpeState::default());
         app.init_resource::<Anomalies>()
+            .init_resource::<AnomalyCameraFx>()
             .add_systems(
                 Update,
                 (set_up, gather, run, apply, throw_artefacts, animate)
@@ -207,9 +230,14 @@ impl Plugin for AnomaliesPlugin {
             )
             .add_systems(
                 OnExit(AppState::Playing),
-                |mut commands: Commands, mut anomalies: ResMut<Anomalies>| {
+                |mut commands: Commands,
+                 mut anomalies: ResMut<Anomalies>,
+                 mut cam_fx: ResMut<AnomalyCameraFx>,
+                 mut ppe_state: NonSendMut<ZonePpeState>| {
                     commands.remove_resource::<LevelZones>();
                     *anomalies = Anomalies::default();
+                    *cam_fx = AnomalyCameraFx::default();
+                    *ppe_state = ZonePpeState::default();
                 },
             );
     }
@@ -542,6 +570,8 @@ fn run(
     game: Option<NonSend<Game>>,
     scripts: Option<NonSend<Scripts>>,
     mut anomalies: ResMut<Anomalies>,
+    mut cam_fx: ResMut<AnomalyCameraFx>,
+    mut ppe_local: NonSendMut<ZonePpeState>,
     mut players: Query<&mut Player>,
     cameras: Query<&Transform, (With<Camera3d>, With<LevelPart>)>,
     mut zone_transforms: Query<&mut Transform, Without<Camera3d>>,
@@ -563,8 +593,15 @@ fn run(
         ..
     } = &mut *anomalies;
     if zones.is_empty() || dt <= 0.0 {
+        if zones.is_empty() {
+            *cam_fx = AnomalyCameraFx::default();
+            *ppe_local = ZonePpeState::default();
+        }
         return;
     }
+    ppe_local.clock += dt;
+    ppe_local.explode_shake = (ppe_local.explode_shake - dt * 1.8).max(0.0);
+    let mut max_wind = 0.0f32;
     let animations = animations.get_or_insert_with(|| {
         let bytes = std::fs::read(choice.game_dir.join("lanims.xr")).ok()?;
         let mut library = LightAnimationLibrary::default();
@@ -858,6 +895,86 @@ fn run(
             }
         }
 
+        // Zone post-process effector (`CZoneEffector`) and blowout wind/shake.
+        let cam_xray = camera.map(space::xray_position);
+        let ppe_file = &zone.settings().postprocess_file;
+        let ppe_id = 20_000 + zone_idx as i32;
+        if !ppe_file.is_empty() {
+            let factor = cam_xray.map_or(0.0, |c| zone.effector_factor(&c, 0.0));
+            if factor > 0.0 {
+                if !ppe_local.active.contains(&ppe_id) {
+                    let anim = ppe_local
+                        .cache
+                        .entry(ppe_file.clone())
+                        .or_insert_with(|| {
+                            let rel = ppe_file.replace('\\', "/");
+                            let path = if rel.starts_with("anims/") {
+                                choice.game_dir.join(&rel)
+                            } else {
+                                choice.game_dir.join("anims").join(&rel)
+                            };
+                            let bytes = std::fs::read(path).ok()?;
+                            let mut a = PostProcessAnimation::default();
+                            a.load(&bytes).then(|| Rc::new(a))
+                        })
+                        .clone();
+                    if anim.is_some() {
+                        ppe_local.effectors.add(ppe_id, anim, true);
+                        ppe_local.active.insert(ppe_id);
+                    }
+                }
+                ppe_local.effectors.set_current_factor(ppe_id, factor);
+            } else if ppe_local.active.remove(&ppe_id) {
+                ppe_local.effectors.stop(ppe_id, 2.0);
+            }
+        }
+        let wind_reach = (4.0 * zone.radius()).max(2.0);
+        if let Some(c_pos) = cam_xray {
+            let dx = c_pos[0] - centre[0];
+            let dy = c_pos[1] - centre[1];
+            let dz = c_pos[2] - centre[2];
+            let dist = (dx * dx + dy * dy + dz * dz).sqrt();
+            if dist < wind_reach {
+                let falloff = (1.0 - dist / wind_reach).clamp(0.0, 1.0);
+                if frame.blowout_light_started {
+                    ppe_local.explode_shake =
+                        ppe_local.explode_shake.max(falloff * falloff * 0.035);
+                }
+                if frame.wind > 0.0 {
+                    let w = frame.wind * zone.settings().wind_power * falloff;
+                    max_wind = max_wind.max(w);
+                    if let Some(p) = player.as_mut()
+                        && !p.rules.dead
+                        && dist > 0.1
+                    {
+                        let push = w * 1.5 * dt / dist;
+                        p.rules.velocity[0] += dx * push;
+                        p.rules.velocity[2] += dz * push;
+                    }
+                }
+            }
+        }
+        if frame.wind > 0.0 {
+            let w_power = frame.wind * zone.settings().wind_power;
+            for obj in &nearby {
+                if obj.id == ACTOR {
+                    continue;
+                }
+                let rx = obj.centre[0] - centre[0];
+                let rz = obj.centre[2] - centre[2];
+                let rlen = (rx * rx + rz * rz).sqrt();
+                if rlen > 0.05 && rlen < wind_reach {
+                    let falloff = (1.0 - rlen / wind_reach).clamp(0.0, 1.0);
+                    done.pulls.push(ZonePull {
+                        id: obj.id,
+                        direction: [rx / rlen, 0.15, rz / rlen],
+                        velocity: 0.0,
+                        impulse: w_power * falloff * 18.0 * dt,
+                    });
+                }
+            }
+        }
+
         // Its lights (`UpdateLights`), round the camera.
         let base = zone.position();
         let shown = camera
@@ -898,6 +1015,18 @@ fn run(
                 &mut lights,
             );
         }
+    }
+    let clock = ppe_local.clock;
+    let ppe_info = ppe_local.effectors.update(clock, dt).clone();
+    cam_fx.post_process = (!ppe_info.is_identity(1e-4)).then_some(ppe_info);
+    let shake_amp = ppe_local.explode_shake + max_wind * 0.004;
+    if shake_amp > 1e-5 {
+        let t = ppe_local.clock;
+        cam_fx.shake_pitch = (t * 31.0).sin() * shake_amp;
+        cam_fx.shake_roll = (t * 23.0).cos() * shake_amp * 0.8;
+    } else {
+        cam_fx.shake_pitch = 0.0;
+        cam_fx.shake_roll = 0.0;
     }
 }
 

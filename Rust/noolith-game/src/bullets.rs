@@ -20,7 +20,7 @@
 
 use noolith_data::game::combat::{Hit, random_int};
 use noolith_data::game::weapon::{BallisticsConfig, Bullet, Shot};
-use noolith_data::game_materials::GameMaterialLibrary;
+use noolith_data::game_materials::{GameMaterial, GameMaterialLibrary};
 
 use crate::surfaces::Surfaces;
 
@@ -73,6 +73,24 @@ pub trait Tracer {
     fn trace(&mut self, from: V3, to: V3, ignored: &[u64]) -> Option<Met>;
 }
 
+/// A visible tracer streak for a bullet in flight this frame (X-Ray space, m).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TracerSegment {
+    pub head: V3,
+    pub tail: V3,
+    pub width: f32,
+    pub color: [f32; 3],
+}
+
+/// A static surface bullet/blast mark (`WallmarksEngine`, X-Ray space, m).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Wallmark {
+    pub texture: String,
+    pub point: V3,
+    pub normal: V3,
+    pub size: f32,
+}
+
 /// A bullet met something: what the front end does about it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Struck {
@@ -87,6 +105,7 @@ pub struct Struck {
     /// The impact's particles and sound, where the materials have them.
     pub particles: Option<String>,
     pub sound: Option<String>,
+    pub wallmark: Option<Wallmark>,
     /// What it does to something alive: the hit its health takes.
     pub hit: Option<Hit>,
 }
@@ -101,6 +120,7 @@ struct Flight {
 #[derive(Default)]
 pub struct Flights {
     flights: Vec<Flight>,
+    tracers: Vec<TracerSegment>,
     /// The bullets' material in the library, once looked for.
     bullet_material: Option<Option<usize>>,
 }
@@ -129,20 +149,24 @@ fn pick(list: &[String]) -> Option<String> {
         .cloned()
 }
 
-/// The particles and the sound of a bullet on a surface: the pair of the
-/// bullet's material and the surface's (`CBulletManager::StaticObjectHit`,
+/// The particles, sound and wallmark texture of a bullet on a surface: the
+/// pair of the bullet's material and the surface's (`CBulletManager::StaticObjectHit`,
 /// `DynamicObjectHit`).
 fn impact(
     library: &GameMaterialLibrary,
     bullet: Option<usize>,
     surface: Option<usize>,
-) -> (Option<String>, Option<String>) {
+) -> (Option<String>, Option<String>, Option<String>) {
     let pair = bullet
         .zip(surface)
         .and_then(|(bullet, surface)| library.pair(bullet, surface));
     match pair {
-        Some(pair) => (pick(&pair.collide_particles), pick(&pair.collide_sounds)),
-        None => (None, None),
+        Some(pair) => (
+            pick(&pair.collide_particles),
+            pick(&pair.collide_sounds),
+            pick(&pair.collide_marks),
+        ),
+        None => (None, None, None),
     }
 }
 
@@ -165,9 +189,15 @@ impl Flights {
         self.flights.is_empty()
     }
 
+    /// Tracer segments active during the most recent [`Flights::step`].
+    pub fn tracers(&self) -> &[TracerSegment] {
+        &self.tracers
+    }
+
     /// The level is left: its bullets with it.
     pub fn clear(&mut self) {
         self.flights.clear();
+        self.tracers.clear();
         self.bullet_material = None;
     }
 
@@ -181,6 +211,7 @@ impl Flights {
         mut surfaces: Option<&mut Surfaces>,
     ) -> Vec<Struck> {
         let mut struck = Vec::new();
+        self.tracers.clear();
         if dt <= 0.0 || self.flights.is_empty() {
             return struck;
         }
@@ -190,6 +221,7 @@ impl Flights {
                 .and_then(Surfaces::library)
                 .and_then(|library| library.index_of(BULLET_MATERIAL))
         });
+        let tracers_out = &mut self.tracers;
         self.flights.retain_mut(|flight| {
             fly(
                 flight,
@@ -198,6 +230,7 @@ impl Flights {
                 surfaces.as_deref_mut(),
                 bullet_material,
                 &mut struck,
+                tracers_out,
             )
         });
         struck
@@ -214,6 +247,7 @@ fn fly(
     mut surfaces: Option<&mut Surfaces>,
     bullet_material: Option<usize>,
     struck: &mut Vec<Struck>,
+    tracers_out: &mut Vec<TracerSegment>,
 ) -> bool {
     let (flying, from, to) = flight.bullet.advance(dt);
     let stretch = length(sub(to, from));
@@ -225,6 +259,7 @@ fn fly(
     }
     let direction = sub(to, from).map(|d| d / stretch);
     let mut start = from;
+    let mut reached = to;
     for _ in 0..PASSES {
         let Some(met) = tracer.trace(start, to, &flight.ignored) else {
             break;
@@ -245,10 +280,22 @@ fn fly(
             None => None,
         };
         let material = surface.and_then(|index| surfaces.as_deref()?.material(index));
+        let suppress_wm = material.is_some_and(|m| m.flags & GameMaterial::SUPPRESS_WALLMARKS != 0);
         let hit = flight.bullet.hit_surface(&met.point, &met.normal, material);
-        let (particles, sound) = match surfaces.as_deref().and_then(Surfaces::library) {
+        let (particles, sound, mark_tex) = match surfaces.as_deref().and_then(Surfaces::library) {
             Some(library) if !hit.passed => impact(library, bullet_material, surface),
-            _ => (None, None),
+            _ => (None, None, None),
+        };
+        let wm_size = flight.bullet.shot().wallmark_size;
+        let wallmark = if met.level && met.creature.is_none() && !suppress_wm && wm_size > 0.0 {
+            mark_tex.map(|texture| Wallmark {
+                texture,
+                point: met.point,
+                normal: met.normal,
+                size: wm_size,
+            })
+        } else {
+            None
         };
         let creature_hit = met.creature.as_ref().map(|creature| {
             // Through a body once.
@@ -264,14 +311,35 @@ fn fly(
             impulse: hit.impulse.max(0.0) * IMPULSE_SCALE * 0.01,
             particles,
             sound,
+            wallmark,
             hit: creature_hit,
         });
         if !hit.passed {
+            reached = met.point;
             break;
         }
         // Bushes: through without a stop; the rest of this stretch goes on
         // past them.
         start = [0, 1, 2].map(|i| met.point[i] + direction[i] * PAST);
+    }
+    let shot = *flight.bullet.shot();
+    if shot.tracer {
+        let dist = length(sub(reached, shot.origin));
+        let gate = 1.4;
+        if dist > gate + 0.2 {
+            let cfg = flight.bullet.config();
+            let seg_len = (flight.bullet.speed() * 0.033)
+                .clamp(1.2, cfg.tracer_length_max.max(1.2))
+                .min(dist - gate);
+            let tail = [0, 1, 2].map(|i| reached[i] - direction[i] * seg_len);
+            let c_idx = shot.tracer_color.clamp(0, 5) as usize;
+            tracers_out.push(TracerSegment {
+                head: reached,
+                tail,
+                width: cfg.tracer_width.max(0.04),
+                color: cfg.tracer_colors[c_idx],
+            });
+        }
     }
     !flight.bullet.done()
 }
@@ -410,5 +478,25 @@ mod tests {
         assert!(flights.is_empty(), "still flying after {frames} frames");
         // 200 m at 550 m/s and slowing: more than a third of a second.
         assert!(frames > 20, "{frames}");
+    }
+
+    #[test]
+    fn tracer_shots_record_segments_even_on_first_frame_impact() {
+        let mut flights = Flights::default();
+        let mut s = shot();
+        s.tracer = true;
+        s.tracer_color = 2;
+        flights.fire(&[s], &BallisticsConfig::default(), None);
+        let mut wall = Wall {
+            z: 6.0,
+            asked: Vec::new(),
+        };
+        let struck = flights.step(1.0 / 30.0, &mut wall, None);
+        assert_eq!(struck.len(), 1);
+        assert!(flights.is_empty());
+        assert_eq!(flights.tracers().len(), 1);
+        let seg = flights.tracers()[0];
+        assert!((seg.head[2] - 6.0).abs() < 1e-3);
+        assert!(seg.tail[2] >= 1.4 - 1e-3 && seg.tail[2] < seg.head[2]);
     }
 }

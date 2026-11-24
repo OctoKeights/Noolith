@@ -531,6 +531,7 @@ pub fn follow_player(
     time: Res<Time>,
     shell: Res<Shell>,
     scripts: Option<NonSend<Scripts>>,
+    anomaly_fx: Option<Res<crate::anomalies::AnomalyCameraFx>>,
     mut players: Query<(&mut Player, &Transform), Without<Camera3d>>,
     mut cameras: ViewQuery,
 ) {
@@ -544,6 +545,12 @@ pub fn follow_player(
     let view = space::xray_direction(player.rules.view());
     for (mut transform, mut projection) in &mut cameras {
         *transform = Transform::from_translation(eyes).looking_to(view, Vec3::Y);
+        if let Some(fx) = anomaly_fx.as_deref()
+            && (fx.shake_pitch.abs() > 1e-6 || fx.shake_roll.abs() > 1e-6)
+        {
+            transform.rotation *=
+                Quat::from_euler(EulerRot::YXZ, 0.0, fx.shake_pitch, fx.shake_roll);
+        }
         let aspect = match &*projection {
             Projection::Perspective(perspective) => perspective.aspect_ratio,
             _ => 16.0 / 9.0,

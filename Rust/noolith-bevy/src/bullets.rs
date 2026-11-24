@@ -11,21 +11,30 @@
 //! particles (stage 8), and bullets hitting people, monsters and the player
 //! with them (stage 6).
 
+use std::collections::{HashMap, VecDeque};
+
 use avian3d::prelude::{
     Collider, ColliderOf, Forces, LinearVelocity, Mass, RigidBody, SpatialQuery,
     SpatialQueryFilter, WriteRigidBodyForces,
 };
+use bevy::asset::RenderAssetUsages;
+use bevy::camera::visibility::NoFrustumCulling;
 use bevy::ecs::system::SystemParam;
+use bevy::light::NotShadowCaster;
+use bevy::mesh::{Indices, PrimitiveTopology};
 use bevy::prelude::*;
 
 use noolith_data::game::combat::Hit;
 use noolith_data::game::grenade::{
     GrenadeParams, grenade_blast, grenade_fragments, grenade_velocity,
 };
-use noolith_game::bullets::{Creature, Flights, Met, Tracer};
+use noolith_data::ini::get_item;
+use noolith_data::texture::read_ntex;
+use noolith_game::bullets::{Creature, Flights, Met, Tracer, Wallmark};
+use noolith_game::materials::texture_key;
 
 use crate::game::{Game, GameFrame, WeaponFrame};
-use crate::level::{self, Rendering};
+use crate::level::{self, LevelPart, Rendering};
 use crate::loading::LevelChoice;
 use crate::models::{AnimatedModel, ModelAssets, RuntimeModels};
 use crate::particles::PlayParticles;
@@ -35,11 +44,24 @@ use crate::player::Player;
 use crate::scripts::Scripts;
 use crate::shell::Shell as GameShell;
 use crate::sound::{LevelSurfaces, PlaySound};
-use crate::{AppState, space};
+use crate::{AppState, space, textures};
 
-/// The bullets in flight in the level.
+const MAX_WALLMARKS: usize = 256;
+const WALLMARK_TTL_S: f32 = 120.0;
+
+/// The bullets in flight in the level, plus pooled tracer & wallmark visuals.
 #[derive(Resource, Default)]
-struct Bullets(Flights);
+struct Bullets {
+    flights: Flights,
+    pending_wallmarks: Vec<Wallmark>,
+    wallmarks: VecDeque<(Entity, f32)>,
+    wallmark_quad: Option<Handle<Mesh>>,
+    wallmark_materials: HashMap<String, Option<Handle<StandardMaterial>>>,
+    tracer_entity: Option<Entity>,
+    tracer_mesh: Option<Handle<Mesh>>,
+    tracer_material: Option<Handle<StandardMaterial>>,
+    roll_seed: u32,
+}
 
 /// Marker on a thrown bolt (`CMissile` without blast) so anomalous zones play
 /// `bolt_entrance_particles`.
@@ -66,13 +88,20 @@ impl Plugin for BulletsPlugin {
         app.init_resource::<Bullets>()
             .add_systems(
                 Update,
-                (fire, throw_missiles, detonate_missiles, fly)
+                (
+                    fire,
+                    throw_missiles,
+                    detonate_missiles,
+                    fly,
+                    draw_tracers_and_wallmarks,
+                )
                     .chain()
                     .after(GameFrame)
                     .run_if(in_state(AppState::Playing)),
             )
             .add_systems(OnExit(AppState::Playing), |mut bullets: ResMut<Bullets>| {
-                bullets.0.clear();
+                bullets.flights.clear();
+                *bullets = Bullets::default();
             });
     }
 }
@@ -90,7 +119,9 @@ fn fire(
     let ballistics = game.player.ballistics();
     let player_bits = players.single().ok().map(Entity::to_bits);
     if !frame.0.shots.is_empty() {
-        bullets.0.fire(&frame.0.shots, ballistics, player_bits);
+        bullets
+            .flights
+            .fire(&frame.0.shots, ballistics, player_bits);
     }
     if let Some(scripts) = scripts {
         scripts.engine.set_external_ballistics(true);
@@ -99,7 +130,7 @@ fn fire(
                 .as_ref()
                 .and_then(|p| p.walker_entity(shooter_id))
                 .map(Entity::to_bits);
-            bullets.0.fire(&[shot], ballistics, shooter);
+            bullets.flights.fire(&[shot], ballistics, shooter);
         }
     }
 }
@@ -448,7 +479,52 @@ fn detonate_missiles(
             && let Some(game) = &game
         {
             let frags = grenade_fragments(params, &det_xray, missile.who, missile.weapon);
-            bullets.0.fire(&frags, game.player.ballistics(), None);
+            bullets.flights.fire(&frags, game.player.ballistics(), None);
+        }
+        if let Some(game) = &game {
+            let ini = game.player.system_ini();
+            let wm_sec = if params.wallmark_section.is_empty() {
+                "explosion_marks"
+            } else {
+                params.wallmark_section.as_str()
+            };
+            if let Some(marks) = ini.read_string(wm_sec, "wallmarks") {
+                let tex = get_item(marks, 0, ',');
+                let size = ini
+                    .read_string(wm_sec, "size")
+                    .map_or(0.6, |t| noolith_data::text::atof(t) as f32)
+                    .max(0.15);
+                let max_dist = ini
+                    .read_string(wm_sec, "dist")
+                    .map_or(0.8, |t| noolith_data::text::atof(t) as f32)
+                    .max(0.6);
+                let filter =
+                    SpatialQueryFilter::default().with_excluded_entities(missile.parts.clone());
+                for ray_dir in [
+                    Vec3::NEG_Y,
+                    Vec3::new(0.7, -0.7, 0.0),
+                    Vec3::new(-0.7, -0.7, 0.0),
+                    Vec3::new(0.0, -0.7, 0.7),
+                    Vec3::new(0.0, -0.7, -0.7),
+                ] {
+                    let Ok(dir) = Dir3::new(ray_dir) else {
+                        continue;
+                    };
+                    if let Some(hit) = query.cast_ray(det_bevy, dir, max_dist, true, &filter) {
+                        let body = colliders.get(hit.entity).map_or(hit.entity, |of| of.body);
+                        if kinds.get(body) == Ok(&RigidBody::Static) && !tex.is_empty() {
+                            let pt = det_bevy + *dir * hit.distance;
+                            bullets.pending_wallmarks.push(Wallmark {
+                                texture: tex.clone(),
+                                point: space::xray_position(pt),
+                                normal: space::to_xray_direction(hit.normal),
+                                size,
+                            });
+                            break;
+                        }
+                    }
+                }
+            }
         }
     }
 }
@@ -608,13 +684,16 @@ fn fly(
     mut particles: MessageWriter<PlayParticles>,
     mut hurts: MessageWriter<Hurt>,
 ) {
-    if bullets.0.is_empty() {
+    if bullets.flights.is_empty() {
         return;
     }
     let core = scripts.as_deref().map(|s| s.engine.core());
     let surfaces = level.as_mut().map(|level| level.surfaces());
-    let struck = bullets.0.step(time.delta_secs(), &mut rays, surfaces);
+    let struck = bullets.flights.step(time.delta_secs(), &mut rays, surfaces);
     for hit in struck {
+        if let Some(wm) = hit.wallmark.clone() {
+            bullets.pending_wallmarks.push(wm);
+        }
         let point = space::xray_direction(hit.point);
         if hit.impulse > 0.0
             && let Some(body) = Entity::try_from_bits(hit.body)
@@ -664,6 +743,238 @@ fn fly(
             hit.sound.as_deref().unwrap_or("no sound"),
             hit.particles.as_deref().unwrap_or("no particles")
         );
+    }
+}
+
+fn load_fx_image(
+    game_dir: &std::path::Path,
+    name: &str,
+    images: &mut Assets<Image>,
+) -> Option<Handle<Image>> {
+    let key = texture_key(name)?;
+    let path = game_dir.join("textures").join(format!("{key}.ntex"));
+    let bytes = std::fs::read(path).ok()?;
+    let ntex = read_ntex(&bytes).ok()?;
+    let img = textures::image(ntex)?;
+    Some(images.add(img))
+}
+
+/// Updates the pooled additive bullet-tracer mesh and spawns bounded surface
+/// wallmarks (`CBulletManager::Render` + `WallmarksEngine`).
+#[allow(clippy::too_many_arguments)]
+fn draw_tracers_and_wallmarks(
+    mut commands: Commands,
+    time: Res<Time>,
+    choice: Option<Res<LevelChoice>>,
+    mut bullets: ResMut<Bullets>,
+    cameras: Query<&GlobalTransform, (With<Camera3d>, With<LevelPart>)>,
+    mut visibilities: Query<&mut Visibility>,
+    meshes: Option<ResMut<Assets<Mesh>>>,
+    materials: Option<ResMut<Assets<StandardMaterial>>>,
+    images: Option<ResMut<Assets<Image>>>,
+) {
+    let dt = time.delta_secs();
+    for (_, ttl) in &mut bullets.wallmarks {
+        *ttl -= dt;
+    }
+    while bullets
+        .wallmarks
+        .front()
+        .is_some_and(|(_, ttl)| *ttl <= 0.0)
+    {
+        if let Some((ent, _)) = bullets.wallmarks.pop_front() {
+            commands.entity(ent).try_despawn();
+        }
+    }
+    let (Some(mut meshes), Some(mut materials), Some(mut images)) = (meshes, materials, images)
+    else {
+        bullets.pending_wallmarks.clear();
+        return;
+    };
+    let game_dir = choice.as_deref().map(|c| c.game_dir.as_path());
+
+    // 1. Spawn queued bullet & blast wallmarks onto static world geometry.
+    if !bullets.pending_wallmarks.is_empty() {
+        let quad = bullets
+            .wallmark_quad
+            .get_or_insert_with(|| {
+                let mut m = Mesh::from(Rectangle::new(1.0, 1.0));
+                m.enable_raytracing = false;
+                meshes.add(m)
+            })
+            .clone();
+        let pending = std::mem::take(&mut bullets.pending_wallmarks);
+        for wm in pending {
+            let Some(dir_path) = game_dir else {
+                continue;
+            };
+            let mat = bullets
+                .wallmark_materials
+                .entry(wm.texture.clone())
+                .or_insert_with(|| {
+                    let img = load_fx_image(dir_path, &wm.texture, &mut images)?;
+                    Some(materials.add(StandardMaterial {
+                        base_color_texture: Some(img),
+                        alpha_mode: AlphaMode::Blend,
+                        perceptual_roughness: 1.0,
+                        reflectance: 0.0,
+                        depth_bias: 16.0,
+                        ..default()
+                    }))
+                })
+                .clone();
+            let Some(mat) = mat else {
+                continue;
+            };
+            let normal = space::xray_direction(wm.normal).normalize_or_zero();
+            if normal == Vec3::ZERO {
+                continue;
+            }
+            bullets.roll_seed = bullets
+                .roll_seed
+                .wrapping_mul(1_664_525)
+                .wrapping_add(1_013_904_223);
+            let roll = (bullets.roll_seed as f32 / u32::MAX as f32) * std::f32::consts::TAU;
+            let pos = space::from_xray_position(wm.point) + normal * 0.004;
+            let rot = Quat::from_rotation_arc(Vec3::Z, normal) * Quat::from_rotation_z(roll);
+            let side = (wm.size * 2.0).clamp(0.04, 2.5);
+            while bullets.wallmarks.len() >= MAX_WALLMARKS {
+                if let Some((old, _)) = bullets.wallmarks.pop_front() {
+                    commands.entity(old).try_despawn();
+                }
+            }
+            let ent = commands
+                .spawn((
+                    Mesh3d(quad.clone()),
+                    MeshMaterial3d(mat),
+                    Transform {
+                        translation: pos,
+                        rotation: rot,
+                        scale: Vec3::new(side, side, 1.0),
+                    },
+                    NotShadowCaster,
+                    DespawnOnExit(AppState::Playing),
+                ))
+                .id();
+            bullets.wallmarks.push_back((ent, WALLMARK_TTL_S));
+        }
+    }
+
+    // 2. Update dynamic ribbon mesh for active bullet tracers.
+    let segs = bullets.flights.tracers();
+    if segs.is_empty() {
+        if let Some(ent) = bullets.tracer_entity
+            && let Ok(mut vis) = visibilities.get_mut(ent)
+        {
+            *vis = Visibility::Hidden;
+        }
+        return;
+    }
+    let cam_pos = cameras
+        .iter()
+        .next()
+        .map_or(Vec3::ZERO, GlobalTransform::translation);
+    let mut positions: Vec<[f32; 3]> = Vec::with_capacity(segs.len() * 4);
+    let mut normals: Vec<[f32; 3]> = Vec::with_capacity(segs.len() * 4);
+    let mut uvs: Vec<[f32; 2]> = Vec::with_capacity(segs.len() * 4);
+    let mut colors: Vec<[f32; 4]> = Vec::with_capacity(segs.len() * 4);
+    let mut indices: Vec<u32> = Vec::with_capacity(segs.len() * 6);
+    for seg in segs {
+        let head = space::from_xray_position(seg.head);
+        let tail = space::from_xray_position(seg.tail);
+        let axis = (head - tail).normalize_or_zero();
+        if axis == Vec3::ZERO {
+            continue;
+        }
+        let view_vec = (cam_pos - head).normalize_or_zero();
+        let side = axis
+            .cross(if view_vec == Vec3::ZERO {
+                Vec3::Y
+            } else {
+                view_vec
+            })
+            .try_normalize()
+            .unwrap_or(Vec3::X)
+            * (seg.width * 0.5);
+        let base = positions.len() as u32;
+        positions.extend([
+            (tail - side).to_array(),
+            (tail + side).to_array(),
+            (head + side).to_array(),
+            (head - side).to_array(),
+        ]);
+        normals.extend([[0.0, 1.0, 0.0]; 4]);
+        uvs.extend([[0.0, 1.0], [1.0, 1.0], [1.0, 0.0], [0.0, 0.0]]);
+        let hdr = [
+            seg.color[0] * 3.0,
+            seg.color[1] * 3.0,
+            seg.color[2] * 3.0,
+            1.0,
+        ];
+        let tail_col = [
+            seg.color[0] * 0.4,
+            seg.color[1] * 0.4,
+            seg.color[2] * 0.4,
+            0.0,
+        ];
+        colors.extend([tail_col, tail_col, hdr, hdr]);
+        indices.extend([base, base + 1, base + 2, base, base + 2, base + 3]);
+    }
+    if positions.is_empty() {
+        return;
+    }
+    let mesh_handle = bullets
+        .tracer_mesh
+        .get_or_insert_with(|| {
+            let mut m = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::all());
+            m.enable_raytracing = false;
+            meshes.add(m)
+        })
+        .clone();
+    if let Some(mut mesh) = meshes.get_mut(&mesh_handle) {
+        mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, positions);
+        mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, normals);
+        mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, uvs);
+        mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, colors);
+        mesh.insert_indices(Indices::U32(indices));
+    }
+    let mat_handle = bullets
+        .tracer_material
+        .get_or_insert_with(|| {
+            let tex = game_dir.and_then(|d| {
+                load_fx_image(d, "fx\\fx_tracer_weapons", &mut images)
+                    .or_else(|| load_fx_image(d, "fx\\fx_tracer", &mut images))
+            });
+            materials.add(StandardMaterial {
+                base_color: Color::WHITE,
+                base_color_texture: tex,
+                unlit: true,
+                alpha_mode: AlphaMode::Add,
+                cull_mode: None,
+                ..default()
+            })
+        })
+        .clone();
+    match bullets.tracer_entity {
+        Some(ent) => {
+            if let Ok(mut vis) = visibilities.get_mut(ent) {
+                *vis = Visibility::Visible;
+            }
+        }
+        None => {
+            let ent = commands
+                .spawn((
+                    Mesh3d(mesh_handle),
+                    MeshMaterial3d(mat_handle),
+                    Transform::IDENTITY,
+                    Visibility::Visible,
+                    NotShadowCaster,
+                    NoFrustumCulling,
+                    DespawnOnExit(AppState::Playing),
+                ))
+                .id();
+            bullets.tracer_entity = Some(ent);
+        }
     }
 }
 
@@ -754,7 +1065,7 @@ mod tests {
         let (mut app, _, crate_) = world();
         shoot(&mut app, 0.0);
         assert!(
-            app.world().resource::<Bullets>().0.is_empty(),
+            app.world().resource::<Bullets>().flights.is_empty(),
             "the wall stopped it"
         );
         let speed = app.world().get::<LinearVelocity>(crate_).expect("the box");
@@ -827,7 +1138,7 @@ mod tests {
             .health;
         // Fire an NPC shot (not from player entity) along +Z from origin.
         let ballistics = *app.world().non_send::<Game>().player.ballistics();
-        app.world_mut().resource_mut::<Bullets>().0.fire(
+        app.world_mut().resource_mut::<Bullets>().flights.fire(
             &[Shot {
                 origin: [0.0, 1.2, 0.0],
                 direction: [0.0, 0.0, 1.0],

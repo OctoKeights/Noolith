@@ -269,6 +269,7 @@ pub struct BallisticsConfig {
     pub tracer_width: f32,
     pub tracer_length_max: f32,
     pub tracer_length_min: f32,
+    pub tracer_colors: [[f32; 3]; 6],
     /// `bullet_velocity_time_factor`.
     pub time_factor: f32,
     /// Shadow of Chernobyl's materials: shoot factors say how much of a bullet gets
@@ -290,6 +291,14 @@ impl Default for BallisticsConfig {
             tracer_width: 0.08,
             tracer_length_max: 225.0,
             tracer_length_min: 0.0,
+            tracer_colors: [
+                [1.0, 0.72, 0.25],
+                [1.0, 1.0, 1.0],
+                [1.0, 0.25, 0.2],
+                [0.3, 1.0, 0.35],
+                [0.3, 0.55, 1.0],
+                [0.9, 0.35, 1.0],
+            ],
             time_factor: 1.0,
             shadow_of_chernobyl: false,
         }
@@ -316,6 +325,11 @@ impl BallisticsConfig {
         self.tracer_length_max = read_float(ini, s, "tracer_length_max", self.tracer_length_max);
         self.tracer_length_min = read_float(ini, s, "tracer_length_min", self.tracer_length_min);
         self.time_factor = read_float(ini, s, "bullet_velocity_time_factor", self.time_factor);
+        if ini.section_exist("tracers_color_table") {
+            for (idx, rgb) in self.tracer_colors.iter_mut().enumerate() {
+                read_vec3(ini, "tracers_color_table", &format!("color_{idx}"), rgb);
+            }
+        }
     }
 }
 
@@ -2181,6 +2195,10 @@ impl Bullet {
 
     pub fn shot(&self) -> &Shot {
         &self.shot
+    }
+
+    pub fn config(&self) -> &BallisticsConfig {
+        &self.config
     }
 
     /// `trajectory_position`: a parabola slowed by the air until the air has taken

@@ -432,19 +432,46 @@ fn play_particles(
 /// The level's camera.
 type LevelCamera = (With<Camera3d>, With<LevelPart>);
 
-/// A frame of the scripts' effectors: their sum over the level's camera, or
-/// nothing while there are none.
+fn combine_post_process(a: &PostProcessInfo, b: &PostProcessInfo) -> PostProcessInfo {
+    let mut out = a.clone();
+    for i in 0..3 {
+        out.color_base[i] = (a.color_base[i] + b.color_base[i] - 0.5).clamp(0.0, 2.0);
+        out.color_add[i] = (a.color_add[i] + b.color_add[i]).clamp(-1.0, 1.0);
+        out.color_gray[i] = 0.5 * (a.color_gray[i] + b.color_gray[i]);
+    }
+    out.gray = (a.gray + b.gray).clamp(0.0, 1.0);
+    out.blur = (a.blur + b.blur).clamp(0.0, 1.0);
+    out.duality_h += b.duality_h;
+    out.duality_v += b.duality_v;
+    out.noise_intensity = a.noise_intensity.max(b.noise_intensity);
+    out.noise_grain = a.noise_grain.max(b.noise_grain);
+    out.noise_fps = a.noise_fps.max(b.noise_fps);
+    out
+}
+
+/// A frame of the scripts' and anomalies' effectors: their sum over the level's
+/// camera, or nothing while there are none.
 fn post_process(
     mut commands: Commands,
     time: Res<Time>,
     scripts: Option<NonSend<Scripts>>,
+    anomaly_fx: Option<Res<crate::anomalies::AnomalyCameraFx>>,
     cameras: Query<(Entity, Option<&ScriptPost>), LevelCamera>,
     mut shown: Local<bool>,
 ) {
     let Ok((camera, on)) = cameras.single() else {
         return;
     };
-    let info = scripts.map(|scripts| scripts.engine.update_post_effectors(time.delta_secs()));
+    let script_info = scripts
+        .map(|scripts| scripts.engine.update_post_effectors(time.delta_secs()))
+        .filter(|info| !info.is_identity(1e-4));
+    let anom_info = anomaly_fx.and_then(|fx| fx.post_process.clone());
+    let info = match (&script_info, &anom_info) {
+        (Some(a), Some(b)) => Some(combine_post_process(a, b)),
+        (Some(a), None) => Some(a.clone()),
+        (None, Some(b)) => Some(b.clone()),
+        (None, None) => None,
+    };
     match info.filter(|info| !info.is_identity(1e-4)) {
         Some(info) => {
             if !*shown {
