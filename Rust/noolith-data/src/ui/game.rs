@@ -794,7 +794,7 @@ impl GameUi {
                     .bound_item()
                     .is_some_and(|bound| Rc::ptr_eq(bound, &item))
             })?;
-            if !actor.weapon.zoomed() {
+            if !actor.weapon.zoomed() || actor.weapon.gl_mode() {
                 return None;
             }
             let addons = item.borrow().addons;

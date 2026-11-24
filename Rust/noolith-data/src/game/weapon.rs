@@ -201,6 +201,8 @@ pub struct CartridgeParams {
     pub explosive: bool,
     pub magnetic_beam: bool,
     pub four_to_one_tracer: bool,
+    /// `fake_grenade_name` on launcher ammo (`ammo_vog-25` -> `wpn_fake_missile`).
+    pub fake_grenade_name: String,
 }
 
 impl Default for CartridgeParams {
@@ -223,6 +225,7 @@ impl Default for CartridgeParams {
             explosive: false,
             magnetic_beam: false,
             four_to_one_tracer: false,
+            fake_grenade_name: String::new(),
         }
     }
 }
@@ -250,6 +253,7 @@ impl CartridgeParams {
         self.magnetic_beam = read_bool(ini, s, "magnetic_beam_shot", false);
         self.four_to_one_tracer = read_bool(ini, s, "4to1_tracer", false);
         self.explosive = read_bool(ini, s, "explosive", false);
+        self.fake_grenade_name = read_text(ini, s, "fake_grenade_name");
     }
 }
 
@@ -461,6 +465,13 @@ pub struct WeaponParams {
     pub silencer_status: i32,
     pub grenade_launcher_status: i32,
     pub scopes: Vec<WeaponScope>,
+    pub silencer_name: String,
+    pub grenade_launcher_name: String,
+    pub grenade_classes: Vec<String>,
+    pub grenade_vel: f32,
+    pub grenade_flame_particles: String,
+    pub fire_point2: [f32; 3],
+    pub rocket_class: String,
 
     // What the front end shows and plays.
     /// "snd_shoot", "snd_empty", "snd_reload", "snd_draw", "snd_holster", ...
@@ -542,6 +553,13 @@ impl Default for WeaponParams {
             silencer_status: 0,
             grenade_launcher_status: 0,
             scopes: Vec::new(),
+            silencer_name: String::new(),
+            grenade_launcher_name: String::new(),
+            grenade_classes: Vec::new(),
+            grenade_vel: 32.0,
+            grenade_flame_particles: String::new(),
+            fire_point2: [0.0; 3],
+            rocket_class: String::new(),
             sounds: BTreeMap::new(),
             flame_particles: String::new(),
             smoke_particles: String::new(),
@@ -593,6 +611,7 @@ impl WeaponParams {
         self.load_shooting(ini, s);
         self.load_weapon(ini, s);
         self.load_scopes(ini, s);
+        self.load_launcher(ini, s);
         self.load_aim(ini, s);
         self.load_recoil(ini, s);
         self.load_magazined(ini, s);
@@ -720,6 +739,51 @@ impl WeaponParams {
                 });
             }
         }
+    }
+
+    /// `CWeaponMagazinedWGrenade::Load` and `CRocketLauncher`: silencer and
+    /// under-barrel / dedicated grenade launcher settings.
+    fn load_launcher(&mut self, ini: &Ini, s: &str) {
+        self.silencer_name = read_text(ini, s, "silencer_name");
+        self.grenade_launcher_name = read_text(ini, s, "grenade_launcher_name");
+        self.grenade_classes.clear();
+        if let Some(grenades) = ini.read_string(s, "grenade_class") {
+            for i in 0..item_count(grenades, ',') {
+                let item = get_item(grenades, i, ',');
+                if !item.is_empty() {
+                    self.grenade_classes.push(item);
+                }
+            }
+        }
+        self.grenade_flame_particles = read_text(ini, s, "grenade_flame_particles");
+        if self.grenade_flame_particles.is_empty() {
+            self.grenade_flame_particles = self.flame_particles.clone();
+        }
+        self.fire_point2 = self.fire_point;
+        read_vec3(ini, s, "fire_point2", &mut self.fire_point2);
+        self.rocket_class = read_text(ini, s, "rocket_class");
+        let own_vel = read_float(ini, s, "grenade_vel", 0.0);
+        let addon_vel = if !self.grenade_launcher_name.is_empty() {
+            read_float(ini, &self.grenade_launcher_name, "grenade_vel", 0.0)
+        } else {
+            0.0
+        };
+        let launch_vel = read_float(ini, s, "launch_speed", 0.0);
+        self.grenade_vel = if own_vel > 0.0 {
+            own_vel
+        } else if addon_vel > 0.0 {
+            addon_vel
+        } else if launch_vel > 0.0 {
+            launch_vel
+        } else {
+            32.0
+        };
+    }
+
+    pub fn has_grenade_launcher(&self, addons: u8) -> bool {
+        (self.grenade_launcher_status == 1
+            || (self.grenade_launcher_status == 2 && addons & 2 != 0))
+            && !self.grenade_classes.is_empty()
     }
 
     /// `CWeapon::Load`: tracers, crosshair inertia, the PDM dispersion factors and
@@ -865,6 +929,15 @@ impl WeaponParams {
     /// `CWeaponMagazinedWGrenade::UpdateGrenadeVisibility`), which shows when one
     /// is loaded: never yet, as the launchers don't fire.
     pub fn hud_addon_bones(&self, ini: &Ini, addons: u8) -> [(String, bool); 4] {
+        self.hud_addon_bones_with_grenade(ini, addons, false)
+    }
+
+    pub fn hud_addon_bones_with_grenade(
+        &self,
+        ini: &Ini,
+        addons: u8,
+        grenade_loaded: bool,
+    ) -> [(String, bool); 4] {
         let shown = |status: i32, flag: u8| status == 1 || (status == 2 && addons & flag != 0);
         let bone = |key: &str, default: &str| {
             ini.read_string(&self.hud_section, key)
@@ -881,7 +954,10 @@ impl WeaponParams {
                 bone("launcher_bone", "wpn_launcher"),
                 shown(self.grenade_launcher_status, 2),
             ),
-            ("grenade".to_string(), false),
+            (
+                "grenade".to_string(),
+                shown(self.grenade_launcher_status, 2) && grenade_loaded,
+            ),
         ]
     }
 
@@ -1238,14 +1314,29 @@ pub enum WeaponState {
     Empty,
 }
 
+/// A grenade or rocket launched by a weapon (`CWeaponMagazinedWGrenade`,
+/// `CWeaponRG6`, `CWeaponRPG7`).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct LaunchedGrenade {
+    pub missile_section: String,
+    pub ammo_section: String,
+    pub origin: [f32; 3],
+    pub velocity: [f32; 3],
+    pub who: u32,
+    pub weapon: u32,
+}
+
 /// What a frame did, for the front end (sounds, flashes, shells, the hands'
 /// motions).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct WeaponFrame {
     pub shots: Vec<Shot>,
+    pub launched_grenades: Vec<LaunchedGrenade>,
     /// `snd_shoot`, once per shot fired this frame (`shot_count`).
     pub shot_sound: bool,
     pub shot_count: i32,
+    pub gl_shot_count: i32,
+    pub switched_gl: bool,
     /// `snd_empty`.
     pub empty_click: bool,
     /// True when it jammed this frame.
@@ -1368,6 +1459,7 @@ pub struct Weapon {
     /// The knife's blow lands a little after the swing starts.
     knife_strike_in: f32,
     knife_second: bool,
+    gl_switch_pending: bool,
 }
 
 impl Default for Weapon {
@@ -1397,6 +1489,7 @@ impl Default for Weapon {
             current_disp: 0.0,
             knife_strike_in: -1.0,
             knife_second: false,
+            gl_switch_pending: false,
         }
     }
 }
@@ -1432,6 +1525,7 @@ impl Weapon {
         self.shot_num = 0;
         self.shot_timer = 0.0;
         self.knife_strike_in = -1.0;
+        self.gl_switch_pending = false;
         self.fire_mode_index = 0;
         self.queue_size = -1;
         if let Some(params) = &self.params {
@@ -1525,6 +1619,37 @@ impl Weapon {
 
     pub fn zoomed(&self) -> bool {
         self.zoomed
+    }
+
+    /// True when an under-barrel grenade launcher is attached and switched on.
+    pub fn gl_mode(&self) -> bool {
+        let (Some(params), Some(item)) = (&self.params, &self.item) else {
+            return false;
+        };
+        let item = item.borrow();
+        item.gl_mode && params.has_grenade_launcher(item.addons)
+    }
+
+    /// `CWeaponMagazinedWGrenade::PerformSwitchGL` (`kWPN_FUNC`).
+    pub fn toggle_gl_mode(&mut self) -> bool {
+        let (Some(params), Some(item)) = (&self.params, &self.item) else {
+            return false;
+        };
+        if self.state != WeaponState::Idle && self.state != WeaponState::Misfire {
+            return false;
+        }
+        let mut i = item.borrow_mut();
+        if !params.has_grenade_launcher(i.addons) {
+            i.gl_mode = false;
+            return false;
+        }
+        i.gl_mode = !i.gl_mode;
+        drop(i);
+        self.zoomed = false;
+        self.trigger_down = false;
+        self.single_shot_pending = false;
+        self.gl_switch_pending = true;
+        true
     }
 
     /// A misfire clears with a reload. The front end's reload calls this when it's
@@ -1633,33 +1758,50 @@ impl Weapon {
             && (self.last_shot_time < -999.0
                 || ctx.time - self.last_shot_time >= params.time_to_aim);
         self.last_shot_time = ctx.time;
-        for _ in 0..pellets {
-            frame.shots.push(Shot {
+        let missile_sect = c
+            .map(|c| c.fake_grenade_name.as_str())
+            .filter(|s| !s.is_empty())
+            .unwrap_or(params.rocket_class.as_str());
+        if !missile_sect.is_empty() && !params.knife {
+            let dir = random_direction(&trace.direction, dispersion);
+            let ammo_sec = c.map_or_else(String::new, |c| c.section.clone());
+            frame.launched_grenades.push(LaunchedGrenade {
+                missile_section: missile_sect.to_string(),
+                ammo_section: ammo_sec,
                 origin: trace.origin,
-                direction: random_direction(&trace.direction, dispersion),
-                speed: params.bullet_speed,
-                power: trace.power * c.map_or(1.0, |c| c.k_hit),
-                impulse: trace.impulse * c.map_or(1.0, |c| c.k_impulse),
-                max_distance: params.fire_distance * c.map_or(1.0, |c| c.k_dist),
-                armor_piercing: c.map_or(1e-4, |c| c.k_ap),
-                pierce: c.map_or(1.0, |c| c.k_pierce),
-                air_resistance: c.map_or(1.0, |c| c.k_air_res) * params.air_resistance_factor,
-                kind: trace.kind,
-                tracer: c.is_some_and(|c| {
-                    c.tracer
-                        && params.has_tracers
-                        && (!c.four_to_one_tracer || self.shot_num % 5 == 0)
-                }),
-                ricochet: c.is_some_and(|c| c.ricochet),
-                explosive: c.is_some_and(|c| c.explosive),
-                magnetic_beam: c.is_some_and(|c| c.magnetic_beam),
-                aim_bullet,
-                wallmark_size: c.map_or(0.05, |c| c.wallmark_size),
-                tracer_color: c.map_or(0, |c| c.tracer_color),
-                shot_number: self.shot_num,
+                velocity: dir.map(|d| d * params.grenade_vel),
                 who: ctx.who,
                 weapon: ctx.weapon_id,
             });
+        } else {
+            for _ in 0..pellets {
+                frame.shots.push(Shot {
+                    origin: trace.origin,
+                    direction: random_direction(&trace.direction, dispersion),
+                    speed: params.bullet_speed,
+                    power: trace.power * c.map_or(1.0, |c| c.k_hit),
+                    impulse: trace.impulse * c.map_or(1.0, |c| c.k_impulse),
+                    max_distance: params.fire_distance * c.map_or(1.0, |c| c.k_dist),
+                    armor_piercing: c.map_or(1e-4, |c| c.k_ap),
+                    pierce: c.map_or(1.0, |c| c.k_pierce),
+                    air_resistance: c.map_or(1.0, |c| c.k_air_res) * params.air_resistance_factor,
+                    kind: trace.kind,
+                    tracer: c.is_some_and(|c| {
+                        c.tracer
+                            && params.has_tracers
+                            && (!c.four_to_one_tracer || self.shot_num % 5 == 0)
+                    }),
+                    ricochet: c.is_some_and(|c| c.ricochet),
+                    explosive: c.is_some_and(|c| c.explosive),
+                    magnetic_beam: c.is_some_and(|c| c.magnetic_beam),
+                    aim_bullet,
+                    wallmark_size: c.map_or(0.05, |c| c.wallmark_size),
+                    tracer_color: c.map_or(0, |c| c.tracer_color),
+                    shot_number: self.shot_num,
+                    who: ctx.who,
+                    weapon: ctx.weapon_id,
+                });
+            }
         }
         // `ChangeCondition(-deterioration * impair)`: queue shots wear the weapon a
         // little more.
@@ -1685,6 +1827,13 @@ impl Weapon {
         let params = &*params;
         let mut item = item.borrow_mut();
         let item = &mut *item;
+        if self.gl_switch_pending {
+            self.gl_switch_pending = false;
+            frame.switched_gl = true;
+        }
+        if item.gl_mode && !params.has_grenade_launcher(item.addons) {
+            item.gl_mode = false;
+        }
 
         let target = self.dispersion_of(item.ammo_type, item.condition, ctx.owner_accuracy);
         self.update_dispersion(dt, target);
@@ -1696,11 +1845,74 @@ impl Weapon {
 
         if params.knife {
             self.update_knife(dt, params, item, ctx, &mut frame);
+        } else if item.gl_mode {
+            let shooting = self.update_grenade_launcher(dt, params, item, ctx, &mut frame);
+            self.recoil.update(dt, shooting);
         } else {
             let shooting = self.update_gun(dt, params, item, ctx, &mut frame);
             self.recoil.update(dt, shooting);
         }
         frame
+    }
+
+    fn update_grenade_launcher(
+        &mut self,
+        dt: f32,
+        params: &WeaponParams,
+        item: &mut crate::game::actor::Item,
+        ctx: &FireContext,
+        frame: &mut WeaponFrame,
+    ) -> bool {
+        if self.shot_timer > 0.0 {
+            self.shot_timer -= dt;
+        }
+        if !self.single_shot_pending || !ctx.ready {
+            if self.state == WeaponState::Fire && self.shot_timer <= 0.0 {
+                self.state = WeaponState::Idle;
+            }
+            self.single_shot_pending = self.single_shot_pending && ctx.ready;
+            return false;
+        }
+        if self.shot_timer > 0.0 {
+            return false;
+        }
+        self.single_shot_pending = false;
+        if item.grenade_ammo <= 0 {
+            frame.empty_click = true;
+            frame.want_reload = true;
+            self.state = WeaponState::Idle;
+            return false;
+        }
+        item.grenade_ammo -= 1;
+        self.state = WeaponState::Fire;
+        self.shot_timer = params.one_shot_time.max(0.5);
+        let g_idx = item
+            .grenade_type
+            .clamp(0, params.grenade_classes.len() as i32 - 1) as usize;
+        let ammo_sec = params.grenade_classes[g_idx].clone();
+        let missile_sec = self
+            .catalogue
+            .as_ref()
+            .and_then(|cat| cat.ini())
+            .map(|ini| cartridge_of(ini, &ammo_sec))
+            .map(|c| c.fake_grenade_name.clone())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "wpn_fake_missile".to_string());
+        frame.launched_grenades.push(LaunchedGrenade {
+            missile_section: missile_sec,
+            ammo_section: ammo_sec,
+            origin: ctx.origin,
+            velocity: ctx.direction.map(|d| d * params.grenade_vel),
+            who: ctx.who,
+            weapon: ctx.weapon_id,
+        });
+        frame.gl_shot_count += 1;
+        self.recoil.shot(1, true);
+        if item.grenade_ammo <= 0 {
+            frame.magazine_empty = true;
+            frame.want_reload = true;
+        }
+        true
     }
 
     /// The knife's frame: an attack is a swing, and its blow lands a little after
@@ -2487,5 +2699,42 @@ mod tests {
             h.kind == HitType::FireWound && h.bone == "bip01_spine" && h.armor_piercing == 0.45,
             "the hit it makes"
         );
+    }
+
+    #[test]
+    fn under_barrel_grenade_launcher_fires_vog25() {
+        let ini = Rc::new(Ini::parse(
+            concat!(
+                "[ammo_545]\nbox_size = 30\nk_hit = 1\n",
+                "[ammo_vog-25]\nbox_size = 1\nfake_grenade_name = wpn_fake_missile\n",
+                "[wpn_addon_grenade_launcher]\ngrenade_vel = 32\n",
+                "[wpn_ak74]\nclass = WP_AK74\nrpm = 600\nammo_mag_size = 30\nammo_class = ammo_545\n",
+                "grenade_launcher_status = 2\ngrenade_launcher_name = wpn_addon_grenade_launcher\n",
+                "grenade_class = ammo_vog-25\nhit_power = 0.5\n",
+            ),
+            "",
+            &crate::ini::NoFiles,
+        ));
+        let cat = Rc::new(ItemCatalogue::new(Some(ini.clone())));
+        let params = WeaponParams::get(&ini, "wpn_ak74").expect("ak74");
+        assert_eq!(params.grenade_vel, 32.0);
+        let item = Rc::new(RefCell::new(crate::game::actor::Item {
+            id: 1,
+            section: "wpn_ak74".to_string(),
+            info: cat.get("wpn_ak74"),
+            ammo: 30,
+            addons: 2,
+            grenade_ammo: 1,
+            ..Default::default()
+        }));
+        let mut w = Weapon::default();
+        w.bind(Some(item.clone()), Some(params), Some(cat));
+        assert!(w.toggle_gl_mode() && w.gl_mode());
+        w.set_trigger(true);
+        let f = w.update(0.02, &FireContext::default());
+        assert!(f.switched_gl && f.gl_shot_count == 1 && f.launched_grenades.len() == 1);
+        assert_eq!(f.launched_grenades[0].missile_section, "wpn_fake_missile");
+        assert_eq!(f.launched_grenades[0].velocity, [0.0, 0.0, 32.0]);
+        assert_eq!(item.borrow().grenade_ammo, 0);
     }
 }

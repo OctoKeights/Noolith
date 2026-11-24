@@ -60,6 +60,10 @@ pub struct Item {
     /// A weapon's attached addons (`CSE_ALifeItemWeapon`'s flags: 1 scope, 2
     /// grenade launcher and 4 silencer).
     pub addons: u8,
+    pub grenade_ammo: i32,
+    pub grenade_type: i32,
+    pub gl_mode: bool,
+    pub scope_section: String,
     /// Installed technician upgrades (`CSE_ALifeInventoryItem::m_upgrades`).
     pub upgrades: Vec<String>,
     pub place: Place,
@@ -78,6 +82,10 @@ impl Default for Item {
             ammo_type: 0,
             portions: 1,
             addons: 0,
+            grenade_ammo: 0,
+            grenade_type: 0,
+            gl_mode: false,
+            scope_section: String::new(),
             upgrades: Vec::new(),
             place: Place::Ruck,
             slot: NO_SLOT,
@@ -1451,10 +1459,10 @@ impl Actor {
     }
 
     fn weapon_info(item: &ItemRef) -> Option<Rc<ItemInfo>> {
-        item.borrow()
-            .info
-            .clone()
-            .filter(|info| info.kind == ItemKind::Weapon && !info.ammo_classes.is_empty())
+        item.borrow().info.clone().filter(|info| {
+            info.kind == ItemKind::Weapon
+                && (!info.ammo_classes.is_empty() || !info.grenade_classes.is_empty())
+        })
     }
 
     /// kWPN_RELOAD: starts reloading the weapon in hand when it has room and
@@ -1470,6 +1478,21 @@ impl Actor {
         let Some(info) = Self::weapon_info(&w) else {
             return false;
         };
+        if w.borrow().gl_mode {
+            if w.borrow().grenade_ammo >= 1 {
+                return false;
+            }
+            let have_grenade = info
+                .grenade_classes
+                .iter()
+                .any(|g| self.inventory.ammo_count(g) > 0);
+            if !have_grenade {
+                return false;
+            }
+            self.reload_pending = true;
+            self.raise(&w, "reload");
+            return true;
+        }
         // Room in the magazine (or jammed), and ammo of a kind it takes.
         let jammed = self
             .weapon
@@ -1678,6 +1701,14 @@ impl Actor {
             "wpn_reload" => {
                 self.start_reload();
             }
+            "wpn_func" => {
+                if !self.reload_pending {
+                    self.weapon.toggle_gl_mode();
+                }
+            }
+            "wpn_next" => {
+                self.cycle_ammo_type();
+            }
             "wpn_firemode_next" => {
                 self.weapon.next_fire_mode();
             }
@@ -1740,6 +1771,32 @@ impl Actor {
         let Some(info) = Self::weapon_info(gun) else {
             return false;
         };
+        if gun.borrow().gl_mode && !info.grenade_classes.is_empty() {
+            if gun.borrow().grenade_ammo >= 1 {
+                return false;
+            }
+            let classes = &info.grenade_classes;
+            let mut kind = gun.borrow().grenade_type.clamp(0, classes.len() as i32 - 1);
+            if self.inventory.ammo_count(&classes[kind as usize]) == 0 {
+                for (i, class) in classes.iter().enumerate() {
+                    if self.inventory.ammo_count(class) > 0 {
+                        kind = i as i32;
+                        break;
+                    }
+                }
+            }
+            let got = self.inventory.take_ammo(&classes[kind as usize], 1);
+            if got <= 0 {
+                return false;
+            }
+            gun.borrow_mut().grenade_type = kind;
+            gun.borrow_mut().grenade_ammo += got;
+            self.raise(gun, "reload");
+            return true;
+        }
+        if info.ammo_classes.is_empty() {
+            return false;
+        }
         let room = info.mag_size.wrapping_sub(gun.borrow().ammo);
         if room <= 0 {
             return false;
@@ -1751,7 +1808,7 @@ impl Actor {
                 if self.inventory.ammo_count(class) > 0 {
                     // Another type: what's in the magazine comes out first.
                     if gun.borrow().ammo > 0 {
-                        self.unload(Some(gun));
+                        self.unload_magazine(gun, &info);
                     }
                     kind = i as i32;
                     break;
@@ -1769,14 +1826,10 @@ impl Actor {
         true
     }
 
-    /// Unloads a weapon's magazine into ammo boxes.
-    pub fn unload(&mut self, gun: Option<&ItemRef>) -> bool {
-        let Some(gun) = gun else {
+    fn unload_magazine(&mut self, gun: &ItemRef, info: &ItemInfo) -> bool {
+        if info.ammo_classes.is_empty() {
             return false;
-        };
-        let Some(info) = Self::weapon_info(gun) else {
-            return false;
-        };
+        }
         let (ammo, ammo_type) = (gun.borrow().ammo, gun.borrow().ammo_type);
         if ammo <= 0 {
             return false;
@@ -1785,6 +1838,172 @@ impl Actor {
         self.inventory
             .add_ammo(&info.ammo_classes[kind as usize], ammo);
         gun.borrow_mut().ammo = 0;
+        true
+    }
+
+    fn unload_grenade(&mut self, gun: &ItemRef, info: &ItemInfo) -> bool {
+        if info.grenade_classes.is_empty() {
+            return false;
+        }
+        let (ammo, g_type) = (gun.borrow().grenade_ammo, gun.borrow().grenade_type);
+        if ammo <= 0 {
+            return false;
+        }
+        let kind = g_type.clamp(0, info.grenade_classes.len() as i32 - 1);
+        self.inventory
+            .add_ammo(&info.grenade_classes[kind as usize], ammo);
+        gun.borrow_mut().grenade_ammo = 0;
+        true
+    }
+
+    /// Unloads a weapon's magazine (and/or under-barrel grenade) into ammo boxes.
+    pub fn unload(&mut self, gun: Option<&ItemRef>) -> bool {
+        let Some(gun) = gun else {
+            return false;
+        };
+        let Some(info) = Self::weapon_info(gun) else {
+            return false;
+        };
+        let mag = self.unload_magazine(gun, &info);
+        let gl = self.unload_grenade(gun, &info);
+        mag || gl
+    }
+
+    /// `kWPN_NEXT`: switches to the next carried ammo or grenade type and reloads.
+    pub fn cycle_ammo_type(&mut self) -> bool {
+        if self.reload_pending {
+            return false;
+        }
+        let Some(gun) = self.active_item() else {
+            return false;
+        };
+        let Some(info) = Self::weapon_info(&gun) else {
+            return false;
+        };
+        let gl = gun.borrow().gl_mode;
+        let classes = if gl {
+            &info.grenade_classes
+        } else {
+            &info.ammo_classes
+        };
+        if classes.len() < 2 {
+            return false;
+        }
+        let cur = if gl {
+            gun.borrow().grenade_type
+        } else {
+            gun.borrow().ammo_type
+        }
+        .clamp(0, classes.len() as i32 - 1) as usize;
+        for step in 1..classes.len() {
+            let next = (cur + step) % classes.len();
+            if self.inventory.ammo_count(&classes[next]) > 0 {
+                if gl {
+                    self.unload_grenade(&gun, &info);
+                    gun.borrow_mut().grenade_type = next as i32;
+                } else {
+                    self.unload_magazine(&gun, &info);
+                    gun.borrow_mut().ammo_type = next as i32;
+                }
+                return self.start_reload();
+            }
+        }
+        false
+    }
+
+    /// Returns the addon flag (`1` scope, `2` launcher, `4` silencer) if `addon`
+    /// can be mounted onto `weapon` (`CWeapon::CanAttach`).
+    pub fn addon_flag_for(&self, weapon: &ItemRef, addon: &ItemRef) -> Option<u8> {
+        let ini = self.the_catalogue()?.ini().cloned()?;
+        let (w_sec, cur_addons) = {
+            let w = weapon.borrow();
+            (w.section.clone(), w.addons)
+        };
+        let params = WeaponParams::get(&ini, &w_sec)?;
+        let a_sec = addon.borrow().section.clone();
+        if params.scope_status == 2
+            && cur_addons & 1 == 0
+            && params.scopes.iter().any(|s| s.item == a_sec)
+        {
+            return Some(1);
+        }
+        if params.grenade_launcher_status == 2
+            && cur_addons & 2 == 0
+            && params.grenade_launcher_name == a_sec
+        {
+            return Some(2);
+        }
+        if params.silencer_status == 2 && cur_addons & 4 == 0 && params.silencer_name == a_sec {
+            return Some(4);
+        }
+        None
+    }
+
+    /// Mounts `addon` onto `weapon`, consuming the addon item from inventory.
+    pub fn attach_addon(&mut self, weapon: &ItemRef, addon: &ItemRef) -> bool {
+        let Some(flag) = self.addon_flag_for(weapon, addon) else {
+            return false;
+        };
+        let a_sec = addon.borrow().section.clone();
+        {
+            let mut w = weapon.borrow_mut();
+            w.addons |= flag;
+            if flag == 1 {
+                w.scope_section = a_sec;
+            }
+        }
+        self.inventory.remove(addon);
+        true
+    }
+
+    /// Detaches an addon (`1` scope, `2` launcher, `4` silencer) from `weapon`
+    /// back into the actor's backpack.
+    pub fn detach_addon(&mut self, weapon: &ItemRef, flag: u8) -> bool {
+        let Some(ini) = self.the_catalogue().and_then(|c| c.ini().cloned()) else {
+            return false;
+        };
+        let (w_sec, addons, scope_sec) = {
+            let w = weapon.borrow();
+            (w.section.clone(), w.addons, w.scope_section.clone())
+        };
+        if addons & flag == 0 {
+            return false;
+        }
+        let Some(params) = WeaponParams::get(&ini, &w_sec) else {
+            return false;
+        };
+        let spawn_sec = match flag {
+            1 if params.scope_status == 2 => {
+                if !scope_sec.is_empty() {
+                    scope_sec
+                } else {
+                    params
+                        .scopes
+                        .first()
+                        .map_or_else(String::new, |s| s.item.clone())
+                }
+            }
+            2 if params.grenade_launcher_status == 2 => params.grenade_launcher_name.clone(),
+            4 if params.silencer_status == 2 => params.silencer_name.clone(),
+            _ => String::new(),
+        };
+        if spawn_sec.is_empty() {
+            return false;
+        }
+        if flag == 2 {
+            if let Some(info) = Self::weapon_info(weapon) {
+                self.unload_grenade(weapon, &info);
+            }
+            weapon.borrow_mut().gl_mode = false;
+        }
+        {
+            let mut w = weapon.borrow_mut();
+            w.addons &= !flag;
+            if flag == 1 {
+                w.scope_section.clear();
+            }
+        }
+        self.inventory.add(&spawn_sec, true);
         true
     }
 
@@ -1838,11 +2057,24 @@ impl Actor {
         let mut first = true;
         for i in self.inventory.all() {
             let i = i.borrow();
-            let addons_part = if i.addons != 0 {
+            let mut addons_part = if i.addons != 0 {
                 format!(", \"addons\": {}", i.addons)
             } else {
                 String::new()
             };
+            if i.grenade_ammo != 0 {
+                addons_part += &format!(", \"grenadeAmmo\": {}", i.grenade_ammo);
+            }
+            if i.grenade_type != 0 {
+                addons_part += &format!(", \"grenadeType\": {}", i.grenade_type);
+            }
+            if i.gl_mode {
+                addons_part += ", \"glMode\": true";
+            }
+            if !i.scope_section.is_empty() {
+                addons_part +=
+                    &format!(", \"scopeSection\": \"{}\"", json_escape(&i.scope_section));
+            }
             let upgrades_part = if !i.upgrades.is_empty() {
                 let mut u_str = String::from(", \"upgrades\": [");
                 for (ui, up) in i.upgrades.iter().enumerate() {
@@ -1952,6 +2184,11 @@ impl Actor {
                     i.ammo_type = f64_to_i32(v.number_or("ammoType", 0.0));
                     i.portions = f64_to_i32(v.number_or("portions", f64::from(i.portions)));
                     i.addons = f64_to_i32(v.number_or("addons", f64::from(i.addons))) as u8;
+                    i.grenade_ammo = f64_to_i32(v.number_or("grenadeAmmo", 0.0));
+                    i.grenade_type = f64_to_i32(v.number_or("grenadeType", 0.0));
+                    i.gl_mode =
+                        matches!(v.find("glMode").map(|m| &m.value), Some(Json::Bool(true)));
+                    i.scope_section = v.string_or("scopeSection", "");
                     if let Some(Json::Array(ups)) = v.find("upgrades").map(|u| &u.value) {
                         i.upgrades = ups
                             .iter()

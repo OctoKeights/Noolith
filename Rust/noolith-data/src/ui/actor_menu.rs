@@ -1805,7 +1805,13 @@ fn on_item_drop(this: &dyn Window, cell: &Wnd, target: &Wnd) {
         d.dirty.set(true);
         return;
     }
-    if from == to && to != BAG_LIST {
+    if from == to && to != BAG_LIST && info.kind != ItemKind::Addon {
+        return;
+    }
+    if info.kind == ItemKind::Addon
+        && matches!(to, BAG_LIST | PISTOL_LIST | AUTOMATIC_LIST)
+        && try_drop_addon_on_list(this, &actor, &item, target, cursor)
+    {
         return;
     }
     match to {
@@ -1851,6 +1857,50 @@ fn on_item_drop(this: &dyn Window, cell: &Wnd, target: &Wnd) {
         }
         _ => {}
     }
+}
+
+fn try_drop_addon_on_list(
+    this: &dyn Window,
+    actor: &ActorRef,
+    addon: &ItemRef,
+    target: &Wnd,
+    cursor: Vec2,
+) -> bool {
+    let d = menu(this);
+    for idx in 0..target.items_count() {
+        let Some(w_cell) = target.get_item_idx(idx) else {
+            continue;
+        };
+        if !w_cell.get_absolute_rect().contains_point(&cursor) {
+            continue;
+        }
+        if let Some(weapon) = cell_game_item(&*w_cell)
+            && actor.borrow_mut().attach_addon(&weapon, addon)
+        {
+            play_action_sound(this, "attach");
+            d.dirty.set(true);
+            return true;
+        }
+    }
+    false
+}
+
+fn try_attach_addon_to_slot_weapons(this: &dyn Window, actor: &ActorRef, addon: &ItemRef) -> bool {
+    let d = menu(this);
+    let slots = [actor.borrow().active_slot, INV_SLOT_3, INV_SLOT_2];
+    for slot in slots {
+        let weapon = (slot != NO_SLOT)
+            .then(|| actor.borrow().inventory.item_from_slot(slot))
+            .flatten();
+        if let Some(weapon) = weapon
+            && actor.borrow_mut().attach_addon(&weapon, addon)
+        {
+            play_action_sound(this, "attach");
+            d.dirty.set(true);
+            return true;
+        }
+    }
+    false
 }
 
 fn on_item_db_click(this: &dyn Window, cell: &dyn Window) {
@@ -1907,6 +1957,8 @@ fn on_item_db_click(this: &dyn Window, cell: &dyn Window) {
         // artefacts go to the belt.
         if info.kind == ItemKind::Eatable {
             use_item(this, &item);
+        } else if info.kind == ItemKind::Addon {
+            try_attach_addon_to_slot_weapons(this, &actor, &item);
         } else if info.slot != NO_SLOT {
             to_slot(this, &item, info.slot);
         } else if info.belt {
@@ -1980,8 +2032,15 @@ fn show_properties(this: &dyn Window, cell: &dyn Window) {
             properties.add_property("st_move_to_bag", msg::INVENTORY_TO_BAG_ACTION, 0);
         }
     }
-    if info.kind == ItemKind::Weapon && item.borrow().ammo > 0 {
-        properties.add_property("st_unload_magazine", msg::INVENTORY_UNLOAD_MAGAZINE, 0);
+    if info.kind == ItemKind::Addon {
+        add_addon_attach_properties(&actor, &item, &properties);
+    }
+    if info.kind == ItemKind::Weapon {
+        let (ammo, g_ammo) = (item.borrow().ammo, item.borrow().grenade_ammo);
+        if ammo > 0 || g_ammo > 0 {
+            properties.add_property("st_unload_magazine", msg::INVENTORY_UNLOAD_MAGAZINE, 0);
+        }
+        add_weapon_detach_properties(&actor, &item, &properties);
     }
     if info.kind == ItemKind::Eatable {
         let s = info.section.as_str();
@@ -2006,6 +2065,55 @@ fn show_properties(this: &dyn Window, cell: &dyn Window) {
     play_action_sound(this, "properties");
     let cursor = with_ui(|ui| ui.cursor).unwrap_or_default();
     properties.show_properties_at(&this.get_absolute_rect(), cursor);
+}
+
+fn add_addon_attach_properties(actor: &ActorRef, addon: &ItemRef, properties: &Wnd) {
+    for slot in [INV_SLOT_3, INV_SLOT_2] {
+        let weapon = actor.borrow().inventory.item_from_slot(slot);
+        let Some(weapon) = weapon else { continue };
+        let Some(flag) = actor.borrow().addon_flag_for(&weapon, addon) else {
+            continue;
+        };
+        let label = match (flag, slot) {
+            (1, _) => "st_attach_scope_to_rifle",
+            (2, _) => "st_attach_gl_to_rifle",
+            (_, INV_SLOT_2) => "st_attach_silencer_to_pistol",
+            _ => "st_attach_silencer_to_rifle",
+        };
+        properties.add_property(label, msg::INVENTORY_ATTACH_ADDON, slot as usize);
+    }
+}
+
+fn add_weapon_detach_properties(actor: &ActorRef, weapon: &ItemRef, properties: &Wnd) {
+    let Some(ini) = actor
+        .borrow()
+        .inventory
+        .catalogue()
+        .and_then(|c| c.ini().cloned())
+    else {
+        return;
+    };
+    let (sec, addons) = (weapon.borrow().section.clone(), weapon.borrow().addons);
+    let Some(params) = crate::game::weapon::WeaponParams::get(&ini, &sec) else {
+        return;
+    };
+    if params.scope_status == 2 && addons & 1 != 0 {
+        properties.add_property("st_detach_scope", msg::INVENTORY_DETACH_SCOPE_ADDON, 0);
+    }
+    if params.grenade_launcher_status == 2 && addons & 2 != 0 {
+        properties.add_property(
+            "st_detach_gl",
+            msg::INVENTORY_DETACH_GRENADE_LAUNCHER_ADDON,
+            0,
+        );
+    }
+    if params.silencer_status == 2 && addons & 4 != 0 {
+        properties.add_property(
+            "st_detach_silencer",
+            msg::INVENTORY_DETACH_SILENCER_ADDON,
+            0,
+        );
+    }
 }
 
 fn on_property(this: &dyn Window) {
@@ -2040,6 +2148,30 @@ fn on_property(this: &dyn Window) {
         }
         msg::INVENTORY_DROP_ACTION => drop_item(this, &item, properties.clicked_data() != 0),
         msg::INVENTORY_UNLOAD_MAGAZINE if actor.borrow_mut().unload(Some(&item)) => {
+            play_action_sound(this, "detach");
+            d.dirty.set(true);
+        }
+        msg::INVENTORY_ATTACH_ADDON => {
+            let slot = properties.clicked_data() as i32;
+            let weapon = actor.borrow().inventory.item_from_slot(slot);
+            if let Some(weapon) = weapon
+                && actor.borrow_mut().attach_addon(&weapon, &item)
+            {
+                play_action_sound(this, "attach");
+                d.dirty.set(true);
+            }
+        }
+        msg::INVENTORY_DETACH_SCOPE_ADDON if actor.borrow_mut().detach_addon(&item, 1) => {
+            play_action_sound(this, "detach");
+            d.dirty.set(true);
+        }
+        msg::INVENTORY_DETACH_GRENADE_LAUNCHER_ADDON
+            if actor.borrow_mut().detach_addon(&item, 2) =>
+        {
+            play_action_sound(this, "detach");
+            d.dirty.set(true);
+        }
+        msg::INVENTORY_DETACH_SILENCER_ADDON if actor.borrow_mut().detach_addon(&item, 4) => {
             play_action_sound(this, "detach");
             d.dirty.set(true);
         }

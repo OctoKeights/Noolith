@@ -231,7 +231,7 @@ impl Core {
         // supplies, something picked up).
         let all = player.borrow().inventory.all();
         for item in all {
-            let (item_id, section, condition, rounds, ammo_type, addons, upgrades) = {
+            let (item_id, section, condition, rounds, ammo_type, addons, g_rounds, upgrades) = {
                 let i = item.borrow();
                 (
                     i.id,
@@ -240,6 +240,7 @@ impl Core {
                     i.ammo,
                     i.ammo_type,
                     i.addons,
+                    i.grenade_ammo,
                     i.upgrades.clone(),
                 )
             };
@@ -277,6 +278,7 @@ impl Core {
                     o.ammo_elapsed = rounds.max(0) as u16;
                     o.ammo_type = ammo_type.max(0) as u8;
                     o.addon_flags = addons;
+                    o.grenades_elapsed = g_rounds.max(0) as u8;
                 }
                 if o.kind.is(Kind::Ammo) {
                     o.ammo_left = rounds.max(0) as u16;
@@ -315,6 +317,7 @@ impl Core {
                     o.ammo_elapsed = i.ammo.max(0) as u16;
                     o.ammo_type = i.ammo_type.max(0) as u8;
                     o.addon_flags = i.addons;
+                    o.grenades_elapsed = i.grenade_ammo.max(0) as u8;
                 }
                 if o.kind.is(Kind::Ammo) {
                     o.ammo_left = i.ammo.max(0) as u16;
@@ -365,6 +368,7 @@ impl Core {
                 if o.kind.is(Kind::Weapon) {
                     i.ammo = i32::from(o.ammo_elapsed);
                     i.addons = o.addon_flags;
+                    i.grenade_ammo = i32::from(o.grenades_elapsed);
                 }
                 if o.kind.is(Kind::Ammo) && o.ammo_left > 0 {
                     i.ammo = i32::from(o.ammo_left);

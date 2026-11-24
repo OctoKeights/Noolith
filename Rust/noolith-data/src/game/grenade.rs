@@ -77,6 +77,7 @@ pub struct GrenadeParams {
     pub light_range: f32,
     pub light_time: f32,
     pub wallmark_size: f32,
+    pub wallmark_section: String,
 }
 
 impl Default for GrenadeParams {
@@ -104,13 +105,47 @@ impl Default for GrenadeParams {
             light_range: 0.0,
             light_time: 0.0,
             wallmark_size: 0.0,
+            wallmark_section: String::new(),
         }
     }
 }
 
 impl GrenadeParams {
-    /// Reads a grenade section. Returns `None` if the section has no throw settings
-    /// (it isn't a grenade).
+    fn load_explosive(system: &Ini, section: &str, out: &mut GrenadeParams) {
+        out.blast = grenade_float(system, section, "blast", 0.0);
+        out.blast_radius = grenade_float(system, section, "blast_r", 0.0);
+        out.blast_impulse = grenade_float(system, section, "blast_impulse", 0.0);
+        out.frags = f32_to_i32(grenade_float(system, section, "frags", 0.0));
+        out.frags_radius = grenade_float(system, section, "frags_r", 0.0);
+        out.frag_hit = grenade_float(system, section, "frag_hit", 0.0);
+        out.frag_impulse = grenade_float(system, section, "frag_hit_impulse", 0.0);
+        out.fragment_speed = grenade_float(system, section, "fragment_speed", 0.0);
+        if let Some(kind) = system.read_string(section, "hit_type_blast") {
+            out.blast_type = hit_type_from_name(kind);
+        }
+        if let Some(kind) = system.read_string(section, "hit_type_frag") {
+            out.frag_type = hit_type_from_name(kind);
+        }
+        out.up_throw_factor = grenade_float(system, section, "up_throw_factor", 0.0);
+        out.wallmark_size = grenade_float(system, section, "wm_size", 0.0);
+        if let Some(wm) = system.read_string(section, "wallmark_section") {
+            out.wallmark_section = wm.trim().to_string();
+        }
+        if let Some(particles) = system.read_string(section, "explode_particles") {
+            out.explode_particles = particles.to_string();
+        }
+        if let Some(sound) = system.read_string(section, "snd_explode") {
+            out.explode_sound = get_item(sound, 0, ',');
+        }
+        if let Some(color) = system.read_string(section, "light_color") {
+            scan_three(color, &mut out.light_color);
+        }
+        out.light_range = grenade_float(system, section, "light_range", 0.0);
+        out.light_time = grenade_float(system, section, "light_time", 0.0);
+    }
+
+    /// Reads a hand grenade or bolt section. Returns `None` if the section has no
+    /// throw settings.
     pub fn load(system: &Ini, section: &str) -> Option<GrenadeParams> {
         if !system.line_exist(section, "force_min") || !system.line_exist(section, "destroy_time") {
             return None;
@@ -124,35 +159,32 @@ impl GrenadeParams {
                 grenade_float(system, section, "destroy_time", 2500.0),
                 0.0,
             )),
-            blast: grenade_float(system, section, "blast", 0.0),
-            blast_radius: grenade_float(system, section, "blast_r", 0.0),
-            blast_impulse: grenade_float(system, section, "blast_impulse", 0.0),
-            frags: f32_to_i32(grenade_float(system, section, "frags", 0.0)),
-            frags_radius: grenade_float(system, section, "frags_r", 0.0),
-            frag_hit: grenade_float(system, section, "frag_hit", 0.0),
-            frag_impulse: grenade_float(system, section, "frag_hit_impulse", 0.0),
-            fragment_speed: grenade_float(system, section, "fragment_speed", 0.0),
             ..GrenadeParams::default()
         };
-        if let Some(kind) = system.read_string(section, "hit_type_blast") {
-            out.blast_type = hit_type_from_name(kind);
+        Self::load_explosive(system, section, &mut out);
+        Some(out)
+    }
+
+    /// Reads a launched grenade or rocket section (`[wpn_fake_missile]`,
+    /// `[wpn_fake_missile2]`, `[wpn_rpg7_missile]`).
+    pub fn load_missile(system: &Ini, section: &str) -> Option<GrenadeParams> {
+        if !system.section_exist(section)
+            || (!system.line_exist(section, "blast") && !system.line_exist(section, "frags"))
+        {
+            return None;
         }
-        if let Some(kind) = system.read_string(section, "hit_type_frag") {
-            out.frag_type = hit_type_from_name(kind);
-        }
-        out.up_throw_factor = grenade_float(system, section, "up_throw_factor", 0.0);
-        out.wallmark_size = grenade_float(system, section, "wm_size", 0.0);
-        if let Some(particles) = system.read_string(section, "explode_particles") {
-            out.explode_particles = particles.to_string();
-        }
-        if let Some(sound) = system.read_string(section, "snd_explode") {
-            out.explode_sound = get_item(sound, 0, ',');
-        }
-        if let Some(color) = system.read_string(section, "light_color") {
-            scan_three(color, &mut out.light_color);
-        }
-        out.light_range = grenade_float(system, section, "light_range", 0.0);
-        out.light_time = grenade_float(system, section, "light_time", 0.0);
+        let mut out = GrenadeParams {
+            force_min: 0.0,
+            force_const: 0.0,
+            force_max: 0.0,
+            force_grow_speed: 0.0,
+            destroy_time_ms: f32_to_u32(max_f32(
+                grenade_float(system, section, "force_explode_time", 10_000.0),
+                50.0,
+            )),
+            ..GrenadeParams::default()
+        };
+        Self::load_explosive(system, section, &mut out);
         Some(out)
     }
 }
@@ -471,5 +503,17 @@ mod tests {
         c = [9.0; 3];
         scan_three("x", &mut c);
         assert_eq!(c, [9.0; 3]);
+
+        let missile_ini = Ini::parse(
+            "[wpn_fake_missile]\nblast = 3.0\nblast_r = 4.0\nblast_impulse = 100\nfrags = 10\nfrags_r = 10\nfrag_hit = 0.5\nfragment_speed = 100\nforce_explode_time = 10000\nwallmark_section = explosion_marks\n",
+            "",
+            &crate::ini::NoFiles,
+        );
+        let vog = GrenadeParams::load_missile(&missile_ini, "wpn_fake_missile").expect("missile");
+        assert_eq!(
+            (vog.blast, vog.blast_radius, vog.frags, vog.destroy_time_ms),
+            (3.0, 4.0, 10, 10_000)
+        );
+        assert_eq!(vog.wallmark_section, "explosion_marks");
     }
 }

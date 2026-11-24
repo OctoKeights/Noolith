@@ -108,9 +108,11 @@ pub struct WeaponSoundPlay {
 pub struct WeaponFrameOut {
     pub sounds: Vec<WeaponSoundPlay>,
     pub shots: Vec<Shot>,
+    pub launched_grenades: Vec<noolith_data::game::weapon::LaunchedGrenade>,
     /// True when a shot was fired (not a knife's blow): the flash, smoke and shell
     /// below.
     pub shot: bool,
+    pub gl_shot: bool,
     pub flame_particles: String,
     pub smoke_particles: String,
     pub shell_particles: String,
@@ -453,7 +455,19 @@ impl PlayerGame {
         };
         let knife = params.as_ref().is_some_and(|p| p.knife);
         if frame.shot_count > 0 && !knife {
-            add_sound(&mut out, &params, "snd_shoot", frame.shot_count);
+            let silencer = actor.borrow().active_item().is_some_and(|i| {
+                params.as_ref().is_some_and(|p| {
+                    p.silencer_status == 1 || (p.silencer_status == 2 && i.borrow().addons & 4 != 0)
+                })
+            });
+            if !(silencer && add_sound(&mut out, &params, "snd_silncer_shot", frame.shot_count)) {
+                add_sound(&mut out, &params, "snd_shoot", frame.shot_count);
+            }
+        }
+        if frame.gl_shot_count > 0
+            && !add_sound(&mut out, &params, "snd_shoot_grenade", frame.gl_shot_count)
+        {
+            add_sound(&mut out, &params, "snd_shoot", frame.gl_shot_count);
         }
         if frame.swing {
             add_sound(&mut out, &params, "snd_shoot", 1);
@@ -500,10 +514,18 @@ impl PlayerGame {
                         add_sound(&mut out, &params, "snd_holster", 1);
                     }
                     HudState::Reloading => {
+                        let gl_mode = active.as_ref().is_some_and(|item| item.borrow().gl_mode);
                         let empty = active.as_ref().is_some_and(|item| item.borrow().ammo == 0);
-                        if !(empty && add_sound(&mut out, &params, "snd_reload_empty", 1)) {
+                        if gl_mode {
+                            if !add_sound(&mut out, &params, "snd_reload_grenade", 1) {
+                                add_sound(&mut out, &params, "snd_reload", 1);
+                            }
+                        } else if !(empty && add_sound(&mut out, &params, "snd_reload_empty", 1)) {
                             add_sound(&mut out, &params, "snd_reload", 1);
                         }
+                    }
+                    HudState::Switching => {
+                        add_sound(&mut out, &params, "snd_switch", 1);
                     }
                     _ => {}
                 }
@@ -512,11 +534,24 @@ impl PlayerGame {
             self.last_hud_state.set(hud_state);
         }
         out.shots = frame.shots.clone();
-        if let Some(p) = params.as_ref().filter(|p| frame.shot_count > 0 && !p.knife) {
+        out.launched_grenades = frame.launched_grenades.clone();
+        if let Some(p) = params
+            .as_ref()
+            .filter(|p| (frame.shot_count > 0 || frame.gl_shot_count > 0) && !p.knife)
+        {
             out.shot = true;
-            out.flame_particles = p.flame_particles.clone();
+            out.gl_shot = frame.gl_shot_count > 0;
+            out.flame_particles = if out.gl_shot {
+                p.grenade_flame_particles.clone()
+            } else {
+                p.flame_particles.clone()
+            };
             out.smoke_particles = p.smoke_particles.clone();
-            out.shell_particles = p.shell_particles.clone();
+            out.shell_particles = if out.gl_shot {
+                String::new()
+            } else {
+                p.shell_particles.clone()
+            };
             out.light = p.light_enabled;
             out.light_color = p.light_color;
             out.light_range = p.light_range;
@@ -534,6 +569,7 @@ impl PlayerGame {
         out.zoomed = a.weapon.zoomed();
         let addons = a.active_item().map_or(0, |item| item.borrow().addons);
         out.zoom_fov = match &params {
+            Some(p) if out.zoomed && a.weapon.gl_mode() => p.ironsight_zoom_factor * 0.75,
             Some(p) if out.zoomed => p.zoom_fov(addons),
             _ => 0.0,
         };

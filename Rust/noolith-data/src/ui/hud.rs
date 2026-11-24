@@ -346,12 +346,55 @@ fn show_grenades(d: &HudData, actor: &Actor, item: &ItemRef, info: &ItemInfo) {
 }
 
 /// A weapon in hand: the magazine, the ammo of its first two kinds, the fire
-/// mode, and the icon of the ammo it's loaded with.
+/// mode, and the icon of the ammo it's loaded with (or the under-barrel grenade
+/// when GL mode is active).
 fn show_weapon(d: &HudData, actor: &Actor, item: &ItemRef, info: &ItemInfo) {
+    let has_gl = actor
+        .weapon
+        .params()
+        .is_some_and(|p| p.has_grenade_launcher(item.borrow().addons));
+    let gl_mode = has_gl && item.borrow().gl_mode && !info.grenade_classes.is_empty();
+    if let Some(grenade) = get(&d.grenade) {
+        grenade.show(has_gl);
+    }
+    if gl_mode {
+        if let Some(cur_ammo) = get(&d.cur_ammo) {
+            cur_ammo.set_text(&item.borrow().grenade_ammo.to_string());
+        }
+        let g_classes = &info.grenade_classes;
+        if let Some(fmj_ammo) = get(&d.fmj_ammo) {
+            fmj_ammo.set_text(&actor.inventory.ammo_count(&g_classes[0]).to_string());
+        }
+        if let Some(ap_ammo) = get(&d.ap_ammo) {
+            ap_ammo.set_text(&if g_classes.len() > 1 {
+                actor.inventory.ammo_count(&g_classes[1]).to_string()
+            } else {
+                String::new()
+            });
+        }
+        if let Some(fire_mode) = get(&d.fire_mode) {
+            fire_mode.show(false);
+        }
+        let g_kind = item
+            .borrow()
+            .grenade_type
+            .clamp(0, g_classes.len() as i32 - 1);
+        let ammo = actor
+            .inventory
+            .catalogue()
+            .and_then(|c| c.get(&g_classes[g_kind as usize]));
+        if let (Some(ammo), Some(weapon_icon)) = (ammo, get(&d.weapon_icon)) {
+            set_equipment_icon(&weapon_icon, &ammo);
+        }
+        return;
+    }
     if let Some(cur_ammo) = get(&d.cur_ammo) {
         cur_ammo.set_text(&item.borrow().ammo.to_string());
     }
     let classes = &info.ammo_classes;
+    if classes.is_empty() {
+        return;
+    }
     if let Some(fmj_ammo) = get(&d.fmj_ammo) {
         fmj_ammo.set_text(&actor.inventory.ammo_count(&classes[0]).to_string());
     }

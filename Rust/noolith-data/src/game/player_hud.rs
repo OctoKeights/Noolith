@@ -45,6 +45,10 @@ fn read_measures(ini: &Ini, section: &str, monolithic: bool) -> [HudMeasures; 2]
     read("item_orientation", &mut normal.item_orientation);
     read("aim_hud_offset_pos", &mut normal.aim_position);
     read("aim_hud_offset_rot", &mut normal.aim_rotation);
+    normal.gl_position = normal.aim_position;
+    normal.gl_rotation = normal.aim_rotation;
+    read("gl_hud_offset_pos", &mut normal.gl_position);
+    read("gl_hud_offset_rot", &mut normal.gl_rotation);
     let mut wide = normal;
     if ini.line_exist(section, "hands_position_16x9") {
         read("hands_position_16x9", &mut wide.hands_position);
@@ -53,6 +57,10 @@ fn read_measures(ini: &Ini, section: &str, monolithic: bool) -> [HudMeasures; 2]
     if ini.line_exist(section, "aim_hud_offset_pos_16x9") {
         read("aim_hud_offset_pos_16x9", &mut wide.aim_position);
         read("aim_hud_offset_rot_16x9", &mut wide.aim_rotation);
+    }
+    if ini.line_exist(section, "gl_hud_offset_pos_16x9") {
+        read("gl_hud_offset_pos_16x9", &mut wide.gl_position);
+        read("gl_hud_offset_rot_16x9", &mut wide.gl_rotation);
     }
     [normal, wide]
 }
@@ -117,6 +125,8 @@ pub struct HudMeasures {
     /// radians about x, y and z).
     pub aim_position: [f32; 3],
     pub aim_rotation: [f32; 3],
+    pub gl_position: [f32; 3],
+    pub gl_rotation: [f32; 3],
 }
 
 /// An item's hud section (`attachable_hud_item`), such as [wpn_ak74_hud].
@@ -136,6 +146,8 @@ pub struct HudItemDesc {
     pub fire_bone: String,
     /// On the fire bone (X-Ray metres).
     pub fire_point: [f32; 3],
+    pub fire_bone2: String,
+    pub fire_point2: [f32; 3],
     pub shell_bone: String,
     /// Where shells fly out, on the shell bone.
     pub shell_point: [f32; 3],
@@ -170,6 +182,8 @@ pub enum HudState {
     Idle,
     /// `anm_reload`.
     Reloading,
+    /// `anm_switch_g` or `anm_switch`.
+    Switching,
     /// `anm_shots`.
     Shooting,
     /// `anm_hide`, then the next item, or nothing.
@@ -214,6 +228,8 @@ pub struct PlayerHud {
     /// The rounds in the magazine of the weapon in hand (`None` for an item
     /// without one): the empty one's motions are its own.
     rounds: Option<i32>,
+    gl_attached: bool,
+    gl_mode: bool,
     /// How far the hands have come up to aim, 0 to 1 (`m_fZoomRotationFactor`).
     aim: f32,
     /// The way the hands lag behind the view's (`update_inertion`'s
@@ -252,6 +268,8 @@ impl PlayerHud {
             sprinting: false,
             aim: 0.0,
             rounds: None,
+            gl_attached: false,
+            gl_mode: false,
             lagging: None,
         };
         if let Some(ini) = &hud.ini {
@@ -331,6 +349,11 @@ impl PlayerHud {
             d.fire_bone = bone.to_string();
             read_vec3(&ini, hud_section, "fire_point", &mut d.fire_point);
         }
+        d.fire_bone2 = ini
+            .read_string(hud_section, "fire_bone2")
+            .map_or_else(|| d.fire_bone.clone(), str::to_string);
+        d.fire_point2 = d.fire_point;
+        read_vec3(&ini, hud_section, "fire_point2", &mut d.fire_point2);
         if let Some(bone) = ini.read_string(hud_section, "shell_bone") {
             d.shell_bone = bone.to_string();
             read_vec3(&ini, hud_section, "shell_point", &mut d.shell_point);
@@ -370,9 +393,16 @@ impl PlayerHud {
     }
 
     fn has(&self, key: &str) -> bool {
-        self.current
-            .as_ref()
-            .is_some_and(|current| current.anim(key).is_some())
+        let Some(current) = &self.current else {
+            return false;
+        };
+        if self.gl_mode && current.anim(&format!("{key}_g")).is_some() {
+            return true;
+        }
+        if self.gl_attached && !self.gl_mode && current.anim(&format!("{key}_w_gl")).is_some() {
+            return true;
+        }
+        current.anim(key).is_some()
     }
 
     /// Plays the reload when idle.
@@ -427,6 +457,18 @@ impl PlayerHud {
                 })
                 .map(|item| item.borrow().ammo)
         };
+        let (gl_attached, gl_mode) = actor
+            .active_item()
+            .and_then(|item| {
+                let i = item.borrow();
+                let p = actor.weapon.params()?;
+                let attached = p.has_grenade_launcher(i.addons);
+                Some((attached, attached && i.gl_mode))
+            })
+            .unwrap_or((false, false));
+        let prev_gl = (self.gl_attached, self.gl_mode);
+        self.gl_attached = gl_attached;
+        self.gl_mode = gl_mode;
         self.rounds = rounds(actor);
         let info = actor
             .active_item()
@@ -438,10 +480,29 @@ impl PlayerHud {
             })
             .and_then(|item| item.borrow().info.clone());
         self.set_item(info.as_deref());
-        if frame.swing {
+        if frame.switched_gl {
+            let sw_key = if self.gl_mode {
+                "anm_switch_g"
+            } else {
+                "anm_switch"
+            };
+            if self
+                .current
+                .as_ref()
+                .is_some_and(|c| c.anim(sw_key).is_some())
+            {
+                self.play(HudState::Switching, sw_key, None);
+            } else if self.state == HudState::Idle {
+                self.play_idle();
+            }
+        } else if frame.swing {
             self.shoot(frame.swing_second);
-        } else if frame.shot_count > 0 && !actor.weapon.params().is_some_and(|p| p.knife) {
+        } else if (frame.shot_count > 0 || frame.gl_shot_count > 0)
+            && !actor.weapon.params().is_some_and(|p| p.knife)
+        {
             self.shoot(false);
+        } else if self.state == HudState::Idle && prev_gl != (self.gl_attached, self.gl_mode) {
+            self.play_idle();
         }
         if actor.reloading() {
             if self.state == HudState::Reloading {
@@ -561,10 +622,12 @@ impl PlayerHud {
     /// radians about x, y and z).
     pub fn aim_offset(&self, wide_screen: bool) -> ([f32; 3], [f32; 3]) {
         let measures = self.measures(wide_screen);
-        (
-            measures.aim_position.map(|v| v * self.aim),
-            measures.aim_rotation.map(|v| v * self.aim),
-        )
+        let (pos, rot) = if self.gl_mode {
+            (measures.gl_position, measures.gl_rotation)
+        } else {
+            (measures.aim_position, measures.aim_rotation)
+        };
+        (pos.map(|v| v * self.aim), rot.map(|v| v * self.aim))
     }
 
     /// The front end played `motion()`: how long it runs, in seconds (0 when it has
@@ -629,7 +692,7 @@ impl PlayerHud {
 
     fn advance(&mut self) {
         match self.state {
-            HudState::Showing | HudState::Reloading | HudState::Shooting => {
+            HudState::Showing | HudState::Reloading | HudState::Switching | HudState::Shooting => {
                 if self.switching {
                     self.play(HudState::Hiding, "anm_hide", None);
                 } else {
@@ -654,19 +717,31 @@ impl PlayerHud {
     fn play(&mut self, next_state: HudState, key: &str, fallback_key: Option<&str>) {
         self.state = next_state;
         // `CWeaponPistol`'s motions with the magazine empty: the line's
-        // "_empty" one, where the section has it.
-        let empty = self.rounds == Some(0);
+        // "_empty" one, where the section has it; rifles with grenade
+        // launchers use "_g" (in GL mode) and "_w_gl" (GL attached).
+        let empty = !self.gl_mode && self.rounds == Some(0);
+        let (gl_mode, gl_attached) = (self.gl_mode, self.gl_attached);
         let chosen = self.current.as_ref().and_then(|current| {
             [Some(key), fallback_key, Some("anm_idle")]
                 .into_iter()
                 .flatten()
-                .find_map(|key| {
-                    let emptied = format!("{key}_empty");
-                    let key = match current.anim(&emptied) {
-                        Some(_) if empty => emptied,
-                        _ => key.to_string(),
-                    };
-                    current.anim(&key).map(|name| (current, key, name))
+                .find_map(|base| {
+                    let mut candidates: Vec<String> = Vec::with_capacity(3);
+                    if gl_mode && !base.ends_with("_g") {
+                        candidates.push(format!("{base}_g"));
+                    } else if gl_attached && !gl_mode && !base.contains("_w_gl") {
+                        if let Some(rest) = base.strip_prefix("anm_idle_") {
+                            candidates.push(format!("anm_idle_w_gl_{rest}"));
+                        }
+                        candidates.push(format!("{base}_w_gl"));
+                    }
+                    if empty {
+                        candidates.push(format!("{base}_empty"));
+                    }
+                    candidates.push(base.to_string());
+                    candidates
+                        .into_iter()
+                        .find_map(|cand| current.anim(&cand).map(|name| (current, cand, name)))
                 })
         });
         (self.motion, self.item_motion) = match chosen {

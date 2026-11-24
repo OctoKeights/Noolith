@@ -46,10 +46,15 @@ struct Bullets(Flights);
 #[derive(Component)]
 pub struct ThrownBolt;
 
-/// A thrown bolt or grenade in flight until its fuse expires.
+/// A thrown bolt, hand grenade, or launched grenade/rocket in flight.
 #[derive(Component)]
 struct ThrownMissile {
     fuse_s: f32,
+    explode_on_contact: bool,
+    arm_grace_s: f32,
+    prev_pos: Vec3,
+    who: u32,
+    weapon: u32,
     params: GrenadeParams,
     parts: Vec<Entity>,
 }
@@ -105,17 +110,17 @@ fn throw_missiles(
     mut commands: Commands,
     game: Option<NonSend<Game>>,
     frame: Res<WeaponFrame>,
-    players: Query<(&Player, &Transform)>,
+    players: Query<(Entity, &Player, &Transform)>,
     choice: Option<Res<LevelChoice>>,
     shell: Option<Res<GameShell>>,
     rendering: Option<Res<Rendering>>,
     mut library: Option<ResMut<RuntimeModels>>,
     mut assets: Option<ModelAssets>,
 ) {
-    if frame.0.thrown.is_empty() {
+    if frame.0.thrown.is_empty() && frame.0.launched_grenades.is_empty() {
         return;
     }
-    let (Some(game), Ok((player, place))) = (game, players.single()) else {
+    let (Some(game), Ok((_, player, place))) = (game, players.single()) else {
         return;
     };
     let eye = place.translation + Vec3::Y * player.rules.eye_above_middle();
@@ -185,6 +190,11 @@ fn throw_missiles(
             },
             ThrownMissile {
                 fuse_s,
+                explode_on_contact: false,
+                arm_grace_s: 0.0,
+                prev_pos: start_at,
+                who: 0,
+                weapon: 0,
                 params: thrown.params.clone(),
                 parts,
             },
@@ -192,6 +202,86 @@ fn throw_missiles(
         if is_bolt {
             commands.entity(root).insert(ThrownBolt);
         }
+    }
+    for launched in &frame.0.launched_grenades {
+        let Some(params) = GrenadeParams::load_missile(&ini, &launched.missile_section) else {
+            continue;
+        };
+        let vel_bevy = space::xray_direction(launched.velocity);
+        let launch_dir = vel_bevy.normalize_or_zero();
+        let launch_at = space::from_xray_position(launched.origin) + launch_dir * 0.55;
+        let fuse_s = (params.destroy_time_ms as f32 * 0.001).max(0.1);
+        let mut spawned_parts: Option<Vec<Entity>> = None;
+        if let (Some(choice), Some(shell), Some(rendering), Some(lib), Some(assets)) = (
+            choice.as_deref(),
+            shell.as_deref(),
+            rendering.as_deref(),
+            library.as_deref_mut(),
+            assets.as_mut(),
+        ) && let Some(visual) = ini
+            .read_string(&launched.missile_section, "visual")
+            .or_else(|| ini.read_string(&launched.ammo_section, "visual"))
+            .map(str::to_owned)
+            && let Some(model) = lib.get(&choice.game_dir, &visual, "launched grenade", assets)
+        {
+            let mass = ini
+                .read_string(&launched.missile_section, "ph_mass")
+                .map_or(0.5, |m| noolith_data::text::atof(m) as f32)
+                .max(0.1);
+            let settings = level::draw_settings(shell, *rendering);
+            let mut drawing = RuntimeDrawing {
+                settings: &settings,
+                shell,
+                assets,
+            };
+            let orient = if launch_dir.length_squared() > 0.5 {
+                Transform::from_translation(launch_at).looking_to(launch_dir, Vec3::Y)
+            } else {
+                Transform::from_translation(launch_at)
+            };
+            let parts = physics::spawn_runtime(
+                &mut commands,
+                &model,
+                None,
+                mass,
+                orient,
+                None,
+                vel_bevy,
+                &mut drawing,
+            );
+            if !parts.is_empty() {
+                spawned_parts = Some(parts);
+            }
+        }
+        let parts = spawned_parts.unwrap_or_else(|| {
+            let e = commands
+                .spawn((
+                    RigidBody::Dynamic,
+                    Collider::sphere(0.05),
+                    Mass(0.5),
+                    LinearVelocity(vel_bevy),
+                    Transform::from_translation(launch_at),
+                    DespawnOnExit(AppState::Playing),
+                ))
+                .id();
+            vec![e]
+        });
+        let root = parts[0];
+        commands.entity(root).insert((
+            Loose {
+                bodies: parts.clone(),
+            },
+            ThrownMissile {
+                fuse_s,
+                explode_on_contact: true,
+                arm_grace_s: 0.06,
+                prev_pos: launch_at,
+                who: launched.who,
+                weapon: launched.weapon,
+                params,
+                parts,
+            },
+        ));
     }
 }
 
@@ -208,7 +298,7 @@ fn detonate_missiles(
     kinds: Query<&RigidBody>,
     flesh: Query<(Entity, &Flesh, &GlobalTransform)>,
     mut dynamic_bodies: Query<(Entity, &GlobalTransform, Forces)>,
-    players: Query<(&Player, &Transform)>,
+    players: Query<(Entity, &Player, &Transform)>,
     mut bullets: ResMut<Bullets>,
     mut sounds: MessageWriter<PlaySound>,
     mut particles: MessageWriter<PlayParticles>,
@@ -221,10 +311,36 @@ fn detonate_missiles(
     let core = scripts.as_deref().map(|s| s.engine.core());
     for (mut missile, place) in &mut missiles {
         missile.fuse_s -= dt;
+        let cur_bevy = place.translation();
+        let mut contact_bevy: Option<Vec3> = None;
+        if missile.explode_on_contact {
+            let in_grace = missile.arm_grace_s > 0.0;
+            missile.arm_grace_s = (missile.arm_grace_s - dt).max(0.0);
+            let step = cur_bevy - missile.prev_pos;
+            let step_len = step.length();
+            if step_len > 1e-4
+                && let Ok(dir) = Dir3::new(step)
+            {
+                let filter =
+                    SpatialQueryFilter::default().with_excluded_entities(missile.parts.clone());
+                if let Some(hit) =
+                    query.cast_ray(missile.prev_pos, dir, step_len + 0.06, true, &filter)
+                {
+                    let hit_body = colliders.get(hit.entity).map_or(hit.entity, |of| of.body);
+                    let is_shooter = in_grace && players.get(hit_body).is_ok();
+                    if !is_shooter {
+                        contact_bevy =
+                            Some(missile.prev_pos + step.normalize_or_zero() * hit.distance);
+                        missile.fuse_s = 0.0;
+                    }
+                }
+            }
+            missile.prev_pos = cur_bevy;
+        }
         if missile.fuse_s > 0.0 {
             continue;
         }
-        let det_bevy = place.translation();
+        let det_bevy = contact_bevy.unwrap_or(cur_bevy);
         let det_xray = space::xray_position(det_bevy);
         for &part in &missile.parts {
             commands.entity(part).despawn();
@@ -278,7 +394,7 @@ fn detonate_missiles(
                             power: blast.power,
                             impulse: blast.impulse,
                             direction: blast.direction,
-                            who: 0,
+                            who: missile.who,
                             ..Hit::default()
                         },
                     });
@@ -300,12 +416,12 @@ fn detonate_missiles(
                     forces.apply_linear_impulse(push);
                 }
             }
-            if let (Some(game), Ok((player, player_tf))) = (&game, players.single())
+            if let (Some(game), Ok((player_ent, player, player_tf))) = (&game, players.single())
                 && !player.rules.dead
                 && !player.rules.waiting
                 && player_tf.translation.distance(det_bevy) <= params.blast_radius
             {
-                let cover = cover_to(player_tf.translation, None);
+                let cover = cover_to(player_tf.translation, Some(player_ent));
                 let blast = grenade_blast(
                     params,
                     &det_xray,
@@ -321,7 +437,7 @@ fn detonate_missiles(
                             impulse: blast.impulse,
                             direction: blast.direction,
                             bone: "bip01_spine1".to_owned(),
-                            who: 0,
+                            who: missile.who,
                             ..Hit::default()
                         },
                     );
@@ -331,7 +447,7 @@ fn detonate_missiles(
         if params.frags > 0
             && let Some(game) = &game
         {
-            let frags = grenade_fragments(params, &det_xray, 0, 0xFFFF);
+            let frags = grenade_fragments(params, &det_xray, missile.who, missile.weapon);
             bullets.0.fire(&frags, game.player.ballistics(), None);
         }
     }

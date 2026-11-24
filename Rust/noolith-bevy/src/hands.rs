@@ -274,7 +274,7 @@ fn hidden_bones(
         return None;
     }
     let hidden = weapon
-        .hud_addon_bones(ini, item.addons)
+        .hud_addon_bones_with_grenade(ini, item.addons, item.grenade_ammo > 0)
         .into_iter()
         .filter(|(_, shown)| !shown)
         .filter_map(|(bone, _)| {
@@ -731,21 +731,36 @@ const BARREL: f32 = 0.6;
 /// (X-Ray's metres in the bone's frame), seen where the hands are drawn, or
 /// in front of the eye. The hands are drawn small and near (`HANDS_NEAR`),
 /// so the point on screen is as far again from the eye.
+fn fire_point_for(
+    current: &HudItemDesc,
+    gl_barrel: bool,
+    item: Option<&AnimatedModel>,
+    bones: &Query<&GlobalTransform>,
+    eye: &Transform,
+) -> Vec3 {
+    let (bone_name, point) = if gl_barrel && !current.fire_bone2.is_empty() {
+        (&current.fire_bone2, current.fire_point2)
+    } else {
+        (&current.fire_bone, current.fire_point)
+    };
+    let on_model = item
+        .filter(|_| !bone_name.is_empty())
+        .and_then(|item| item.joint(bone_name))
+        .and_then(|bone| bones.get(bone).ok())
+        .map(|bone| bone.transform_point(space::from_xray_position(point)));
+    match on_model {
+        Some(drawn) => eye.translation + (drawn - eye.translation) / HANDS_NEAR,
+        None => eye.translation + *eye.forward() * BARREL,
+    }
+}
+
 fn fire_point(
     current: &HudItemDesc,
     item: Option<&AnimatedModel>,
     bones: &Query<&GlobalTransform>,
     eye: &Transform,
 ) -> Vec3 {
-    let on_model = item
-        .filter(|_| !current.fire_bone.is_empty())
-        .and_then(|item| item.joint(&current.fire_bone))
-        .and_then(|bone| bones.get(bone).ok())
-        .map(|bone| bone.transform_point(space::from_xray_position(current.fire_point)));
-    match on_model {
-        Some(drawn) => eye.translation + (drawn - eye.translation) / HANDS_NEAR,
-        None => eye.translation + *eye.forward() * BARREL,
-    }
+    fire_point_for(current, false, item, bones, eye)
 }
 
 /// Spawns muzzle flame, smoke and ejected shell particles when the weapon in
@@ -771,7 +786,7 @@ fn shot_particles(
         return;
     };
     let item = hands.item.and_then(|item| models.get(item).ok());
-    let muzzle = fire_point(current, item, &bones, eye);
+    let muzzle = fire_point_for(current, out.gl_shot, item, &bones, eye);
     let forward = Transform::from_translation(muzzle).looking_to(*eye.forward(), *eye.up());
     for effect in [&out.flame_particles, &out.smoke_particles] {
         if !effect.is_empty() {
