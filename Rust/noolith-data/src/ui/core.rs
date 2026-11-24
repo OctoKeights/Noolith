@@ -657,11 +657,24 @@ impl StringTable {
         {
             self.language = "eng".to_string();
         }
+        let xml_read = |path: &str| fs.read(path);
         for name in fs.list(&format!("configs/text/{}", self.language), "*.xml") {
-            let Some(text) = fs.read(&format!("configs/text/{}/{}", self.language, name)) else {
+            let full = format!("configs/text/{}/{name}", self.language);
+            let Some(text) = fs.read(&full) else {
                 continue;
             };
-            let Some(root) = parse_xml(&text) else {
+            let stem = name.strip_suffix(".xml").unwrap_or(&name);
+            let parsed = if text.contains("<string_table") {
+                let mut reader = crate::ui::xml::XmlReader::new();
+                if reader.load(&xml_read, &format!("text/{}", self.language), stem, false) {
+                    reader.root().cloned()
+                } else {
+                    parse_xml(&text)
+                }
+            } else {
+                parse_xml(&format!("<string_table>{text}</string_table>"))
+            };
+            let Some(root) = parsed else {
                 continue;
             };
             for s in root.children.iter().filter(|s| s.name == "string") {

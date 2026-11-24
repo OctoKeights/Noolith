@@ -27,8 +27,8 @@ use crate::state::{Lua, Stack, Value};
 use crate::ui::CorePtr;
 use noolith_data::cpp::f64_to_i32;
 use noolith_data::game::dialog::{
-    Answer, DialogData, DialogHost, DialogLibrary, InfoPortionLibrary, Question, Talk, TalkSignal,
-    TalkSignals,
+    Answer, Article, ArticleLibrary, DialogData, DialogHost, DialogLibrary, InfoPortionLibrary,
+    Question, Talk, TalkSignal, TalkSignals,
 };
 use noolith_data::text::from_game_bytes;
 use noolith_data::ui::talk::{TalkRef, TalkSession, TalkWnd, TalkWndExt};
@@ -41,6 +41,7 @@ const ACTOR: u16 = 0;
 pub struct Dialogs {
     loaded: Cell<bool>,
     infos: RefCell<InfoPortionLibrary>,
+    articles: RefCell<ArticleLibrary>,
     library: RefCell<DialogLibrary>,
     talk: RefCell<Talk>,
     signals: TalkSignals,
@@ -59,6 +60,7 @@ impl Default for Dialogs {
         Dialogs {
             loaded: Cell::new(false),
             infos: RefCell::default(),
+            articles: RefCell::default(),
             library: RefCell::default(),
             signals: talk.signals(),
             talk: RefCell::new(talk),
@@ -367,7 +369,51 @@ impl Core {
                 .map(|bytes| from_game_bytes(&bytes))
         };
         dialogs.infos.borrow_mut().load(&system.borrow(), &read);
+        dialogs.articles.borrow_mut().load(&system.borrow(), &read);
         dialogs.library.borrow_mut().load(&system.borrow(), &read);
+    }
+
+    pub fn find_article(&self, id: &str) -> Option<Article> {
+        self.load_dialogs();
+        self.dialogs.articles.borrow().find(id).cloned()
+    }
+
+    /// Adds an encyclopedia or diary article to the actor's PDA and fires
+    /// `callback.article_info` if newly unlocked.
+    pub fn unlock_article(&self, id: &str) -> bool {
+        if id.is_empty() {
+            return false;
+        }
+        let Some(art) = self.find_article(id) else {
+            return false;
+        };
+        {
+            let mut list = self.unlocked_articles.borrow_mut();
+            if list.iter().any(|x| x == id) {
+                return false;
+            }
+            list.push(id.to_string());
+        }
+        if let Some(actor) = self.find_object(ACTOR) {
+            let callback = self.script_callback_id("article_info");
+            if callback >= 0 {
+                self.object_callback(
+                    &actor,
+                    callback,
+                    &[
+                        Arg::GameObject(Some(&actor)),
+                        Arg::Text(&art.group),
+                        Arg::Text(&art.name),
+                        Arg::Number(f64::from(art.kind as i32)),
+                    ],
+                );
+            }
+        }
+        true
+    }
+
+    pub fn disable_article(&self, id: &str) {
+        self.unlocked_articles.borrow_mut().retain(|x| x != id);
     }
 
     /// Gives the talk what the scripts asked of it while it was at work and it
@@ -519,8 +565,15 @@ impl Core {
             for stale in &portion.disables {
                 self.transfer_info_portion(id, stale, false);
             }
-            // `CActor::AddGameTask`: Shadow of Chernobyl's info portions give tasks.
+            // `CActor::AddGameTask` and `AddEncyclopediaArticle`: Shadow of Chernobyl's
+            // info portions give tasks and unlock/disable encyclopedia & diary articles.
             if id == ACTOR {
+                for art_id in &portion.articles_disable {
+                    self.disable_article(art_id);
+                }
+                for art_id in &portion.articles {
+                    self.unlock_article(art_id);
+                }
                 for task in &portion.tasks {
                     self.give_task(task, 0);
                 }

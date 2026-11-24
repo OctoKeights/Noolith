@@ -463,6 +463,7 @@ pub struct ItemInfoData {
     weight: Part,
     cost: Part,
     line: Part,
+    condition_bar: Part,
     description: Part,
     description_pos: Cell<Vec2>,
     description_width: Cell<f32>,
@@ -477,6 +478,7 @@ impl Default for ItemInfoData {
             weight: Part::default(),
             cost: Part::default(),
             line: Part::default(),
+            condition_bar: Part::default(),
             description: Part::default(),
             description_pos: Cell::new(Vec2::default()),
             description_width: Cell::new(265.0),
@@ -490,25 +492,64 @@ pub trait ItemInfoExt: Window {
         let this = self.as_window();
         let d = data::<ItemInfoData>(this);
         let mut xml = XmlReader::new();
-        if !with_ui(|ui| ui.load_xml(&mut xml, "actor_menu_item.xml", "ui")).unwrap_or(false) {
+        let cop_item =
+            with_ui(|ui| ui.load_xml(&mut xml, "actor_menu_item.xml", "ui")).unwrap_or(false);
+        if !cop_item
+            && !with_ui(|ui| ui.load_xml(&mut xml, "inventory_item.xml", "ui")).unwrap_or(false)
+        {
             return false;
         }
-        xml_init::init_window(&xml, "main_frame", 0, this, true);
-        d.delay_ms
-            .set(xml.read_attrib_flt("main_frame", 0, "delay", 810.0));
-        *d.frame.borrow_mut() = xml_init::create_frame_window(&xml, "background_frame", Some(this));
+        if cop_item {
+            xml_init::init_window(&xml, "main_frame", 0, this, true);
+            d.delay_ms
+                .set(xml.read_attrib_flt("main_frame", 0, "delay", 810.0));
+            *d.frame.borrow_mut() =
+                xml_init::create_frame_window(&xml, "background_frame", Some(this));
+        } else {
+            this.set_wnd_rect(Rect::new(0.0, 0.0, 320.0, 240.0));
+            d.delay_ms.set(350.0);
+            let bg: Wnd = Static::new("soc_item_bg");
+            bg.set_auto_delete(true);
+            bg.init_texture("$white");
+            bg.set_stretch_texture(true);
+            bg.set_texture_color(color_argb(220, 20, 20, 22));
+            bg.set_wnd_rect(Rect::new(0.0, 0.0, 320.0, 240.0));
+            this.attach_child(&bg);
+            *d.frame.borrow_mut() = Some(bg);
+        }
         *d.name.borrow_mut() = xml_init::create_static(&xml, "static_name", Some(this), 0);
         *d.weight.borrow_mut() = xml_init::create_static(&xml, "static_weight", Some(this), 0);
         *d.cost.borrow_mut() = xml_init::create_static(&xml, "static_cost", Some(this), 0);
         *d.line.borrow_mut() = xml_init::create_static(&xml, "description_line", Some(this), 0);
+        *d.condition_bar.borrow_mut() =
+            xml_init::create_progress_bar(&xml, "condition_progress", Some(this));
+        if !cop_item {
+            if let Some(n) = part(&d.name) {
+                n.set_wnd_pos(Vec2::new(12.0, 8.0));
+                n.set_width(296.0);
+            }
+            if let Some(w) = part(&d.weight) {
+                w.set_wnd_pos(Vec2::new(12.0, 34.0));
+            }
+            if let Some(c) = part(&d.cost) {
+                c.set_wnd_pos(Vec2::new(190.0, 34.0));
+            }
+        }
         let node = xml.navigate_to_node("descr_list", 0);
         if node.is_some() {
             d.description_pos.set(Vec2::new(
-                xml.read_attrib_flt_of(node, "x", 0.0),
+                if cop_item {
+                    xml.read_attrib_flt_of(node, "x", 0.0)
+                } else {
+                    12.0
+                },
                 xml.read_attrib_flt_of(node, "y", 0.0),
             ));
-            d.description_width
-                .set(xml.read_attrib_flt_of(node, "width", 265.0));
+            d.description_width.set(if cop_item {
+                xml.read_attrib_flt_of(node, "width", 265.0)
+            } else {
+                296.0
+            });
             let description: Wnd = Static::new("description");
             description.set_auto_delete(true);
             this.attach_child(&description);
@@ -532,9 +573,9 @@ pub trait ItemInfoExt: Window {
             let item = item.borrow();
             item.info
                 .clone()
-                .map(|info| (info, item.weight(), item.cost()))
+                .map(|info| (info, item.weight(), item.cost(), item.condition))
         });
-        let Some((info, item_weight, item_cost)) = shown else {
+        let Some((info, item_weight, item_cost, item_cond)) = shown else {
             this.show(false);
             return;
         };
@@ -558,6 +599,11 @@ pub trait ItemInfoExt: Window {
             cost.set_wnd_pos(Vec2::new(cost.get_wnd_pos().x, y));
         }
         y += 20.0;
+        if let Some(cbar) = part(&d.condition_bar) {
+            cbar.set_wnd_pos(Vec2::new(12.0, y));
+            cbar.set_progress_pos(clamp_f32(item_cond * 100.0, 0.0, 100.0));
+            y += cbar.get_height() + 6.0;
+        }
         if let Some(line) = part(&d.line) {
             line.set_wnd_pos(Vec2::new(line.get_wnd_pos().x, y));
             y += line.get_height() + 2.0;

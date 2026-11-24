@@ -623,7 +623,11 @@ pub fn init_tab_control(xml: &XmlReader, path: &str, index: i32, w: &dyn Window)
     for i in 0..buttons {
         let b: Wnd = Button3t::new("tab_button");
         init_3t_button(xml, "button", i, &*b);
-        w.add_tab(&b, &xml.read_attrib("button", i, "id", ""));
+        let mut id = xml.read_attrib("button", i, "id", "");
+        if id.is_empty() {
+            id = i.to_string();
+        }
+        w.add_tab(&b, &id);
     }
     true
 }

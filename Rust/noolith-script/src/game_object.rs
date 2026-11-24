@@ -192,6 +192,7 @@ pub struct PersonState {
     pub smart_cover_target_selector: Option<(c_int, Option<c_int>)>,
     pub smart_cover_substate: u8,
     pub smart_cover_default: bool,
+    pub wounded: bool,
 }
 
 impl Default for PersonState {
@@ -243,6 +244,7 @@ impl Default for PersonState {
             smart_cover_target_selector: None,
             smart_cover_substate: 0,
             smart_cover_default: false,
+            wounded: false,
         }
     }
 }

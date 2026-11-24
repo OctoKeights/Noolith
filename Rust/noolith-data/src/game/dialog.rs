@@ -141,6 +141,111 @@ impl InfoPortionLibrary {
     }
 }
 
+/// Shadow of Chernobyl's `ARTICLE_DATA::EArticleType` (`callback.article_info`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ArticleType {
+    #[default]
+    Encyclopedia = 0,
+    Journal = 1,
+    Task = 2,
+    Info = 3,
+}
+
+/// One encyclopedia or diary article from `[encyclopedia] files`.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Article {
+    pub id: String,
+    pub name: String,
+    pub group: String,
+    pub kind: ArticleType,
+    pub text: String,
+    pub texture: String,
+    pub texture_rect: [f32; 4],
+    pub ltx_section: String,
+}
+
+/// Encyclopedia and diary articles loaded from `system.ltx`'s `[encyclopedia]`.
+#[derive(Clone, Debug, Default)]
+pub struct ArticleLibrary {
+    articles: Vec<Article>,
+    by_id: BTreeMap<String, usize>,
+}
+
+impl ArticleLibrary {
+    pub fn load(&mut self, system: &Ini, read: &ReadConfig) -> bool {
+        self.articles.clear();
+        self.by_id.clear();
+        let xml_read = |path: &str| read(path.strip_prefix("configs/").unwrap_or(path));
+        for file in listed_files(system, "encyclopedia", "files") {
+            let mut xml = XmlReader::new();
+            if !xml.load(&xml_read, "gameplay", &file, false) {
+                continue;
+            }
+            let Some(root) = xml.root() else {
+                continue;
+            };
+            for node in root.children.iter().filter(|n| n.name == "article") {
+                if let Some(article) = parse_article_node(node, &self.by_id) {
+                    self.by_id.insert(article.id.clone(), self.articles.len());
+                    self.articles.push(article);
+                }
+            }
+        }
+        !self.articles.is_empty()
+    }
+
+    pub fn find(&self, id: &str) -> Option<&Article> {
+        self.by_id.get(id).map(|&idx| &self.articles[idx])
+    }
+
+    pub fn all(&self) -> &[Article] {
+        &self.articles
+    }
+
+    pub fn count(&self) -> usize {
+        self.articles.len()
+    }
+}
+
+fn parse_article_node(node: &XmlNode, seen: &BTreeMap<String, usize>) -> Option<Article> {
+    let id = node
+        .attribute("id")
+        .filter(|id| !id.is_empty() && !seen.contains_key(*id))?;
+    let kind = match node.attribute("article_type").unwrap_or("encyclopedia") {
+        "journal" => ArticleType::Journal,
+        "task" => ArticleType::Task,
+        "info" => ArticleType::Info,
+        _ => ArticleType::Encyclopedia,
+    };
+    let mut texture = String::new();
+    let mut texture_rect = [0.0f32; 4];
+    if let Some(tex) = node.child("texture", 0) {
+        texture = tex.text.clone();
+        let f = |attr: &str| {
+            tex.attribute(attr)
+                .map_or(0.0, |v| crate::text::atof(v) as f32)
+        };
+        let (x, y, w, h) = (f("x"), f("y"), f("width"), f("height"));
+        if w > 0.0 && h > 0.0 {
+            texture_rect = [x, y, x + w, y + h];
+        }
+    }
+    let mut text = child_text(node, "text");
+    if text.is_empty() {
+        text = node.text.clone();
+    }
+    Some(Article {
+        id: id.to_string(),
+        name: node.attribute("name").unwrap_or(id).to_string(),
+        group: node.attribute("group").unwrap_or("").to_string(),
+        kind,
+        text,
+        texture,
+        texture_rect,
+        ltx_section: child_text(node, "ltx"),
+    })
+}
+
 /// `CDialogScriptHelper` ("CPhraseScript" to the scripts): a phrase's or a
 /// dialog's conditions and actions.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -1625,5 +1730,25 @@ mod tests {
             talk.questions().len() == 1 && talk.questions()[0].id == "job_dialog",
             "the actor's info portions open their dialogs with anyone"
         );
+    }
+
+    #[test]
+    fn encyclopedia_and_journal_articles_load_from_gameplay_xml() {
+        let system = Ini::parse("[encyclopedia]\nfiles = enc_test\n", "", &NoFiles);
+        let xml = "<xml>\
+            <article id=\"art_zone\" name=\"Zone\" group=\"Anomalies\" article_type=\"encyclopedia\"><text>enc_zone_text</text></article>\
+            <article id=\"art_diary\" name=\"Strelok Note\" group=\"Diary\" article_type=\"journal\">diary_body</article>\
+            </xml>";
+        let mut lib = ArticleLibrary::default();
+        assert!(lib.load(&system, &|path| {
+            (path == "gameplay/enc_test.xml").then(|| xml.to_string())
+        }));
+        assert_eq!(lib.count(), 2);
+        let a = lib.find("art_zone").unwrap();
+        assert_eq!(a.kind, ArticleType::Encyclopedia);
+        assert_eq!(a.text, "enc_zone_text");
+        let j = lib.find("art_diary").unwrap();
+        assert_eq!(j.kind, ArticleType::Journal);
+        assert_eq!(j.text, "diary_body");
     }
 }

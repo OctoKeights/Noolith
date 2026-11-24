@@ -68,6 +68,9 @@ pub mod class {
     pub const MESSAGE_BOX_EX: u16 = 16;
     pub const SCRIPT_WND: u16 = 17;
     pub const SHNIAGA: u16 = 18;
+    pub const LIST_WND: u16 = 19;
+    pub const LIST_ITEM: u16 = 20;
+    pub const LIST_ITEM_EX: u16 = 21;
 }
 
 /// A window under one of the classes.
@@ -238,6 +241,9 @@ fn push_class(stack: &mut Stack, window: Wnd, kind: u16) -> Result<(), String> {
         class::MESSAGE_BOX_EX => stack.push_object(Ui::<{ class::MESSAGE_BOX_EX }>(h)),
         class::SCRIPT_WND => stack.push_object(Ui::<{ class::SCRIPT_WND }>(h)),
         class::SHNIAGA => stack.push_object(Ui::<{ class::SHNIAGA }>(h)),
+        class::LIST_WND => stack.push_object(Ui::<{ class::LIST_WND }>(h)),
+        class::LIST_ITEM => stack.push_object(Ui::<{ class::LIST_ITEM }>(h)),
+        class::LIST_ITEM_EX => stack.push_object(Ui::<{ class::LIST_ITEM_EX }>(h)),
         _ => stack.push_object(Ui::<{ class::WINDOW }>(h)),
     }
 }
@@ -329,6 +335,19 @@ fn int_at(stack: &Stack, index: i32) -> i32 {
 
 fn color_at(stack: &Stack, index: i32) -> u32 {
     f64_to_u32(stack.number_lenient(index))
+}
+
+fn text_color_at(stack: &Stack, index: i32) -> u32 {
+    if stack.top() >= index + 3 {
+        color_argb(
+            color_at(stack, index) & 0xFF,
+            color_at(stack, index + 1) & 0xFF,
+            color_at(stack, index + 2) & 0xFF,
+            color_at(stack, index + 3) & 0xFF,
+        )
+    } else {
+        color_at(stack, index)
+    }
 }
 
 fn nothing() -> Result<i32, String> {
@@ -1065,7 +1084,7 @@ fn register_windows(lua: &mut Lua) -> Result<(), String> {
             "SetTextColor",
             f!(|s| {
                 let w = s.with(1, |h: &LinesHandle| h.0.clone()).map_err(q)?;
-                let c = color_at(s, 2);
+                let c = text_color_at(s, 2);
                 with_text_of(&*w, |t| t.set_text_color(c));
                 nothing()
             }),
@@ -1172,7 +1191,7 @@ fn register_windows(lua: &mut Lua) -> Result<(), String> {
         .function(
             "SetTextColor",
             of!(StaticData, |s, w| {
-                w.set_text_color(color_at(s, 2));
+                w.set_text_color(text_color_at(s, 2));
                 nothing()
             }),
         )
@@ -1545,9 +1564,167 @@ fn register_windows(lua: &mut Lua) -> Result<(), String> {
         .function(
             "SetTextColor",
             of!(ListBoxItemData, |s, w| {
-                w.set_item_text_color(color_at(s, 2));
+                w.set_item_text_color(text_color_at(s, 2));
                 nothing()
             }),
+        )
+        .register()?;
+
+    lua.class::<Ui<{ class::LIST_ITEM }>>("CUIListItem")
+        .base::<Ui<{ class::BUTTON }>>()
+        .constructor(|s| {
+            let window: Wnd = ListBoxItem::new(22.0);
+            remember(s, &*window);
+            Ok(Ui(WndHandle(window)))
+        })
+        .function(
+            "SetTextColor",
+            of!(ListBoxItemData, |s, w| {
+                w.set_item_text_color(text_color_at(s, 2));
+                nothing()
+            }),
+        )
+        .register()?;
+
+    lua.class::<Ui<{ class::LIST_ITEM_EX }>>("CUIListItemEx")
+        .base::<Ui<{ class::LIST_ITEM }>>()
+        .constructor(|s| {
+            let window: Wnd = ListBoxItem::new(22.0);
+            remember(s, &*window);
+            Ok(Ui(WndHandle(window)))
+        })
+        .function("SetSelectionColor", f!(|_s| nothing()))
+        .register()?;
+
+    lua.class::<Ui<{ class::LIST_WND }>>("CUIListWnd")
+        .base::<Ui<{ class::WINDOW }>>()
+        .constructor(|_| Ok(Ui(WndHandle(ListBox::new("CUIListWnd")))))
+        .function(
+            "AddItem",
+            of!(ListBoxData, |s, w| {
+                if let Some(item) =
+                    adopt(s, 2).filter(|i| try_data::<ListBoxItemData>(&**i).is_some())
+                {
+                    if item.get_height() <= 0.0 {
+                        item.set_height(w.lb().item_height.get().max(18.0));
+                    }
+                    w.add_existing_item(&item);
+                }
+                boolean(s, true)
+            }),
+        )
+        .function(
+            "RemoveItem",
+            of!(ListBoxData, |s, w| {
+                if let Ok(item) = window_at(s, 2) {
+                    w.remove_item(&*item);
+                } else if let Some(item) = w.get_item_by_index(int_at(s, 2)) {
+                    w.remove_item(&*item);
+                }
+                if let Ok(core) = core(s) {
+                    core.release_orphans();
+                }
+                nothing()
+            }),
+        )
+        .function(
+            "RemoveAll",
+            of!(ListBoxData, |s, w| {
+                w.remove_all();
+                if let Ok(core) = core(s) {
+                    core.release_orphans();
+                }
+                nothing()
+            }),
+        )
+        .function(
+            "GetSize",
+            of!(ListBoxData, |s, w| number(s, w.get_size() as f64)),
+        )
+        .function(
+            "GetSelectedItem",
+            of!(ListBoxData, |s, w| number(
+                s,
+                f64::from(w.get_selected_index())
+            )),
+        )
+        .function(
+            "GetFocusedItem",
+            of!(ListBoxData, |s, w| number(
+                s,
+                f64::from(w.get_selected_index())
+            )),
+        )
+        .function(
+            "SetFocusedItem",
+            of!(ListBoxData, |s, w| {
+                w.set_selected_index(int_at(s, 2));
+                nothing()
+            }),
+        )
+        .function("ResetFocusCapture", of!(ListBoxData, |_s, _w| nothing()))
+        .function(
+            "GetItem",
+            of!(ListBoxData, |s, w| {
+                let i = w.get_item_by_index(int_at(s, 2));
+                push_window(s, i, class::LIST_ITEM)
+            }),
+        )
+        .function(
+            "GetItemPos",
+            of!(ListBoxData, |s, w| {
+                let pos = match window_at(s, 2) {
+                    Ok(want) => (0..w.get_size())
+                        .find(|&idx| {
+                            w.get_item_by_index(idx as i32)
+                                .is_some_and(|it| it.is(&*want))
+                        })
+                        .map_or(-1, |idx| idx as i32),
+                    Err(_) => -1,
+                };
+                number(s, f64::from(pos))
+            }),
+        )
+        .function(
+            "ShowSelectedItem",
+            of!(ListBoxData, |s, w| {
+                let show = if s.top() >= 2 { s.boolean(2) } else { true };
+                w.show_selected_item(show);
+                nothing()
+            }),
+        )
+        .function(
+            "ScrollToBegin",
+            of!(ListBoxData, |_s, w| {
+                w.scroll_to_begin();
+                nothing()
+            }),
+        )
+        .function(
+            "ScrollToEnd",
+            of!(ListBoxData, |_s, w| {
+                w.scroll_to_end();
+                nothing()
+            }),
+        )
+        .function(
+            "ScrollToPos",
+            of!(ListBoxData, |s, w| {
+                w.set_current_scroll_pos(int_at(s, 2));
+                nothing()
+            }),
+        )
+        .function(
+            "SetItemHeight",
+            of!(ListBoxData, |s, w| {
+                w.lb().item_height.set(number_at(s, 2));
+                nothing()
+            }),
+        )
+        .function("EnableScrollBar", of!(ListBoxData, |_s, _w| nothing()))
+        .function(
+            "IsScrollBarEnabled",
+            of!(ListBoxData, |s, _w| boolean(s, true)),
         )
         .register()?;
 
@@ -2208,6 +2385,14 @@ fn register_windows(lua: &mut Lua) -> Result<(), String> {
                 class::LIST_BOX
             )),
         )
+        .function(
+            "GetListWnd",
+            of!(ScriptWndData, |s, w| get_child::<ListBoxData>(
+                s,
+                &w,
+                class::LIST_WND
+            )),
+        )
         .register()?;
 
     lua.class::<Ui<{ class::SHNIAGA }>>("CUIMMShniaga")
@@ -2601,6 +2786,18 @@ fn register_xml_init(lua: &mut Lua) -> Result<(), String> {
             )),
         )
         .function(
+            "InitAnimStatic",
+            f!(|s| xml_control(
+                s,
+                "anim_static",
+                class::STATIC,
+                |n| Static::new(n),
+                |x, p, w| {
+                    xml_init::init_static(x, p, 0, w, true, false);
+                }
+            )),
+        )
+        .function(
             "InitTextWnd",
             f!(|s| xml_control(
                 s,
@@ -2714,6 +2911,18 @@ fn register_xml_init(lua: &mut Lua) -> Result<(), String> {
                 s,
                 "list_box",
                 class::LIST_BOX,
+                |n| ListBox::new(n),
+                |x, p, w| {
+                    xml_init::init_list_box(x, p, 0, w);
+                }
+            )),
+        )
+        .function(
+            "InitList",
+            f!(|s| xml_control(
+                s,
+                "list",
+                class::LIST_WND,
                 |n| ListBox::new(n),
                 |x, p, w| {
                     xml_init::init_list_box(x, p, 0, w);

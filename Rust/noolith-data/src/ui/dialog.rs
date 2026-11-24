@@ -151,6 +151,7 @@ pub struct DialogHolder {
     receivers: RefCell<Vec<Wnd>>,
     /// A dialog, and whether it is to be drawn.
     to_render: RefCell<Vec<(Wnd, bool)>>,
+    hide_indicators: RefCell<Vec<Wnd>>,
 }
 
 impl DialogHolder {
@@ -163,7 +164,7 @@ impl DialogHolder {
         holder
     }
 
-    pub fn start_dialog(self: &Rc<Self>, dialog: &Wnd, _hide_indicators: bool) {
+    pub fn start_dialog(self: &Rc<Self>, dialog: &Wnd, hide_indicators: bool) {
         if dialog.is_shown() {
             return;
         }
@@ -182,6 +183,12 @@ impl DialogHolder {
                 to_render.push((dialog.clone(), true));
             }
         }
+        if hide_indicators {
+            let mut hides = self.hide_indicators.borrow_mut();
+            if !hides.iter().any(|w| w.is(&**dialog)) {
+                hides.push(dialog.clone());
+            }
+        }
         dialog.show(true);
         self.receivers.borrow_mut().push(dialog.clone());
         dialog.set_holder(Some(self));
@@ -194,6 +201,15 @@ impl DialogHolder {
         self.stop(dialog, false);
     }
 
+    /// Returns whether any open dialog requested hiding the HUD indicators.
+    pub fn hides_indicators(&self) -> bool {
+        let hides = self.hide_indicators.borrow();
+        self.receivers
+            .borrow()
+            .iter()
+            .any(|r| hides.iter().any(|h| h.is(&**r)))
+    }
+
     /// `StopDialog`. `destroyed` is for a dialog in its destructor, whose methods
     /// are `CUIDialogWnd`'s.
     fn stop(&self, dialog: &dyn Window, destroyed: bool) {
@@ -203,6 +219,7 @@ impl DialogHolder {
                 receivers.remove(at);
             }
         }
+        self.hide_indicators.borrow_mut().retain(|w| !w.is(dialog));
         self.to_render
             .borrow_mut()
             .retain(|item| !item.0.is(dialog));

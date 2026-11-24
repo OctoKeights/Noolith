@@ -543,6 +543,8 @@ pub struct Core {
     pub actor_statistics: RefCell<ActorStatistics>,
     /// The people in the PDA's ranking (`add_human_to_top_list`).
     pub ranking: RefCell<BTreeSet<u16>>,
+    /// Unlocked encyclopedia and diary article IDs (`Shadow of Chernobyl`).
+    pub unlocked_articles: RefCell<Vec<String>>,
     graphs: RefCell<noolith_data::ai_graph::AiGraphs>,
     level_name: RefCell<String>,
     /// What the exports keep between calls, each its own.
@@ -1568,6 +1570,7 @@ impl Engine {
             started: Cell::new(false),
             actor_statistics: RefCell::new(BTreeMap::new()),
             ranking: RefCell::new(BTreeSet::new()),
+            unlocked_articles: RefCell::new(Vec::new()),
             graphs: RefCell::new(noolith_data::ai_graph::AiGraphs::new(&data_dir_copy)),
             level_name: RefCell::new(String::new()),
             kept: Default::default(),

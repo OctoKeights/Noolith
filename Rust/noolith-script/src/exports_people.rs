@@ -1339,6 +1339,76 @@ pub(crate) fn add_people(b: ClassBuilder<'_, ObjectHandle>) -> ClassBuilder<'_, 
             text(s, &name)
         }),
     )
+    .function(
+        "set_character_community",
+        f!(|s| {
+            let (core, object) = this_core(s)?;
+            let id = object.borrow().desc.id;
+            let comm = s.string_lenient(2);
+            if let Some(alife) = core.alife() {
+                let index = alife.with_communities(core, |table| table.index(&comm));
+                if index >= 0
+                    && let Some(trader) = trader_of(core, id)
+                {
+                    trader.borrow_mut().trader.community_index = index;
+                }
+                if id == 0
+                    && let Some(player) = core.game_actor()
+                {
+                    player.borrow_mut().community = comm;
+                }
+                if s.top() >= 4
+                    && let Some(creature) = server_of(core, id, Kind::Creature)
+                {
+                    let mut c = creature.borrow_mut();
+                    c.squad = int(s, 3) as u8;
+                    c.group = int(s, 4) as u8;
+                }
+            }
+            Ok(0)
+        }),
+    )
+    .function(
+        "character_reputation",
+        f!(|s| {
+            let (core, object) = this_core(s)?;
+            let id = object.borrow().desc.id;
+            let rep = trader_of(core, id).map_or(0, |t| t.borrow().trader.reputation);
+            number(s, f64::from(rep))
+        }),
+    )
+    .function(
+        "change_character_reputation",
+        f!(|s| {
+            let (core, object) = this_core(s)?;
+            let id = object.borrow().desc.id;
+            if let Some(trader) = trader_of(core, id) {
+                let mut t = trader.borrow_mut();
+                t.trader.reputation = t.trader.reputation.wrapping_add(int(s, 2));
+            }
+            Ok(0)
+        }),
+    )
+    .function(
+        "character_name",
+        f!(|s| {
+            let (core, object) = this_core(s)?;
+            let id = object.borrow().desc.id;
+            let name = trader_of(core, id)
+                .map_or_else(String::new, |t| t.borrow().trader.character_name.clone());
+            text(s, &name)
+        }),
+    )
+    .function(
+        "character_icon",
+        f!(|s| {
+            let (core, object) = this_core(s)?;
+            let id = object.borrow().desc.id;
+            let icon = trader_of(core, id)
+                .map_or_else(String::new, |t| t.borrow().trader.character_icon.clone());
+            text(s, &icon)
+        }),
+    )
     // `character_rank` and `rank` (`CInventoryOwner::Rank`,
     // `CAI_Stalker::GetRank`): a person's rank, its server object's, and 0 for
     // anything else, as X-Ray gives.
@@ -2008,6 +2078,17 @@ pub(crate) fn add_people(b: ClassBuilder<'_, ObjectHandle>) -> ClassBuilder<'_, 
     )
     .function("in_loophole_fov", f!(|s| named_loophole_check(s, true)))
     .function("in_loophole_range", f!(|s| named_loophole_check(s, false)))
+    .function(
+        "wounded",
+        f!(|s| {
+            if s.top() >= 2 {
+                let v = s.boolean(2);
+                write(s, |o| o.person.wounded = v)
+            } else {
+                boolean(s, read(s, |o| o.person.wounded)?)
+            }
+        }),
+    )
 }
 
 fn set_relation(stack: &mut Stack) -> Result<i32, String> {

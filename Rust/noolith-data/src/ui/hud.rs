@@ -55,10 +55,17 @@ pub struct HudData {
     min_radius: Cell<f32>,
     max_radius: Cell<f32>,
     cross_color: Cell<Color>,
-    // `hud_states`.
+    // `hud_states` and SoC HUD boxes/indicators.
     health: Part,
     armor: Part,
     stamina: Part,
+    soc_armor_box: Part,
+    soc_weapon_box: Part,
+    soc_radiation: Part,
+    soc_bleeding: Part,
+    soc_starvation: Part,
+    soc_psy: Part,
+    soc_jammed: Part,
     cur_ammo: Part,
     fmj_ammo: Part,
     ap_ammo: Part,
@@ -113,6 +120,13 @@ impl Default for HudData {
             health: Part::default(),
             armor: Part::default(),
             stamina: Part::default(),
+            soc_armor_box: Part::default(),
+            soc_weapon_box: Part::default(),
+            soc_radiation: Part::default(),
+            soc_bleeding: Part::default(),
+            soc_starvation: Part::default(),
+            soc_psy: Part::default(),
+            soc_jammed: Part::default(),
             cur_ammo: Part::default(),
             fmj_ammo: Part::default(),
             ap_ammo: Part::default(),
@@ -613,7 +627,8 @@ pub trait HudExt: Window {
                 xml_init::create_static(&xml, &format!("{slot}_text"), Some(this), 0);
         }
 
-        // `CUIHudStatesWnd`: the panel in the bottom right.
+        // `CUIHudStatesWnd`: the panel in the bottom right (CoP/CS), or SoC's
+        // top-level statics + motion_icon.xml.
         if let Some(states) = xml_init::create_window(&xml, "hud_states", Some(this)) {
             let _scope = XmlScope::new(&xml, xml.navigate_to_node("hud_states", 0));
             let states = Some(&*states);
@@ -642,6 +657,8 @@ pub trait HudExt: Window {
             if let Some(weapon_icon) = get(&d.weapon_icon) {
                 weapon_icon.set_stretch_texture(true);
             }
+        } else {
+            init_soc_hud(this, d, &xml);
         }
         // `CUIMainIngameWnd`'s pick-up icon: the item the player looks at, near the
         // crosshair.
@@ -659,6 +676,10 @@ pub trait HudExt: Window {
         *d.quick_info.borrow_mut() = quick_info;
         d.use_tip.borrow_mut().clear();
         init_minimap(this, d);
+        if d.minimap_counter.borrow().is_none() {
+            *d.minimap_counter.borrow_mut() =
+                xml_init::create_static(&xml, "static_pda_online", Some(this), 0);
+        }
         self.update_quick_slots();
         true
     }
@@ -820,6 +841,102 @@ pub trait HudExt: Window {
 }
 
 impl<T: Window + ?Sized> HudExt for T {}
+
+fn init_soc_hud(this: &dyn Window, d: &HudData, xml: &XmlReader) {
+    if let Some(hb) = xml_init::create_static(xml, "static_health", Some(this), 0) {
+        *d.health.borrow_mut() =
+            xml_init::create_progress_bar(xml, "progress_bar_health", Some(&*hb));
+    }
+    if let Some(ab) = xml_init::create_static(xml, "static_armor", Some(this), 0) {
+        *d.armor.borrow_mut() =
+            xml_init::create_progress_bar(xml, "progress_bar_armor", Some(&*ab));
+        *d.soc_armor_box.borrow_mut() = Some(ab);
+    }
+    if let Some(wb) = xml_init::create_static(xml, "static_weapon", Some(this), 0) {
+        *d.ammo_combined.borrow_mut() = xml_init::create_static(xml, "static_ammo", Some(&*wb), 0);
+        *d.weapon_icon.borrow_mut() =
+            xml_init::create_static(xml, "static_wpn_icon", Some(&*wb), 0);
+        if let Some(wi) = get(&d.weapon_icon) {
+            wi.set_stretch_texture(true);
+        }
+        *d.soc_weapon_box.borrow_mut() = Some(wb);
+    }
+    for (idx, (slot, tag)) in [
+        (&d.soc_jammed, "weapon_jammed_static"),
+        (&d.soc_radiation, "radiation_static"),
+        (&d.soc_bleeding, "wound_static"),
+        (&d.soc_starvation, "starvation_static"),
+        (&d.soc_psy, "psy_health_static"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        if let Some(icon) = xml_init::create_static(xml, tag, Some(this), 0) {
+            let y = 120.0 + idx as f32 * 68.0;
+            icon.set_wnd_rect(Rect::new(955.0, y, 1019.0, y + 64.0));
+            icon.set_stretch_texture(true);
+            icon.show(false);
+            *slot.borrow_mut() = Some(icon);
+        }
+    }
+    let mut mxml = XmlReader::new();
+    if with_ui(|ui| ui.load_xml(&mut mxml, "motion_icon.xml", "ui")).unwrap_or(false)
+        && let Some(bg) = xml_init::create_static(&mxml, "background", Some(this), 0)
+    {
+        xml_init::create_static(&mxml, "state_normal", Some(&*bg), 0);
+        *d.stamina.borrow_mut() =
+            xml_init::create_progress_bar(&mxml, "power_progress", Some(&*bg));
+        xml_init::create_progress_bar(&mxml, "luminosity_progress", Some(&*bg));
+        xml_init::create_progress_bar(&mxml, "noise_progress", Some(&*bg));
+    }
+}
+
+fn update_soc_indicators(d: &HudData, actor: &ActorRef) {
+    let tint = |slot: &Part, level: i32| {
+        let Some(w) = get(slot) else { return };
+        if level <= 0 {
+            w.show(false);
+            return;
+        }
+        let col = match level {
+            1 => color_argb(255, 0, 255, 0),
+            2 => color_argb(255, 255, 255, 0),
+            _ => color_argb(255, 255, 40, 0),
+        };
+        w.set_texture_color(col);
+        w.show(true);
+    };
+    let a = actor.borrow();
+    let c = &a.condition;
+    let lvl = |v: f32| {
+        if v <= 0.0001 {
+            0
+        } else if v < 0.35 {
+            1
+        } else if v < 0.7 {
+            2
+        } else {
+            3
+        }
+    };
+    tint(&d.soc_radiation, lvl(c.radiation));
+    tint(&d.soc_bleeding, lvl(c.bleeding));
+    tint(&d.soc_psy, lvl(1.0 - c.psy_health));
+    tint(
+        &d.soc_starvation,
+        if c.satiety < 0.25 {
+            3
+        } else if c.satiety < 0.5 {
+            1
+        } else {
+            0
+        },
+    );
+    let jammed = a
+        .active_item()
+        .is_some_and(|it| it.borrow().condition < 0.35);
+    tint(&d.soc_jammed, if jammed { 2 } else { 0 });
+}
 
 fn parse_hud_rect(s: &str) -> Option<Rect> {
     let mut v = [0.0f32; 4];
@@ -1160,12 +1277,26 @@ pub fn hud_update(this: &dyn Window) {
         if let Some(bar) = get(&d.armor) {
             bar.set_progress_pos((armor * 100.0 * 35.0).ceil() / 35.0);
         }
+        if let Some(box_armor) = get(&d.soc_armor_box) {
+            box_armor.show(armor > 0.0);
+        }
         if let Some(bar) = get(&d.stamina) {
             bar.set_progress_pos((power * 100.0 * 35.0).ceil() / 35.0);
         }
         update_indicators(d, &actor);
+        update_soc_indicators(d, &actor);
         update_boosters(d, &actor);
         update_active_item(d, &actor);
+        if let Some(wb) = get(&d.soc_weapon_box) {
+            let active = actor.borrow().active_item();
+            let has_wpn = active.as_ref().is_some_and(|it| {
+                it.borrow()
+                    .info
+                    .as_ref()
+                    .is_some_and(|inf| matches!(inf.kind, ItemKind::Weapon | ItemKind::Grenade))
+            });
+            wb.show(has_wpn);
+        }
         this.update_quick_slots();
     }
     window_update(this);

@@ -32,8 +32,8 @@ use noolith_data::game::tasks::{
 use noolith_data::text::from_game_bytes;
 use noolith_data::ui::hud::HudExt;
 use noolith_data::ui::pda::{
-    FactionStateView, FactionWarView, MapSpot, MapWndExt, PdaLogEntry, PdaWndExt, TaskListEntry,
-    TaskView,
+    FactionStateView, FactionWarView, MapSpot, PdaArticleEntry, PdaContactEntry, PdaLogEntry,
+    PdaRankEntry, PdaSocView, PdaWndExt, TaskListEntry, TaskView,
 };
 use std::any::{Any, TypeId};
 use std::cell::{Cell, RefCell};
@@ -188,13 +188,14 @@ struct ScriptHost<'a> {
 }
 
 impl ScriptHost<'_> {
-    /// Calls the function "namespace.name"(task id), and gives `read` the stack
-    /// with its one result on top. Returns `None` if there is no such function or
-    /// it failed, both told to the log.
+    /// Calls the function "namespace.name"(task id, objective idx), and gives `read`
+    /// the stack with its one result on top. Returns `None` if there is no such
+    /// function or it failed, both told to the log.
     fn call_function<R>(
         &self,
         name: &str,
         task_id: &str,
+        objective_idx: u16,
         read: impl FnOnce(*mut lua_State) -> R,
     ) -> Option<R> {
         let core = self.core;
@@ -212,7 +213,8 @@ impl ScriptHost<'_> {
                 return None;
             }
             core.push_argument(&Arg::Text(task_id));
-            if lua_pcall(l, 1, 1, top + 1) != 0 {
+            core.push_argument(&Arg::Number(f64::from(objective_idx)));
+            if lua_pcall(l, 2, 1, top + 1) != 0 {
                 let message = Stack { l }.string_lenient(-1);
                 lua_settop(l, top);
                 core.log(
@@ -243,10 +245,10 @@ impl TaskHost for ScriptHost<'_> {
         self.core.transfer_info_portion(ACTOR, info, true);
     }
 
-    fn check(&mut self, function: &str, task_id: &str) -> bool {
+    fn check(&mut self, function: &str, task_id: &str, objective_idx: u16) -> bool {
         // Nothing is no, and anything but a boolean is yes.
         // SAFETY: `l` is the engine's state, with the function's result on top.
-        self.call_function(function, task_id, |l| unsafe {
+        self.call_function(function, task_id, objective_idx, |l| unsafe {
             match lua_type(l, -1) {
                 LUA_TNIL => false,
                 LUA_TBOOLEAN => lua_toboolean(l, -1) != 0,
@@ -256,8 +258,8 @@ impl TaskHost for ScriptHost<'_> {
         .unwrap_or(false)
     }
 
-    fn call(&mut self, function: &str, task_id: &str) {
-        self.call_function(function, task_id, |_| ());
+    fn call(&mut self, function: &str, task_id: &str, objective_idx: u16) {
+        self.call_function(function, task_id, objective_idx, |_| ());
     }
 
     fn add_map_location(&mut self, kind: &str, object_id: u16, hint: &str, _task_id: &str) {
@@ -397,15 +399,20 @@ impl Core {
     /// Gives the actor a task of the game's definitions (`CActor::AddGameTask`).
     /// Returns false if there is none or the actor has had it.
     pub fn give_task(&self, id: &str, time_to_complete_seconds: u32) -> bool {
-        self.tasks()
-            .give_by_id(
-                &mut ScriptHost { core: self },
-                id,
-                time_to_complete_seconds,
-                true,
-                0,
-            )
-            .is_some()
+        let given = self.tasks().give_by_id(
+            &mut ScriptHost { core: self },
+            id,
+            time_to_complete_seconds,
+            true,
+            0,
+        );
+        if let Some(task) = &given {
+            let art_id = task.borrow().root.article_id.clone();
+            if !art_id.is_empty() {
+                self.unlock_article(&art_id);
+            }
+        }
+        given.is_some()
     }
 
     /// Runs the frame of the tasks: every one in progress is checked.
@@ -544,9 +551,7 @@ impl Core {
             None => TaskView::default(),
         };
         pda.set_active_tasks(&view(TaskType::STORYLINE), &view(TaskType::ADDITIONAL));
-        if let Some(map) = pda.get_map() {
-            map.set_spots(spots);
-        }
+        pda.set_map_spots(spots);
         let logs: Vec<PdaLogEntry> = self
             .news()
             .borrow()
@@ -562,6 +567,10 @@ impl Core {
             })
             .collect();
         pda.set_log_entries(&logs);
+        if pda.pda().is_soc_mode() {
+            let soc_view = self.build_soc_pda_view(manager);
+            pda.set_soc_view(&soc_view);
+        }
         if pda.has_fraction_war() {
             let now_ms = self.host().time_global();
             let last_ms = self.ui_state.last_faction_war_ms.get();
@@ -571,6 +580,147 @@ impl Core {
                     pda.set_faction_war(&fw);
                 }
             }
+        }
+    }
+
+    fn build_soc_pda_view(&self, manager: &TaskManager) -> PdaSocView {
+        let tasks: Vec<(String, String, u32)> = manager
+            .tasks()
+            .into_iter()
+            .map(|t| {
+                let t = t.borrow();
+                (t.id.clone(), t.root.title.clone(), t.root.state.0)
+            })
+            .collect();
+        let articles: Vec<PdaArticleEntry> = self
+            .unlocked_articles
+            .borrow()
+            .iter()
+            .filter_map(|id| self.find_article(id))
+            .map(|a| PdaArticleEntry {
+                id: a.id,
+                name: a.name,
+                group: a.group,
+                text: a.text,
+                journal: a.kind == noolith_data::game::dialog::ArticleType::Journal,
+            })
+            .collect();
+        let mut contacts = Vec::new();
+        let mut rankings = Vec::new();
+        if let Some(sim) = self.alife() {
+            let max_d2 = sim.switch_distance().powi(2);
+            if let Some(actor_obj) = self.find_object(ACTOR) {
+                let apos = actor_obj.borrow().position();
+                for (&id, obj) in self.objects.borrow().iter() {
+                    if id == ACTOR {
+                        continue;
+                    }
+                    let Some(sobj) = sim.object(id) else {
+                        continue;
+                    };
+                    let (ok, name, comm_idx, rank_pts) = {
+                        let s = sobj.borrow();
+                        (
+                            s.kind.is_trader()
+                                && s.kind != crate::server_objects::Kind::Trader
+                                && s.alive(),
+                            s.trader.character_name.clone(),
+                            s.trader.community_index,
+                            s.trader.rank,
+                        )
+                    };
+                    if !ok
+                        || obj
+                            .try_borrow()
+                            .ok()
+                            .is_none_or(|o| o.position().distance_to_sqr(apos) > max_d2)
+                    {
+                        continue;
+                    }
+                    let community = if comm_idx < 0 {
+                        String::new()
+                    } else {
+                        sim.with_communities(self, |t| t.name(comm_idx).to_string())
+                    };
+                    let rank = match rank_pts {
+                        ..300 => "novice",
+                        300..600 => "experienced",
+                        600..900 => "veteran",
+                        _ => "master",
+                    }
+                    .to_string();
+                    let gw = sim.general_goodwill(self, id, ACTOR);
+                    let relation = if gw >= 1000 {
+                        "friend"
+                    } else if gw <= -1000 {
+                        "enemy"
+                    } else {
+                        "neutral"
+                    }
+                    .to_string();
+                    contacts.push(PdaContactEntry {
+                        name,
+                        community,
+                        rank,
+                        relation,
+                    });
+                }
+            }
+            let mut rows: Vec<(i32, bool, String)> = self
+                .ranking
+                .borrow()
+                .iter()
+                .copied()
+                .chain(std::iter::once(ACTOR))
+                .filter_map(|id| {
+                    let sobj = sim.object(id)?;
+                    let s = sobj.borrow();
+                    if !s.kind.is_trader() {
+                        return None;
+                    }
+                    Some((s.trader.rank, id == ACTOR, s.trader.character_name.clone()))
+                })
+                .collect();
+            rows.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
+            rows.dedup_by(|a, b| a.1 && b.1);
+            for (idx, (pts, is_actor, name)) in rows.iter().enumerate() {
+                if idx < 20 || *is_actor {
+                    rankings.push(PdaRankEntry {
+                        pos: idx + 1,
+                        name: name.clone(),
+                        points: *pts,
+                        is_actor: *is_actor,
+                    });
+                }
+            }
+        }
+        let stats_map = self.actor_statistics.borrow();
+        let sum_sec = |sec: &str| -> i32 {
+            stats_map
+                .get(sec)
+                .map_or(0, |m| m.values().map(|(_, pts)| *pts).sum())
+        };
+        let total_pts: i32 = stats_map
+            .values()
+            .flat_map(|m| m.values().map(|(_, pts)| *pts))
+            .sum();
+        let stats = [
+            ("st_pda_stalker_kills".to_string(), sum_sec("stalkerkills")),
+            ("st_pda_monster_kills".to_string(), sum_sec("monsterkills")),
+            ("st_pda_quest_complete".to_string(), sum_sec("quests")),
+            ("st_pda_total".to_string(), total_pts),
+        ];
+        let stat_details: Vec<(String, i32, i32)> = stats_map
+            .values()
+            .flat_map(|m| m.iter().map(|(k, (c, p))| (k.clone(), *c, *p)))
+            .collect();
+        PdaSocView {
+            tasks,
+            articles,
+            contacts,
+            rankings,
+            stats,
+            stat_details,
         }
     }
 
@@ -1065,16 +1215,30 @@ pub(crate) fn add_tasks(class: ClassBuilder<'_, ObjectHandle>) -> ClassBuilder<'
                 let Ok(task) = task_of(s, 2) else {
                     return Ok(0);
                 };
-                let (time_to_complete, timer) = (
-                    f64_to_u32(s.number_lenient(3)),
-                    if s.top() >= 5 {
-                        f64_to_u32(s.number_lenient(5))
-                    } else {
-                        0
-                    },
-                );
-                core.tasks()
-                    .give(&mut ScriptHost { core }, task, time_to_complete, timer);
+                let art_id = task.borrow().root.article_id.clone();
+                let raw_ttc = f64_to_u32(s.number_lenient(3));
+                // SoC calls 3-arg `give_task(task, time_ms, check_existing)` (`top == 4`),
+                // whereas CS/CoP call 4-arg `give_task(task, secs, check_existing, timer)`.
+                let (time_to_complete, timer) = if s.top() == 4 {
+                    (raw_ttc / 1000, 0)
+                } else {
+                    (
+                        raw_ttc,
+                        if s.top() >= 5 {
+                            f64_to_u32(s.number_lenient(5))
+                        } else {
+                            0
+                        },
+                    )
+                };
+                if core
+                    .tasks()
+                    .give(&mut ScriptHost { core }, task, time_to_complete, timer)
+                    .is_some()
+                    && !art_id.is_empty()
+                {
+                    core.unlock_article(&art_id);
+                }
                 Ok(0)
             }),
         )

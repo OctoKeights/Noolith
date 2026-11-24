@@ -71,10 +71,10 @@ pub trait TaskHost {
     /// Returns whether the actor has an info portion.
     fn has_info(&mut self, info: &str) -> bool;
     fn give_info(&mut self, info: &str);
-    /// A condition `function(task id)`. One that can't be found doesn't hold.
-    fn check(&mut self, function: &str, task_id: &str) -> bool;
-    /// A `function(task id)` run as the task completes or fails.
-    fn call(&mut self, function: &str, task_id: &str);
+    /// A condition `function(task id, objective idx)`. One that can't be found doesn't hold.
+    fn check(&mut self, function: &str, task_id: &str, objective_idx: u16) -> bool;
+    /// A `function(task id, objective idx)` run as the task completes or fails.
+    fn call(&mut self, function: &str, task_id: &str, objective_idx: u16);
     /// `CMapManager::AddMapLocation` for a task (kept across saves), and its
     /// removal.
     fn add_map_location(&mut self, kind: &str, object_id: u16, hint: &str, task_id: &str);
@@ -143,10 +143,15 @@ fn knows_all(host: &mut dyn TaskHost, infos: &[String]) -> bool {
 }
 
 /// `CheckFunctions`: there are some, and they all hold.
-fn all_hold(host: &mut dyn TaskHost, functions: &[String], task_id: &str) -> bool {
+fn all_hold(
+    host: &mut dyn TaskHost,
+    functions: &[String],
+    task_id: &str,
+    objective_idx: u16,
+) -> bool {
     let mut result = false;
     for function in functions {
-        result = !function.is_empty() && host.check(function, task_id);
+        result = !function.is_empty() && host.check(function, task_id, objective_idx);
         if !result {
             break;
         }
@@ -204,11 +209,13 @@ impl TaskObjective {
         {
             return TaskState::FAIL;
         }
-        if knows_all(host, &self.fail_infos) || all_hold(host, &self.fail_functions, task_id) {
+        if knows_all(host, &self.fail_infos)
+            || all_hold(host, &self.fail_functions, task_id, self.idx)
+        {
             return TaskState::FAIL;
         }
         if knows_all(host, &self.complete_infos)
-            || all_hold(host, &self.complete_functions, task_id)
+            || all_hold(host, &self.complete_functions, task_id, self.idx)
         {
             return TaskState::COMPLETED;
         }
@@ -224,6 +231,7 @@ pub struct GameTask {
     pub id: String,
     pub priority: u32,
     pub read: bool,
+    pub from_xml: bool,
     objectives: Vec<TaskObjective>,
     active_objective: u16,
 }
@@ -241,6 +249,7 @@ impl GameTask {
             id: String::new(),
             priority: 0,
             read: false,
+            from_xml: false,
             objectives: Vec::new(),
             active_objective: ROOT_OBJECTIVE,
         }
@@ -340,7 +349,7 @@ impl GameTask {
         let (objective, state) = {
             let t = task.borrow();
             (
-                if t.objectives.is_empty() {
+                if t.objectives.is_empty() && !t.from_xml {
                     None
                 } else {
                     Some(ROOT_OBJECTIVE)
@@ -388,7 +397,7 @@ impl GameTask {
                 host.give_info(info);
             }
             for function in functions.iter().filter(|function| !function.is_empty()) {
-                host.call(function, &task_id);
+                host.call(function, &task_id, place);
             }
         }
         GameTask::change_state_callback(task, place, host);
@@ -644,6 +653,7 @@ impl TaskManager {
             host.error(&format!("there is no game task {id}"));
             return false;
         };
+        task.from_xml = true;
         task.root.title = child_text(node, "title");
         task.priority = node
             .attribute("prio")
@@ -1030,10 +1040,11 @@ impl TaskManager {
             }
             let t = task.borrow();
             o += &format!(
-                "{{\"id\": \"{}\", \"prio\": {}, \"read\": {}, \"activeObj\": {}, \"root\": ",
+                "{{\"id\": \"{}\", \"prio\": {}, \"read\": {}, \"fromXml\": {}, \"activeObj\": {}, \"root\": ",
                 json_escape(&t.id),
                 t.priority,
                 t.read,
+                t.from_xml,
                 t.active_objective
             );
             write_obj(&mut o, &t.root);
@@ -1125,6 +1136,7 @@ impl TaskManager {
                     id: item.string_or("id", ""),
                     priority: f64_to_u32(item.number_or("prio", 0.0)),
                     read: item.bool_or("read", false),
+                    from_xml: item.bool_or("fromXml", false),
                     objectives: objs,
                     active_objective: f64_to_i32(item.number_or("activeObj", 0.0)) as u16,
                 })));
@@ -1162,10 +1174,10 @@ mod tests {
         fn give_info(&mut self, info: &str) {
             self.known.insert(info.to_string());
         }
-        fn check(&mut self, function: &str, _task_id: &str) -> bool {
+        fn check(&mut self, function: &str, _task_id: &str, _objective_idx: u16) -> bool {
             self.holding.contains(function)
         }
-        fn call(&mut self, function: &str, task_id: &str) {
+        fn call(&mut self, function: &str, task_id: &str, _objective_idx: u16) {
             self.log.push(format!("call {function} {task_id}"));
         }
         fn add_map_location(&mut self, kind: &str, object_id: u16, hint: &str, task_id: &str) {

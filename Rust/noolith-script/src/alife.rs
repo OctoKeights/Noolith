@@ -2194,7 +2194,41 @@ impl ALife {
                         let mut move_done = true;
                         if let Some(act) = o.world.monster_actions.first().cloned() {
                             if let Some(anim) = &act.animation {
-                                c.anim = anim.anim_name.clone();
+                                c.anim = if !anim.anim_name.is_empty() {
+                                    anim.anim_name.clone()
+                                } else {
+                                    match anim.anim_type {
+                                        1 => "sit_idle_0",
+                                        2 => "lie_idle_0",
+                                        3 => "eat_0",
+                                        4 => "sleep_0",
+                                        5 => "turn_left_0",
+                                        6 => "danger_0",
+                                        7 => "stand_attack_0",
+                                        _ => "stand_idle_0",
+                                    }
+                                    .to_string()
+                                };
+                            }
+                            if let Some(watch) = &act.watch {
+                                let look_delta = if watch.target_id != 0xFFFF {
+                                    self.objects
+                                        .borrow()
+                                        .get(&watch.target_id)
+                                        .and_then(|t| {
+                                            t.object.try_borrow().ok().map(|to| to.position)
+                                        })
+                                        .map(|tp| (tp.x - here[0], tp.z - here[2]))
+                                } else if watch.sight_type == 3 {
+                                    Some((watch.direction.x - here[0], watch.direction.z - here[2]))
+                                } else {
+                                    Some((watch.direction.x, watch.direction.z))
+                                };
+                                if let Some((dx, dz)) = look_delta
+                                    && dx * dx + dz * dz > 1e-4
+                                {
+                                    c.heading = (-dx).atan2(dz);
+                                }
                             }
                             if let Some(mv) = &act.movement {
                                 c.running = matches!(mv.move_type, 1 | 2 | 7);
@@ -3745,12 +3779,13 @@ impl Core {
     fn on_alife_switch(&self, simulator: &ALife, object: &ServerRef, online: bool) {
         let o = object.borrow();
         let creature = o.kind.is(Kind::Creature);
-        if o.id != 0 && !creature && simulator.is_level_object(self, &o) {
+        let creature_or_trader = creature || o.kind.is(Kind::Trader);
+        if o.id != 0 && !creature_or_trader && simulator.is_level_object(self, &o) {
             // A level object only, with nothing to show.
             self.pending_level_objects.borrow_mut().push((o.id, online));
             return;
         }
-        if !creature || o.id == 0 {
+        if !creature_or_trader || o.id == 0 {
             return;
         }
         self.pending_level_objects.borrow_mut().push((o.id, online));
@@ -3761,9 +3796,9 @@ impl Core {
             section: o.section_name.clone(),
             visual: o.visual_name.clone(),
             position: [o.position.x, o.position.y, o.position.z],
-            heading: o.torso.x,
-            alive: o.health > 0.0,
-            health: o.health,
+            heading: if creature { o.torso.x } else { o.angle.y },
+            alive: !creature || o.health > 0.0,
+            health: if creature { o.health } else { 1.0 },
             stalker: o.kind.is_trader(),
             squad: 0xFFFF,
             squad_index: 0,
@@ -3796,6 +3831,7 @@ impl Core {
         self.map_spots.borrow_mut().clear();
         self.actor_statistics.borrow_mut().clear();
         self.ranking.borrow_mut().clear();
+        self.unlocked_articles.borrow_mut().clear();
         let simulator = Rc::new(ALife::new(self));
         *self.alife.borrow_mut() = Some(simulator.clone());
 
@@ -3957,6 +3993,15 @@ impl Core {
         }
         o += "],\n";
 
+        o += "    \"articles\": [";
+        for (i, id) in self.unlocked_articles.borrow().iter().enumerate() {
+            if i != 0 {
+                o += ", ";
+            }
+            o += &format!("\"{}\"", json_escape(id));
+        }
+        o += "],\n";
+
         o += "    \"objects\": [\n";
         for (i, obj) in objects.iter().enumerate() {
             let comma = if i + 1 < objects.len() { "," } else { "" };
@@ -4010,6 +4055,7 @@ impl Core {
         self.map_spots.borrow_mut().clear();
         self.actor_statistics.borrow_mut().clear();
         self.ranking.borrow_mut().clear();
+        self.unlocked_articles.borrow_mut().clear();
         *self.actor_items.borrow_mut() = Default::default();
 
         let simulator = Rc::new(ALife::new(self));
@@ -4137,6 +4183,15 @@ impl Core {
             for item in ranks {
                 if let Json::Number(n) = item.value {
                     set.insert(f64_to_i32(n) as u16);
+                }
+            }
+        }
+        if let Some(Json::Array(arts)) = root.find("articles").map(|v| &v.value) {
+            let mut list = self.unlocked_articles.borrow_mut();
+            for item in arts {
+                let id = item.text();
+                if !id.is_empty() && !list.iter().any(|x| x == id) {
+                    list.push(id.to_string());
                 }
             }
         }

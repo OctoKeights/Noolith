@@ -1222,6 +1222,12 @@ const TRADER_FUNCTIONS: &[(&str, RustFunction)] = &[
         "community",
         f!(|s| {
             let v = trader(s)?.borrow().trader.community_index;
+            if v >= 0
+                && let Some((core, alife)) = s.core().and_then(|c| c.alife().map(|a| (c, a)))
+            {
+                let name = alife.with_communities(core, |t| t.name(v).to_string());
+                return text(s, &name);
+            }
             number(s, f64::from(v))
         }),
     ),

@@ -59,6 +59,11 @@ pub struct WorldObjectState {
     pub cycle_anim: String,
     pub bones_sound_playing: bool,
     pub heli: Box<HelicopterState>,
+    pub car: Box<CarState>,
+    pub trader_global_anim_ms: u32,
+    pub trader_head_anim_ms: u32,
+    pub trader_sound_ms: u32,
+    pub trader_ext_sound: u32,
     // Monster & stalker script-control state.
     pub script_controlled: bool,
     pub script_name: String,
@@ -115,6 +120,11 @@ impl Default for WorldObjectState {
             cycle_anim: String::new(),
             bones_sound_playing: false,
             heli: Box::default(),
+            car: Box::default(),
+            trader_global_anim_ms: 0,
+            trader_head_anim_ms: 0,
+            trader_sound_ms: 0,
+            trader_ext_sound: 0,
             script_controlled: false,
             script_name: String::new(),
             monster_actions: Vec::new(),
@@ -298,6 +308,46 @@ impl ScriptClass for PhysicObjectHandle {}
 pub struct HelicopterHandle(pub ObjectRef);
 impl ScriptClass for HelicopterHandle {}
 
+#[derive(Clone)]
+pub struct CarHandle(pub ObjectRef);
+impl ScriptClass for CarHandle {}
+
+/// `CCar` driving, turret, fuel, and health state (`ph_car`).
+#[derive(Clone, Debug)]
+pub struct CarState {
+    pub health: f32,
+    pub fuel: f32,
+    pub fuel_tank: f32,
+    pub fuel_consumption: f32,
+    pub wpn_active: bool,
+    pub wpn_fire: bool,
+    pub wpn_auto_fire: bool,
+    pub desired_dir: Fvector,
+    pub desired_pos: Option<Fvector>,
+    pub explode_time: u32,
+    pub exploded: bool,
+    pub velocity: Fvector,
+}
+
+impl Default for CarState {
+    fn default() -> Self {
+        Self {
+            health: 1.0,
+            fuel: 50.0,
+            fuel_tank: 80.0,
+            fuel_consumption: 0.05,
+            wpn_active: false,
+            wpn_fire: false,
+            wpn_auto_fire: false,
+            desired_dir: Fvector::new(0.0, 0.0, 1.0),
+            desired_pos: None,
+            explode_time: 0,
+            exploded: false,
+            velocity: Fvector::default(),
+        }
+    }
+}
+
 /// `cover_point` (`CCoverPoint`).
 #[derive(Clone, Debug, Default)]
 pub struct CoverPoint {
@@ -322,9 +372,14 @@ impl ScriptClass for ScriptHit {}
 /// `move` (`CScriptMovementAction`).
 #[derive(Clone, Debug, Default)]
 pub struct MoveAction {
+    pub body_state: i32,
     pub move_type: i32,
+    pub path_type: i32,
     pub patrol_path: String,
     pub dest_position: Option<Fvector>,
+    pub vertex_id: u32,
+    pub target_id: u16,
+    pub input_flags: i32,
     pub speed: f32,
 }
 impl ScriptClass for MoveAction {}
@@ -684,6 +739,9 @@ impl Core {
         let spawn = self.spawn();
         let objects: Vec<ObjectRef> = self.objects.borrow().values().cloned().collect();
         let mut anim_ended: Vec<ObjectRef> = Vec::new();
+        let mut trader_global_ended: Vec<ObjectRef> = Vec::new();
+        let mut trader_head_ended: Vec<ObjectRef> = Vec::new();
+        let mut trader_snd_ended: Vec<ObjectRef> = Vec::new();
         let mut heli_points: Vec<(ObjectRef, f32, Fvector, i32)> = Vec::new();
         let mut heli_shots: Vec<(u16, Fvector, u16, Fvector)> = Vec::new();
 
@@ -901,6 +959,18 @@ impl Core {
                         self.host().move_particles(handle, pos);
                     }
                 }
+                if o.world.trader_global_anim_ms != 0 && now_ms >= o.world.trader_global_anim_ms {
+                    o.world.trader_global_anim_ms = 0;
+                    trader_global_ended.push(object.clone());
+                }
+                if o.world.trader_head_anim_ms != 0 && now_ms >= o.world.trader_head_anim_ms {
+                    o.world.trader_head_anim_ms = 0;
+                    trader_head_ended.push(object.clone());
+                }
+                if o.world.trader_sound_ms != 0 && now_ms >= o.world.trader_sound_ms {
+                    o.world.trader_sound_ms = 0;
+                    trader_snd_ended.push(object.clone());
+                }
             }
             let fastcall = object.try_borrow().ok().and_then(|o| o.world.fastcall);
             if let Some((fn_ref, obj_ref)) = fastcall {
@@ -959,6 +1029,20 @@ impl Core {
                         script_anim_cb,
                         &[Arg::Bool(true), Arg::Number(0.0)],
                     );
+                }
+            }
+        }
+        for (cb_name, list) in [
+            ("trader_global_anim_request", trader_global_ended),
+            ("trader_head_anim_request", trader_head_ended),
+            ("trader_sound_end", trader_snd_ended),
+        ] {
+            let cb_id = self.script_callback_id(cb_name);
+            if cb_id >= 0 {
+                for obj in list {
+                    if obj.try_borrow().is_ok_and(|o| o.has_callback(cb_id)) {
+                        self.object_callback(&obj, cb_id, &[]);
+                    }
                 }
             }
         }
@@ -2025,6 +2109,14 @@ pub(crate) fn add_world(class: ClassBuilder<'_, ObjectHandle>) -> ClassBuilder<'
                 Ok(1)
             }),
         )
+        .function(
+            "get_car",
+            f!(|s| {
+                let object = this(s)?;
+                s.push_object(CarHandle(object))?;
+                Ok(1)
+            }),
+        )
         // Doors (`ph_door`, `bind_door_labx8`).
         .function(
             "on_door_is_closed",
@@ -2141,9 +2233,91 @@ pub(crate) fn add_world(class: ClassBuilder<'_, ObjectHandle>) -> ClassBuilder<'
                 Ok(0)
             }),
         )
-        .function("set_trader_global_anim", nothing)
-        .function("set_trader_head_anim", nothing)
-        .function("set_trader_sound", nothing)
+        .function(
+            "set_trader_global_anim",
+            f!(|s| {
+                let (core, object) = this_core(s)?;
+                let now = core.host().time_global();
+                object
+                    .try_borrow_mut()
+                    .map_err(q)?
+                    .world
+                    .trader_global_anim_ms = now.wrapping_add(2000).max(1);
+                Ok(0)
+            }),
+        )
+        .function(
+            "set_trader_head_anim",
+            f!(|s| {
+                let (core, object) = this_core(s)?;
+                let now = core.host().time_global();
+                object
+                    .try_borrow_mut()
+                    .map_err(q)?
+                    .world
+                    .trader_head_anim_ms = now.wrapping_add(1500).max(1);
+                Ok(0)
+            }),
+        )
+        .function(
+            "set_trader_sound",
+            f!(|s| {
+                let (core, object) = this_core(s)?;
+                let snd = s.string_lenient(2);
+                let now = core.host().time_global();
+                let pos = object.try_borrow().map_err(q)?.desc.position;
+                if !snd.is_empty() {
+                    let _ = core.host().start_sound(&SoundPlay {
+                        name: snd,
+                        positioned: true,
+                        position: pos,
+                        ..SoundPlay::default()
+                    });
+                }
+                let mut o = object.try_borrow_mut().map_err(q)?;
+                o.world.trader_sound_ms = now.wrapping_add(2000).max(1);
+                o.world.trader_head_anim_ms = now.wrapping_add(1500).max(1);
+                Ok(0)
+            }),
+        )
+        .function(
+            "external_sound_start",
+            f!(|s| {
+                let (core, object) = this_core(s)?;
+                let snd = s.string_lenient(2);
+                let pos = object.try_borrow().map_err(q)?.desc.position;
+                let handle = if snd.is_empty() {
+                    0
+                } else {
+                    core.host().start_sound(&SoundPlay {
+                        name: snd,
+                        positioned: true,
+                        position: pos,
+                        ..SoundPlay::default()
+                    })
+                };
+                let old = std::mem::replace(
+                    &mut object.try_borrow_mut().map_err(q)?.world.trader_ext_sound,
+                    handle,
+                );
+                if old != 0 {
+                    core.host().stop_sound(old, true);
+                }
+                Ok(0)
+            }),
+        )
+        .function(
+            "external_sound_stop",
+            f!(|s| {
+                let (core, object) = this_core(s)?;
+                let old =
+                    std::mem::take(&mut object.try_borrow_mut().map_err(q)?.world.trader_ext_sound);
+                if old != 0 {
+                    core.host().stop_sound(old, true);
+                }
+                Ok(0)
+            }),
+        )
         // Scripted monster / entity control (`mob_walker`, `mob_home`, `mob_jump`, etc.).
         .function(
             "script",
@@ -2215,6 +2389,53 @@ pub(crate) fn add_world(class: ClassBuilder<'_, ObjectHandle>) -> ClassBuilder<'
         .function(
             "reset_action",
             f!(|s| write(s, |o| o.world.monster_actions.clear())),
+        )
+        .function(
+            "reset_action_queue",
+            f!(|s| write(s, |o| o.world.monster_actions.clear())),
+        )
+        .function(
+            "action_count",
+            f!(|s| number(s, read(s, |o| o.world.monster_actions.len())? as f64)),
+        )
+        .function(
+            "action_by_index",
+            f!(|s| {
+                let idx = int(s, 2).max(0) as usize;
+                let act = read(s, |o| o.world.monster_actions.get(idx).cloned())?;
+                match act {
+                    Some(act) => {
+                        s.push_object(act)?;
+                        Ok(1)
+                    }
+                    None => nil(s),
+                }
+            }),
+        )
+        .function("can_script_capture", |s| boolean(s, true))
+        .function("fake_death_fall_down", |s| boolean(s, true))
+        .function("fake_death_stand_up", |s| boolean(s, true))
+        .function("skip_transfer_enemy", nothing)
+        .function("get_fsm_state", |s| number(s, 0.0))
+        .function(
+            "jump",
+            f!(|s| {
+                let (core, object) = this_core(s)?;
+                if let Ok(target) = s.get::<Fvector>(2) {
+                    let mut o = object.try_borrow_mut().map_err(q)?;
+                    let cur = o.position();
+                    let next = cur.mad((target - cur).normalize_safe(), 2.0);
+                    o.desc.position = [next.x, next.y, next.z];
+                    let id = o.desc.id;
+                    drop(o);
+                    if let Some(srv) = core.alife().and_then(|a| a.object(id))
+                        && let Ok(mut so) = srv.try_borrow_mut()
+                    {
+                        so.position = next;
+                    }
+                }
+                Ok(0)
+            }),
         )
         .function(
             "set_home",
@@ -3108,6 +3329,55 @@ pub fn register_world(lua: &mut Lua) -> Result<(), String> {
             }),
         )
         .function(
+            "GetCurrAltitude",
+            f!(|s| {
+                let o = heli_of(s)?;
+                let y = o.try_borrow().map_err(q)?.desc.position[1];
+                number(s, f64::from(y.max(0.0)))
+            }),
+        )
+        .function(
+            "SetCurrAltitude",
+            f!(|s| {
+                let o = heli_of(s)?;
+                o.try_borrow_mut().map_err(q)?.desc.position[1] = s.number_lenient(2) as f32;
+                Ok(0)
+            }),
+        )
+        .function(
+            "SetCurrVelocity",
+            f!(|s| {
+                let o = heli_of(s)?;
+                let spd = s.number_lenient(2) as f32;
+                let mut o = o.try_borrow_mut().map_err(q)?;
+                o.world.heli.max_velocity = spd.max(1.0);
+                let d = Fvector::new(
+                    o.desc.direction[0],
+                    o.desc.direction[1],
+                    o.desc.direction[2],
+                )
+                .normalize_safe();
+                o.world.heli.velocity = Fvector::new(d.x * spd, d.y * spd, d.z * spd);
+                Ok(0)
+            }),
+        )
+        .function(
+            "SetState",
+            f!(|s| {
+                let o = heli_of(s)?;
+                o.try_borrow_mut().map_err(q)?.world.heli.state = int(s, 2);
+                Ok(0)
+            }),
+        )
+        .function(
+            "PrepareDie",
+            f!(|s| {
+                let o = heli_of(s)?;
+                o.try_borrow_mut().map_err(q)?.world.heli.flame = true;
+                Ok(0)
+            }),
+        )
+        .function(
             "TurnLighting",
             f!(|s| {
                 let o = heli_of(s)?;
@@ -3175,6 +3445,8 @@ pub fn register_world(lua: &mut Lua) -> Result<(), String> {
             }),
         )
         .register()?;
+
+    register_car(lua)?;
 
     lua.class::<ScriptHit>("hit")
         .constructor(|s| Ok(s.get::<ScriptHit>(2).unwrap_or_default()))
@@ -3254,22 +3526,312 @@ pub fn register_world(lua: &mut Lua) -> Result<(), String> {
     register_entity_actions(lua)
 }
 
+fn car_of(s: &Stack) -> Result<ObjectRef, String> {
+    s.with(1, |h: &CarHandle| h.0.clone()).map_err(q)
+}
+
+fn register_car(lua: &mut Lua) -> Result<(), String> {
+    lua.class::<CarHandle>("CCar")
+        .constant("eWpnDesiredDir", 1.0)
+        .constant("eWpnDesiredPos", 2.0)
+        .constant("eWpnActivate", 3.0)
+        .constant("eWpnFire", 4.0)
+        .constant("eWpnAutoFire", 5.0)
+        .constant("eWpnToDefaultDir", 6.0)
+        .function(
+            "Action",
+            f!(|s| {
+                let o = car_of(s)?;
+                let (cmd, val) = (int(s, 2), int(s, 3) != 0);
+                let mut o = o.try_borrow_mut().map_err(q)?;
+                match cmd {
+                    3 => o.world.car.wpn_active = val,
+                    4 => o.world.car.wpn_fire = val,
+                    5 => o.world.car.wpn_auto_fire = val,
+                    6 => o.world.car.desired_pos = None,
+                    _ => {}
+                }
+                Ok(0)
+            }),
+        )
+        .function(
+            "SetParam",
+            f!(|s| {
+                let o = car_of(s)?;
+                let cmd = int(s, 2);
+                let v = s.get::<Fvector>(3).unwrap_or_default();
+                let mut o = o.try_borrow_mut().map_err(q)?;
+                if cmd == 1 {
+                    o.world.car.desired_dir = v;
+                } else if cmd == 2 {
+                    o.world.car.desired_pos = Some(v);
+                }
+                Ok(0)
+            }),
+        )
+        .function("CanHit", |s| boolean(s, true))
+        .function("FireDirDiff", |s| number(s, 0.0))
+        .function(
+            "IsObjectVisible",
+            f!(|s| {
+                let o = car_of(s)?;
+                let Some(target) = object_arg(s, 2) else {
+                    return boolean(s, false);
+                };
+                let (cpos, tpos, dead) = (
+                    o.try_borrow().map_err(q)?.position(),
+                    target.try_borrow().map_err(q)?.position(),
+                    target.try_borrow().map_err(q)?.dead,
+                );
+                boolean(s, !dead && cpos.distance_to(tpos) <= 150.0)
+            }),
+        )
+        .function(
+            "HasWeapon",
+            f!(|s| {
+                let o = car_of(s)?;
+                let sec = o.try_borrow().map_err(q)?.desc.section.clone();
+                let has = sec.contains("btr")
+                    || s.core().is_some_and(|c| {
+                        let sys = c.system_ini();
+                        let sys = sys.borrow();
+                        sys.line_exist(&sec, "mounted_weapon_definition")
+                    });
+                boolean(s, has)
+            }),
+        )
+        .function(
+            "GetfHealth",
+            f!(|s| {
+                let o = car_of(s)?;
+                let h = o.try_borrow().map_err(q)?.world.car.health;
+                number(s, f64::from(h))
+            }),
+        )
+        .function(
+            "SetfHealth",
+            f!(|s| {
+                let o = car_of(s)?;
+                let h = (s.number_lenient(2) as f32).clamp(0.0, 1.0);
+                o.try_borrow_mut().map_err(q)?.world.car.health = h;
+                Ok(0)
+            }),
+        )
+        .function(
+            "SetExplodeTime",
+            f!(|s| {
+                let o = car_of(s)?;
+                o.try_borrow_mut().map_err(q)?.world.car.explode_time =
+                    f64_to_u32(s.number_lenient(2));
+                Ok(0)
+            }),
+        )
+        .function(
+            "Explode",
+            f!(|s| {
+                let o = car_of(s)?;
+                let mut o = o.try_borrow_mut().map_err(q)?;
+                o.world.car.health = 0.0;
+                o.world.car.exploded = true;
+                Ok(0)
+            }),
+        )
+        .function(
+            "CarExplode",
+            f!(|s| {
+                let o = car_of(s)?;
+                let mut o = o.try_borrow_mut().map_err(q)?;
+                o.world.car.health = 0.0;
+                o.world.car.exploded = true;
+                Ok(0)
+            }),
+        )
+        .function(
+            "CurrentVel",
+            f!(|s| {
+                let o = car_of(s)?;
+                let v = o.try_borrow().map_err(q)?.world.car.velocity;
+                s.push_object(v)?;
+                Ok(1)
+            }),
+        )
+        .function(
+            "GetFuel",
+            f!(|s| {
+                let o = car_of(s)?;
+                let v = o.try_borrow().map_err(q)?.world.car.fuel;
+                number(s, f64::from(v))
+            }),
+        )
+        .function(
+            "SetFuel",
+            f!(|s| {
+                let o = car_of(s)?;
+                o.try_borrow_mut().map_err(q)?.world.car.fuel = s.number_lenient(2) as f32;
+                Ok(0)
+            }),
+        )
+        .function(
+            "GetFuelTank",
+            f!(|s| {
+                let o = car_of(s)?;
+                let v = o.try_borrow().map_err(q)?.world.car.fuel_tank;
+                number(s, f64::from(v))
+            }),
+        )
+        .function(
+            "GetFuelConsumption",
+            f!(|s| {
+                let o = car_of(s)?;
+                let v = o.try_borrow().map_err(q)?.world.car.fuel_consumption;
+                number(s, f64::from(v))
+            }),
+        )
+        .register()
+}
+
 fn register_entity_actions(lua: &mut Lua) -> Result<(), String> {
     lua.class::<MoveAction>("move")
         .constructor(|s| {
-            let mut m = MoveAction::default();
-            if s.top() >= 2 {
+            let mut m = MoveAction {
+                vertex_id: 0xFFFF_FFFF,
+                target_id: 0xFFFF,
+                ..MoveAction::default()
+            };
+            let top = s.top();
+            if top >= 5
+                && matches!(s.value(2), Value::Number(_))
+                && matches!(s.value(3), Value::Number(_))
+                && matches!(s.value(4), Value::Number(_))
+            {
+                // Stalker 4/5-arg: `move(body, move_type, path_type, target[, speed])`.
+                m.body_state = int(s, 2);
+                m.move_type = int(s, 3);
+                m.path_type = int(s, 4);
+                if let Ok(p) = s.get::<Fvector>(5) {
+                    m.dest_position = Some(p);
+                } else if let Ok(name) = s.with(5, |p: &crate::exports_patrol::ScriptPatrol| {
+                    p.name().to_owned()
+                }) {
+                    m.patrol_path = name;
+                } else if let Some(obj) = object_arg(s, 5)
+                    && let Ok(o) = obj.try_borrow()
+                {
+                    m.target_id = o.desc.id;
+                    m.dest_position = Some(o.position());
+                }
+                if top >= 6 {
+                    m.speed = s.number_lenient(6) as f32;
+                }
+            } else if top >= 4
+                && matches!(s.value(2), Value::Number(_))
+                && matches!(s.value(3), Value::Number(_))
+                && let Ok(p) = s.get::<Fvector>(4)
+            {
+                // Monster vertex+pos: `move(act_type, vertex_id, position[, dist])`.
                 m.move_type = int(s, 2);
-            }
-            if let Ok(p) = s.get::<Fvector>(3) {
+                m.vertex_id = f64_to_u32(s.number_lenient(3));
                 m.dest_position = Some(p);
-            } else if let Ok(name) = s.with(3, |p: &crate::exports_patrol::ScriptPatrol| {
-                p.name().to_owned()
-            }) {
-                m.patrol_path = name;
+            } else {
+                if top >= 2 {
+                    m.move_type = int(s, 2);
+                    m.input_flags = m.move_type;
+                }
+                if let Ok(p) = s.get::<Fvector>(3) {
+                    m.dest_position = Some(p);
+                } else if let Ok(name) = s.with(3, |p: &crate::exports_patrol::ScriptPatrol| {
+                    p.name().to_owned()
+                }) {
+                    m.patrol_path = name;
+                } else if let Some(obj) = object_arg(s, 3)
+                    && let Ok(o) = obj.try_borrow()
+                {
+                    m.target_id = o.desc.id;
+                    m.dest_position = Some(o.position());
+                } else if top >= 3 && matches!(s.value(3), Value::Number(_)) {
+                    // Car driving: `move(input_flags, speed)`.
+                    m.speed = s.number_lenient(3) as f32;
+                }
             }
             Ok(m)
         })
+        .function(
+            "body",
+            f!(|s| {
+                let v = int(s, 2);
+                s.with_mut(1, |m: &mut MoveAction| m.body_state = v)
+                    .map_err(q)?;
+                Ok(0)
+            }),
+        )
+        .function(
+            "move",
+            f!(|s| {
+                let v = int(s, 2);
+                s.with_mut(1, |m: &mut MoveAction| m.move_type = v)
+                    .map_err(q)?;
+                Ok(0)
+            }),
+        )
+        .function(
+            "path",
+            f!(|s| {
+                let v = int(s, 2);
+                s.with_mut(1, |m: &mut MoveAction| m.path_type = v)
+                    .map_err(q)?;
+                Ok(0)
+            }),
+        )
+        .function(
+            "object",
+            f!(|s| {
+                if let Some(obj) = object_arg(s, 2)
+                    && let Ok(o) = obj.try_borrow()
+                {
+                    let (id, pos) = (o.desc.id, o.position());
+                    s.with_mut(1, |m: &mut MoveAction| {
+                        m.target_id = id;
+                        m.dest_position = Some(pos);
+                    })
+                    .map_err(q)?;
+                }
+                Ok(0)
+            }),
+        )
+        .function(
+            "patrol",
+            f!(|s| {
+                let name = s
+                    .with(2, |p: &crate::exports_patrol::ScriptPatrol| {
+                        p.name().to_owned()
+                    })
+                    .unwrap_or_else(|_| s.string_lenient(2));
+                s.with_mut(1, |m: &mut MoveAction| m.patrol_path = name)
+                    .map_err(q)?;
+                Ok(0)
+            }),
+        )
+        .function(
+            "position",
+            f!(|s| {
+                let p = s.get::<Fvector>(2).map_err(q)?;
+                s.with_mut(1, |m: &mut MoveAction| m.dest_position = Some(p))
+                    .map_err(q)?;
+                Ok(0)
+            }),
+        )
+        .function(
+            "input",
+            f!(|s| {
+                let (flags, spd) = (int(s, 2), s.number_lenient(3) as f32);
+                s.with_mut(1, |m: &mut MoveAction| {
+                    m.input_flags = flags;
+                    m.speed = spd;
+                })
+                .map_err(q)?;
+                Ok(0)
+            }),
+        )
         .function("completed", |s| boolean(s, true))
         .register()?;
 
@@ -3393,6 +3955,7 @@ fn register_entity_actions(lua: &mut Lua) -> Result<(), String> {
         .function("completed", |s| boolean(s, true))
         .function("move", |s| boolean(s, true))
         .function("watch", |s| boolean(s, true))
+        .function("look", |s| boolean(s, true))
         .function("anim", |s| boolean(s, true))
         .function("sound", |s| boolean(s, true))
         .function("particle", |s| boolean(s, true))
@@ -3738,5 +4301,98 @@ mod tests {
             vec![Value::Number(1.0)]
         );
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn soc_trader_car_articles_tasks_and_list_wnd_work() {
+        let (mut eng, log) = engine(&[
+            (
+                "configs/system.ltx",
+                "[actor]\nclass = O_ACTOR\ncommunity = actor\n[m_trader]\nclass = AI_TRD_S\n[m_btr]\nclass = C_NIVA\nmounted_weapon_definition = wpn\n[info_portions]\nfiles = infos\n[encyclopedia]\nfiles = enc\n[game_relations]\ncommunities = actor, 0, stalker, 1\nattitude_neutal_threshold = -400\nattitude_friend_threshold = 500\n",
+            ),
+            ("configs/alife.ltx", "[alife]\n"),
+            (
+                "configs/gameplay/enc.xml",
+                "<xml><article id=\"art_sid\" name=\"Sidorovich\" group=\"Diary\" article_type=\"journal\"><text>sid_note</text></article></xml>",
+            ),
+            (
+                "configs/gameplay/infos.xml",
+                "<xml><info_portion id=\"inf_sid\"><article>art_sid</article><task>soc_single_obj</task></info_portion></xml>",
+            ),
+            (
+                "configs/gameplay/game_tasks.xml",
+                "<xml><game_task id=\"soc_single_obj\" prio=\"1\"><title>Sid Job</title><objective><text>Talk</text><function_complete>soc_t.chk</function_complete></objective></game_task></xml>",
+            ),
+            (
+                "scripts/_g.script",
+                "callback = { article_info = 5, task_state = 7, trader_global_anim_request = 14, trader_head_anim_request = 15, trader_sound_end = 16 }\nfunction start_game_callback() end",
+            ),
+            (
+                "scripts/soc_t.script",
+                "seen_art = ''\nseen_obj_idx = -1\nseen_task_cb = -1\ntrader_evs = 0\nfunction chk(id, obj_idx) seen_obj_idx = obj_idx return true end",
+            ),
+        ]);
+        eng.start();
+        assert_eq!(eng.start_game(), Ok(()), "{:?}", log.borrow());
+        for (id, name, section) in [
+            (0, "actor", "actor"),
+            (1, "escape_trader", "m_trader"),
+            (2, "esc_btr", "m_btr"),
+        ] {
+            eng.spawn_object(ObjectSpawn {
+                id,
+                name: name.into(),
+                section: section.into(),
+                ..ObjectSpawn::default()
+            })
+            .unwrap();
+        }
+        let res = eng
+            .lua()
+            .run_str(
+                "local actor = level.object_by_id(0)
+                 local trd = level.object_by_id(1)
+                 local btr = level.object_by_id(2):get_car()
+                 actor:set_callback(callback.article_info, function(npc, grp, nm, tp) soc_t.seen_art = grp .. ':' .. nm .. ':' .. tp end)
+                 actor:set_callback(callback.task_state, function(t, o, s) soc_t.seen_task_cb = o:get_idx() end)
+                 trd:set_callback(callback.trader_global_anim_request, function() soc_t.trader_evs = soc_t.trader_evs + 1 end)
+                 trd:set_callback(callback.trader_sound_end, function() soc_t.trader_evs = soc_t.trader_evs + 10 end)
+                 trd:set_trader_global_anim('idle')
+                 trd:set_trader_sound('hello', 'talk_0')
+                 actor:give_info_portion('inf_sid')
+                 btr:Action(CCar.eWpnActivate, 1)
+                 btr:SetParam(CCar.eWpnDesiredPos, vector():set(5, 0, 10))
+                 class 'my_item' (CUIListItemEx)
+                 function my_item:__init(lbl) super() self.lbl = lbl self:SetTextColor(255, 200, 180, 120) end
+                 local lw = CUIListWnd()
+                 local it = my_item('save1')
+                 local added = lw:AddItem(it)
+                 lw:SetFocusedItem(0)
+                 local sel = lw:GetSelectedItem()
+                 local got = lw:GetItem(sel)
+                 local unset_comm = alife():actor():community()
+                 actor:set_character_community('actor', 0, 0)
+                 local se_comm = alife():actor():community()
+                 return soc_t.seen_art, soc_t.seen_task_cb, btr:HasWeapon(), added, sel, got.lbl, unset_comm, se_comm",
+            )
+            .unwrap();
+        assert_eq!(
+            res,
+            vec![
+                Value::Str("Diary:Sidorovich:1".into()),
+                Value::Number(0.0),
+                Value::Bool(true),
+                Value::Bool(true),
+                Value::Number(0.0),
+                Value::Str("save1".into()),
+                Value::Number(-1.0),
+                Value::Str("actor".into()),
+            ]
+        );
+        eng.core().update_tasks();
+        assert_eq!(
+            eng.lua().run_str("return soc_t.seen_obj_idx").unwrap(),
+            vec![Value::Number(0.0)]
+        );
     }
 }

@@ -12308,7 +12308,7 @@ impl TaskHost for DumpTaskHost {
         escape(info, &mut self.out);
         self.say("\n");
     }
-    fn check(&mut self, function: &str, task_id: &str) -> bool {
+    fn check(&mut self, function: &str, task_id: &str, _objective_idx: u16) -> bool {
         let holds = self.holding.contains(function);
         self.say("  check ");
         escape(function, &mut self.out);
@@ -12317,7 +12317,7 @@ impl TaskHost for DumpTaskHost {
         self.say(if holds { " 1\n" } else { " 0\n" });
         holds
     }
-    fn call(&mut self, function: &str, task_id: &str) {
+    fn call(&mut self, function: &str, task_id: &str, _objective_idx: u16) {
         self.say("  call ");
         escape(function, &mut self.out);
         self.say(" ");

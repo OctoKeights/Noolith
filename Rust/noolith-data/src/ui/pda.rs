@@ -796,6 +796,65 @@ pub struct PdaLogEntry {
     pub talk: bool,
 }
 
+/// Unlocked encyclopedia or journal article for Shadow of Chernobyl's PDA.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PdaArticleEntry {
+    pub id: String,
+    pub name: String,
+    pub group: String,
+    pub text: String,
+    pub journal: bool,
+}
+
+/// Nearby stalker contact entry for Shadow of Chernobyl's Contacts tab.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PdaContactEntry {
+    pub name: String,
+    pub community: String,
+    pub rank: String,
+    pub relation: String,
+}
+
+/// Top-20 stalker ranking row for Shadow of Chernobyl's Ranking tab.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PdaRankEntry {
+    pub pos: usize,
+    pub name: String,
+    pub points: i32,
+    pub is_actor: bool,
+}
+
+/// Snapshot of Shadow of Chernobyl's 7-tab PDA data.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PdaSocView {
+    pub tasks: Vec<(String, String, u32)>,
+    pub articles: Vec<PdaArticleEntry>,
+    pub contacts: Vec<PdaContactEntry>,
+    pub rankings: Vec<PdaRankEntry>,
+    pub stats: [(String, i32); 4],
+    pub stat_details: Vec<(String, i32, i32)>,
+}
+
+#[derive(Default)]
+struct SocPdaWidgets {
+    mode: Cell<bool>,
+    pages: [Part; 7],
+    tasks_tabs: Part,
+    tasks_list: Part,
+    full_map: Part,
+    diary_tabs: Part,
+    diary_list: Part,
+    diary_text: Part,
+    contacts_list: Part,
+    ranking_list: Part,
+    stats_master: Part,
+    stats_detail: Part,
+    enc_list: Part,
+    enc_header: Part,
+    enc_info: Part,
+    view: RefCell<PdaSocView>,
+}
+
 type Part = RefCell<Option<Wnd>>;
 
 #[derive(Default)]
@@ -875,7 +934,14 @@ pub struct PdaWndData {
     logs_xml: RefCell<Option<Rc<XmlReader>>>,
     shown_logs: RefCell<Vec<PdaLogEntry>>,
     shown_logs_mask: Cell<u8>,
+    soc: SocPdaWidgets,
     active_tab: RefCell<String>,
+}
+
+impl PdaWndData {
+    pub fn is_soc_mode(&self) -> bool {
+        self.soc.mode.get()
+    }
 }
 
 fn part(p: &Part) -> Option<Wnd> {
@@ -1298,6 +1364,404 @@ fn rebuild_ranking_factions(d: &PdaWndData, view: &FactionWarView) {
     }
 }
 
+fn create_soc_line(xml: &XmlReader, path: &str, parent: &dyn Window) -> Option<Wnd> {
+    let w: Wnd = FrameLine::new(path);
+    if !xml_init::init_frame_line(xml, path, 0, &*w) {
+        return None;
+    }
+    w.set_auto_delete(true);
+    parent.attach_child(&w);
+    Some(w)
+}
+
+fn create_soc_tabs(
+    xml: &XmlReader,
+    path: &str,
+    parent: &dyn Window,
+    target: &dyn Window,
+) -> Option<Wnd> {
+    let w: Wnd = TabControl::new(path);
+    if !xml_init::init_tab_control(xml, path, 0, &*w) {
+        return None;
+    }
+    w.set_auto_delete(true);
+    w.set_message_target(Some(target));
+    parent.attach_child(&w);
+    Some(w)
+}
+
+fn create_soc_list(
+    xml: &XmlReader,
+    path: &str,
+    parent: &dyn Window,
+    target: &dyn Window,
+) -> Option<Wnd> {
+    let w: Wnd = ListBox::new(path);
+    if !xml_init::init_list_box(xml, path, 0, &*w) {
+        return None;
+    }
+    w.set_auto_delete(true);
+    w.set_message_target(Some(target));
+    parent.attach_child(&w);
+    Some(w)
+}
+
+fn init_soc_pda(this: &dyn Window, xml: &XmlReader) {
+    let d = data::<PdaWndData>(this);
+    d.soc.mode.set(true);
+    create_soc_line(xml, "mbbackground_frame_line", this);
+    if let Some(timer) = create_soc_line(xml, "timer_frame_line", this) {
+        *d.clock.borrow_mut() =
+            xml_init::create_static(xml, "timer_frame_line:title", Some(&*timer), 0);
+    }
+    init_soc_tasks_and_map(this, d);
+    init_soc_diary_and_contacts(this, d);
+    init_soc_stats_and_enc(this, d);
+}
+
+fn init_soc_tasks_and_map(this: &dyn Window, d: &PdaWndData) {
+    if let Some(ev) = xml_init::load_ui_xml("pda_events.xml")
+        && let Some(wnd) = xml_init::create_window(&ev, "main_wnd", Some(this))
+    {
+        let _s0 = XmlScope::new(&ev, ev.navigate_to_node("main_wnd", 0));
+        if let Some(lf) = create_background(&ev, "left_frame", &*wnd) {
+            let _s1 = XmlScope::new(&ev, ev.navigate_to_node("left_frame", 0));
+            if let Some(hdr) = create_soc_line(&ev, "left_frame_header", &*lf) {
+                xml_init::create_static(&ev, "left_frame_header:title", Some(&*hdr), 0);
+            }
+            *d.soc.tasks_tabs.borrow_mut() = create_soc_tabs(&ev, "filter_tab", &*lf, this);
+            *d.soc.tasks_list.borrow_mut() = xml_init::create_scroll_view(&ev, "list", Some(&*lf));
+        }
+        if let Some(rf) = xml_init::create_window(&ev, "right_frame", Some(&*wnd)) {
+            let _s1 = XmlScope::new(&ev, ev.navigate_to_node("right_frame", 0));
+            let map: Wnd = MapWnd::new();
+            map.set_auto_delete(true);
+            rf.attach_child(&map);
+            map.init_map(&ev, "map_wnd");
+            *d.map.borrow_mut() = Some(map);
+        }
+        *d.soc.pages[0].borrow_mut() = Some(wnd);
+    }
+    if let Some(mp) = xml_init::load_ui_xml("pda_map.xml") {
+        let map: Wnd = MapWnd::new();
+        map.set_auto_delete(true);
+        this.attach_child(&map);
+        if map.init_map(&mp, "map_wnd") {
+            *d.soc.full_map.borrow_mut() = Some(map.clone());
+            *d.soc.pages[1].borrow_mut() = Some(map);
+        }
+    }
+}
+
+fn init_soc_diary_and_contacts(this: &dyn Window, d: &PdaWndData) {
+    if let Some(di) = xml_init::load_ui_xml("events_new.xml")
+        && let Some(wnd) = xml_init::create_window(&di, "main_wnd", Some(this))
+    {
+        let _s0 = XmlScope::new(&di, di.navigate_to_node("main_wnd", 0));
+        if let Some(lf) = create_background(&di, "left_frame", &*wnd) {
+            let _s1 = XmlScope::new(&di, di.navigate_to_node("left_frame", 0));
+            create_soc_line(&di, "left_frame_header", &*lf);
+            *d.soc.diary_tabs.borrow_mut() =
+                create_soc_tabs(&di, "left_frame_header:filter_tab", &*lf, this);
+            if let Some(wa) = xml_init::create_window(&di, "work_area", Some(&*lf)) {
+                *d.soc.diary_list.borrow_mut() =
+                    create_soc_list(&di, "work_area:src_list", &*wa, this);
+            }
+        }
+        if let Some(rf) = create_background(&di, "right_frame", &*wnd) {
+            let _s1 = XmlScope::new(&di, di.navigate_to_node("right_frame", 0));
+            create_soc_line(&di, "right_frame_header", &*rf);
+            if let Some(wa) = xml_init::create_window(&di, "work_area", Some(&*rf)) {
+                *d.soc.diary_text.borrow_mut() =
+                    xml_init::create_scroll_view(&di, "work_area:scroll_view", Some(&*wa));
+            }
+        }
+        *d.soc.pages[2].borrow_mut() = Some(wnd);
+    }
+    if let Some(ct) = xml_init::load_ui_xml("pda_contacts_new.xml")
+        && let Some(wnd) = xml_init::create_window(&ct, "main_wnd", Some(this))
+    {
+        if let Some(lf) = create_background(&ct, "left_frame_window", &*wnd) {
+            if let Some(hdr) = create_soc_line(&ct, "left_frame_line", &*lf) {
+                xml_init::create_static(&ct, "left_frame_line:title", Some(&*hdr), 0);
+            }
+            *d.soc.contacts_list.borrow_mut() =
+                xml_init::create_scroll_view(&ct, "list", Some(&*lf));
+        }
+        if let Some(rf) = create_background(&ct, "right_frame_window", &*wnd) {
+            create_soc_line(&ct, "right_frame_line", &*rf);
+        }
+        *d.soc.pages[3].borrow_mut() = Some(wnd);
+    }
+}
+
+fn init_soc_stats_and_enc(this: &dyn Window, d: &PdaWndData) {
+    if let Some(rk) = xml_init::load_ui_xml("stalkers_ranking.xml")
+        && let Some(wnd) = xml_init::create_window(&rk, "main_wnd", Some(this))
+    {
+        if let Some(inf) = create_background(&rk, "info_frame_window", &*wnd) {
+            if let Some(hdr) = create_soc_line(&rk, "info_frame_line", &*inf) {
+                xml_init::create_static(&rk, "info_frame_line:title", Some(&*hdr), 0);
+            }
+            *d.soc.ranking_list.borrow_mut() =
+                xml_init::create_scroll_view(&rk, "list", Some(&*inf));
+        }
+        if let Some(ch) = create_background(&rk, "chicon_frame_window", &*wnd) {
+            create_soc_line(&rk, "chicon_frame_line", &*ch);
+        }
+        *d.soc.pages[4].borrow_mut() = Some(wnd);
+    }
+    if let Some(st) = xml_init::load_ui_xml("actor_statistic.xml")
+        && let Some(wnd) = xml_init::create_window(&st, "main_wnd", Some(this))
+    {
+        if let Some(ch) = create_background(&st, "chicon_frame_window", &*wnd) {
+            create_soc_line(&st, "chicon_frame_line", &*ch);
+            *d.soc.stats_master.borrow_mut() =
+                xml_init::create_scroll_view(&st, "master_list", Some(&*ch));
+        }
+        if let Some(inf) = create_background(&st, "info_frame_window", &*wnd) {
+            create_soc_line(&st, "info_frame_line", &*inf);
+            xml_init::create_static(&st, "article_header_static", Some(&*inf), 0);
+            *d.soc.stats_detail.borrow_mut() =
+                xml_init::create_scroll_view(&st, "detail_list", Some(&*inf));
+        }
+        *d.soc.pages[5].borrow_mut() = Some(wnd);
+    }
+    if let Some(en) = xml_init::load_ui_xml("encyclopedia.xml")
+        && let Some(wnd) = xml_init::create_window(&en, "main_wnd", Some(this))
+    {
+        if let Some(rf) = create_background(&en, "right_frame_window", &*wnd) {
+            if let Some(hdr) = create_soc_line(&en, "right_frame_line", &*rf) {
+                xml_init::create_static(&en, "right_frame_line:title", Some(&*hdr), 0);
+            }
+            *d.soc.enc_list.borrow_mut() = create_soc_list(&en, "idx_list", &*rf, this);
+        }
+        if let Some(lf) = create_background(&en, "left_frame_window", &*wnd) {
+            create_soc_line(&en, "left_frame_line", &*lf);
+            *d.soc.enc_header.borrow_mut() =
+                xml_init::create_static(&en, "article_header_static", Some(&*lf), 0);
+            *d.soc.enc_info.borrow_mut() =
+                xml_init::create_scroll_view(&en, "info_list", Some(&*lf));
+        }
+        *d.soc.pages[6].borrow_mut() = Some(wnd);
+    }
+}
+
+fn soc_tab_index(id: &str) -> usize {
+    match id {
+        "eptTasks" | "0" => 0,
+        "eptMap" | "1" => 1,
+        "eptLogs" | "2" => 2,
+        "eptContacts" | "3" => 3,
+        "eptRanking" | "4" => 4,
+        "5" => 5,
+        "6" => 6,
+        _ => 0,
+    }
+}
+
+fn add_soc_text_row(list: &Wnd, text: &str, color: Color) {
+    let w = list.get_desired_child_width().max(180.0);
+    let item: Wnd = Static::new("soc_row");
+    item.set_auto_delete(true);
+    item.set_wnd_rect(Rect::new(0.0, 0.0, w, 20.0));
+    if let Some(font) = with_ui(|ui| ui.fonts.get("letterica16").cloned()).flatten() {
+        item.set_font(Some(font));
+    }
+    item.set_text_color(color);
+    item.set_text_complex_mode(true);
+    item.set_text(text);
+    item.adjust_height_to_text();
+    if item.get_height() < 18.0 {
+        item.set_height(18.0);
+    }
+    list.add_window(&item, true);
+}
+
+fn rebuild_soc_tasks(d: &PdaWndData) {
+    let Some(list) = part(&d.soc.tasks_list) else {
+        return;
+    };
+    list.clear_view();
+    let wanted_state = match part(&d.soc.tasks_tabs)
+        .map(|t| t.get_active_id())
+        .as_deref()
+    {
+        Some("1") => 2u32,
+        Some("2") => 0u32,
+        _ => 1u32,
+    };
+    let view = d.soc.view.borrow();
+    for (_, title, state) in &view.tasks {
+        if *state == wanted_state {
+            let color = if *state == 1 {
+                0xFFE7_A80C
+            } else {
+                0xFFB5_AA94
+            };
+            add_soc_text_row(&list, &translate(title), color);
+        }
+    }
+}
+
+fn rebuild_soc_diary(d: &PdaWndData) {
+    let Some(lb) = part(&d.soc.diary_list) else {
+        return;
+    };
+    lb.remove_all();
+    let news_mode = part(&d.soc.diary_tabs).is_some_and(|t| t.get_active_id() == "1");
+    if news_mode {
+        for entry in d.shown_logs.borrow().iter().rev() {
+            let (_, m, day, h, min) = split_time(entry.time_ms);
+            let label = format!("{h:02}:{min:02} {day:02}.{m:02} {}", translate(&entry.text));
+            lb.add_text_item(&label);
+        }
+    } else {
+        for art in d.soc.view.borrow().articles.iter().filter(|a| a.journal) {
+            lb.add_text_item(&translate(&art.name));
+        }
+    }
+    if lb.get_size() > 0 {
+        lb.set_selected_index(0);
+    }
+    rebuild_soc_diary_text(d);
+}
+
+fn rebuild_soc_diary_text(d: &PdaWndData) {
+    let (Some(lb), Some(sv)) = (part(&d.soc.diary_list), part(&d.soc.diary_text)) else {
+        return;
+    };
+    sv.clear_view();
+    let idx = lb.get_selected_index();
+    if idx < 0 {
+        return;
+    }
+    let idx = idx as usize;
+    let news_mode = part(&d.soc.diary_tabs).is_some_and(|t| t.get_active_id() == "1");
+    if news_mode {
+        if let Some(entry) = d.shown_logs.borrow().iter().rev().nth(idx) {
+            add_soc_text_row(&sv, &translate(&entry.text), WHITE);
+        }
+    } else if let Some(art) = d
+        .soc
+        .view
+        .borrow()
+        .articles
+        .iter()
+        .filter(|a| a.journal)
+        .nth(idx)
+    {
+        add_soc_text_row(&sv, &translate(&art.text), WHITE);
+    }
+}
+
+fn rebuild_soc_contacts_and_ranks(d: &PdaWndData) {
+    let view = d.soc.view.borrow();
+    if let Some(list) = part(&d.soc.contacts_list) {
+        list.clear_view();
+        for c in &view.contacts {
+            let line = format!(
+                "{} — {} ({}, {})",
+                translate(&c.name),
+                translate(&c.community),
+                translate(&c.rank),
+                translate(&c.relation)
+            );
+            add_soc_text_row(&list, &line, 0xFFE1_E1FA);
+        }
+    }
+    if let Some(list) = part(&d.soc.ranking_list) {
+        list.clear_view();
+        for r in &view.rankings {
+            let line = format!("{:>2}. {} — {}", r.pos, translate(&r.name), r.points);
+            let color = if r.is_actor { 0xFFFF_B4B4 } else { 0xFFB4_B4B4 };
+            add_soc_text_row(&list, &line, color);
+        }
+    }
+}
+
+fn rebuild_soc_stats_and_enc(d: &PdaWndData) {
+    {
+        let view = d.soc.view.borrow();
+        if let Some(master) = part(&d.soc.stats_master) {
+            master.clear_view();
+            for (label, val) in &view.stats {
+                let line = format!("{}: {}", translate(label), val);
+                add_soc_text_row(&master, &line, 0xFFE6_E6C8);
+            }
+        }
+        if let Some(detail) = part(&d.soc.stats_detail) {
+            detail.clear_view();
+            for (key, cnt, pts) in &view.stat_details {
+                let line = format!("{}: {} ({})", translate(key), cnt, pts);
+                add_soc_text_row(&detail, &line, 0xFFD0_D0D0);
+            }
+        }
+        if let Some(lb) = part(&d.soc.enc_list) {
+            lb.remove_all();
+            for art in view.articles.iter().filter(|a| !a.journal) {
+                let label = if art.group.is_empty() {
+                    translate(&art.name)
+                } else {
+                    format!("{} / {}", translate(&art.group), translate(&art.name))
+                };
+                lb.add_text_item(&label);
+            }
+            if lb.get_size() > 0 {
+                lb.set_selected_index(0);
+            }
+        }
+    }
+    rebuild_soc_enc_text(d);
+}
+
+fn rebuild_soc_enc_text(d: &PdaWndData) {
+    let (Some(lb), Some(sv)) = (part(&d.soc.enc_list), part(&d.soc.enc_info)) else {
+        return;
+    };
+    sv.clear_view();
+    let idx = lb.get_selected_index();
+    let view = d.soc.view.borrow();
+    let found = (idx >= 0).then(|| {
+        view.articles
+            .iter()
+            .filter(|a| !a.journal)
+            .nth(idx as usize)
+    });
+    if let Some(Some(art)) = found {
+        if let Some(hdr) = part(&d.soc.enc_header) {
+            hdr.set_text(&translate(&art.name));
+        }
+        add_soc_text_row(&sv, &translate(&art.text), WHITE);
+    } else if let Some(hdr) = part(&d.soc.enc_header) {
+        hdr.set_text("");
+    }
+}
+
+fn handle_soc_message(d: &PdaWndData, sender: Option<&dyn Window>, message: i32) -> bool {
+    let is = |p: &Part| match (sender, part(p)) {
+        (Some(sender), Some(w)) => w.is(sender),
+        _ => false,
+    };
+    if is(&d.soc.tasks_tabs) && message == msg::TAB_CHANGED {
+        rebuild_soc_tasks(d);
+        return true;
+    }
+    if is(&d.soc.diary_tabs) && message == msg::TAB_CHANGED {
+        rebuild_soc_diary(d);
+        return true;
+    }
+    if is(&d.soc.diary_list) && message == msg::LIST_ITEM_CLICKED {
+        rebuild_soc_diary_text(d);
+        return true;
+    }
+    if is(&d.soc.enc_list) && message == msg::LIST_ITEM_CLICKED {
+        rebuild_soc_enc_text(d);
+        return true;
+    }
+    false
+}
+
 /// The logs' page (pda_logs.xml): the period, its filters and buttons, and the
 /// scrollable news/talk history.
 fn init_logs_page(this: &dyn Window, logs: Rc<XmlReader>) {
@@ -1400,24 +1864,29 @@ pub trait PdaWndExt: Window {
         xml_init::create_static(&xml, "background_static", Some(this), 0);
 
         // The tabs' pages, under the frame's top (they're drawn in the PDA's screen).
-        if let Some(tasks) = xml_init::load_ui_xml("pda_tasks.xml") {
-            init_tasks_page(this, &tasks);
+        if xml.node_exist("timer_frame_line", 0) {
+            init_soc_pda(this, &xml);
+        } else {
+            if let Some(tasks) = xml_init::load_ui_xml("pda_tasks.xml") {
+                init_tasks_page(this, &tasks);
+            }
+            if let Some(fw) = xml_init::load_ui_xml("pda_fraction_war.xml") {
+                init_fraction_war_page(this, &fw);
+            }
+            if let Some(ranking) = xml_init::load_ui_xml("pda_ranking.xml") {
+                init_ranking_page(this, Rc::new(ranking));
+            }
+            if let Some(logs) = xml_init::load_ui_xml("pda_logs.xml") {
+                init_logs_page(this, Rc::new(logs));
+            }
+            // Over the pages: the noise, caption, clock and close button.
+            xml_init::create_static(&xml, "noice_static", Some(this), 0);
+            *d.caption.borrow_mut() =
+                xml_init::create_static(&xml, "caption_static", Some(this), 0);
+            *d.clock.borrow_mut() = xml_init::create_static(&xml, "clock_wnd", Some(this), 0);
+            *d.close_button.borrow_mut() =
+                xml_init::create_3t_button(&xml, "close_button", Some(this), 0);
         }
-        if let Some(fw) = xml_init::load_ui_xml("pda_fraction_war.xml") {
-            init_fraction_war_page(this, &fw);
-        }
-        if let Some(ranking) = xml_init::load_ui_xml("pda_ranking.xml") {
-            init_ranking_page(this, Rc::new(ranking));
-        }
-        if let Some(logs) = xml_init::load_ui_xml("pda_logs.xml") {
-            init_logs_page(this, Rc::new(logs));
-        }
-        // Over the pages: the noise, caption, clock, close button and the tabs.
-        xml_init::create_static(&xml, "noice_static", Some(this), 0);
-        *d.caption.borrow_mut() = xml_init::create_static(&xml, "caption_static", Some(this), 0);
-        *d.clock.borrow_mut() = xml_init::create_static(&xml, "clock_wnd", Some(this), 0);
-        *d.close_button.borrow_mut() =
-            xml_init::create_3t_button(&xml, "close_button", Some(this), 0);
         let tabs: Wnd = TabControl::new("CUITabControl");
         tabs.set_auto_delete(true);
         this.attach_child(&tabs);
@@ -1435,12 +1904,40 @@ pub trait PdaWndExt: Window {
         if let Some(map) = part(&d.map) {
             map.set_map_actor(actor.clone());
         }
+        if let Some(full_map) = part(&d.soc.full_map) {
+            full_map.set_map_actor(actor.clone());
+        }
         *d.actor.borrow_mut() = actor;
     }
 
-    /// Sets the active tab: "eptTasks", "eptRanking" or "eptLogs".
+    /// Sets the active tab: "eptTasks", "eptRanking", "eptLogs", or SoC's 7 tabs.
     fn set_active_pda_tab(&self, id: &str) {
         let d = self.pda();
+        if d.soc.mode.get() {
+            let idx = soc_tab_index(id);
+            let tab_id = idx.to_string();
+            *d.active_tab.borrow_mut() = tab_id.clone();
+            if let Some(tabs) = part(&d.tabs)
+                && tabs.get_active_id() != tab_id
+            {
+                tabs.set_active_tab(&tab_id);
+            }
+            for (i, page) in d.soc.pages.iter().enumerate() {
+                if let Some(page) = part(page) {
+                    page.show(i == idx);
+                }
+            }
+            if idx == 0
+                && let Some(map) = part(&d.map)
+            {
+                map.view_actor();
+            } else if idx == 1
+                && let Some(full_map) = part(&d.soc.full_map)
+            {
+                full_map.view_actor();
+            }
+            return;
+        }
         *d.active_tab.borrow_mut() = id.to_string();
         if let Some(tabs) = part(&d.tabs)
             && tabs.get_active_id() != id
@@ -1563,6 +2060,28 @@ pub trait PdaWndExt: Window {
         part(&self.pda().map)
     }
 
+    fn set_map_spots(&self, spots: Vec<MapSpot>) {
+        let d = self.pda();
+        if let Some(full_map) = part(&d.soc.full_map) {
+            full_map.set_spots(spots.clone());
+        }
+        if let Some(map) = part(&d.map) {
+            map.set_spots(spots);
+        }
+    }
+
+    fn set_soc_view(&self, view: &PdaSocView) {
+        let d = self.pda();
+        if !d.soc.mode.get() || *d.soc.view.borrow() == *view {
+            return;
+        }
+        *d.soc.view.borrow_mut() = view.clone();
+        rebuild_soc_tasks(d);
+        rebuild_soc_diary(d);
+        rebuild_soc_contacts_and_ranks(d);
+        rebuild_soc_stats_and_enc(d);
+    }
+
     fn has_fraction_war(&self) -> bool {
         self.pda().fraction_war.wnd.borrow().is_some()
             || self.pda().fraction_list.borrow().is_some()
@@ -1590,6 +2109,9 @@ pub trait PdaWndExt: Window {
         *d.shown_logs.borrow_mut() = entries.to_vec();
         d.shown_logs_mask.set(mask);
         rebuild_logs_list(d);
+        if d.soc.mode.get() {
+            rebuild_soc_diary(d);
+        }
     }
 }
 
@@ -1605,15 +2127,24 @@ fn play(sound: &str) {
 
 pub fn pda_wnd_show(this: &dyn Window, show: bool) {
     let d = data::<PdaWndData>(this);
-    if show
-        && !this.is_shown()
-        && *d.active_tab.borrow() == "eptTasks"
-        && let Some(map) = part(&d.map)
-    {
-        dialog_show(this, show);
-        map.view_actor();
-        play("interface\\pda\\pda_on");
-        return;
+    if show && !this.is_shown() {
+        let active = d.active_tab.borrow().clone();
+        if (active == "eptTasks" || active == "0")
+            && let Some(map) = part(&d.map)
+        {
+            dialog_show(this, show);
+            map.view_actor();
+            play("interface\\pda\\pda_on");
+            return;
+        }
+        if active == "1"
+            && let Some(full_map) = part(&d.soc.full_map)
+        {
+            dialog_show(this, show);
+            full_map.view_actor();
+            play("interface\\pda\\pda_on");
+            return;
+        }
     }
     if !show && this.is_shown() {
         play("interface\\pda\\pda_off");
@@ -1748,6 +2279,9 @@ pub fn pda_wnd_send_message(
         d.shown_logs_mask
             .set(u8::from(show_news) | (u8::from(show_talk) << 1));
         rebuild_logs_list(d);
+        return;
+    }
+    if d.soc.mode.get() && handle_soc_message(d, sender, message) {
         return;
     }
     window_send_message(this, sender, message, data_of);

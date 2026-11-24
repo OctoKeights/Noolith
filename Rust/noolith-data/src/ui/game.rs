@@ -536,12 +536,26 @@ impl GameUi {
             self.show_inventory(true);
             return true;
         }
-        if action == "active_jobs" || action == "map" {
+        if action == "active_jobs" {
             self.show_pda(true, "eptTasks");
             return true;
         }
+        if action == "map" {
+            let tab = if self.get_pda().is_some_and(|p| p.pda().is_soc_mode()) {
+                "eptMap"
+            } else {
+                "eptTasks"
+            };
+            self.show_pda(true, tab);
+            return true;
+        }
         if action == "contacts" {
-            self.show_pda(true, "eptRanking");
+            let tab = if self.get_pda().is_some_and(|p| p.pda().is_soc_mode()) {
+                "eptContacts"
+            } else {
+                "eptRanking"
+            };
+            self.show_pda(true, tab);
             return true;
         }
         let Some(actor) = actor else { return false };
@@ -616,7 +630,7 @@ impl GameUi {
         self.update_scope();
         if let Some(hud) = self.get_hud()
             && self.hud_visible.get()
-            && !self.any_dialog()
+            && !self.holder.hides_indicators()
         {
             hud.update();
         }
@@ -651,21 +665,23 @@ impl GameUi {
         // `CUIGameCustom::Render`: the item in hand's UI (the scope), under the
         // indicators, which a scope hides.
         let scope_wnd = self.scope_wnd.borrow().clone();
-        if let (true, Some(scope_wnd), false) =
-            (self.scope_shown.get(), scope_wnd, self.any_dialog())
-        {
+        if let (true, Some(scope_wnd), false) = (
+            self.scope_shown.get(),
+            scope_wnd,
+            self.holder.hides_indicators(),
+        ) {
             scope_wnd.draw();
         }
         if let Some(hud) = self.get_hud()
             && self.hud_visible.get()
-            && !self.any_dialog()
+            && !self.holder.hides_indicators()
             && !self.scope_shown.get()
         {
             hud.draw();
         }
         if let Some(messages) = self.get_messages()
             && self.hud_visible.get()
-            && !self.any_dialog()
+            && !self.holder.hides_indicators()
         {
             messages.draw();
         }
