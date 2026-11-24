@@ -33,6 +33,9 @@ pub struct GameMaterial {
     pub flags: u32,
     pub friction: f32,
     pub damping: f32,
+    pub spring: f32,
+    pub bounce_start_velocity: f32,
+    pub bouncing: f32,
     /// 1 for no slow-down when walking through it.
     pub flotation: f32,
     pub sound_occlusion: f32,
@@ -74,6 +77,9 @@ impl Default for GameMaterial {
             flags: 0,
             friction: 1.0,
             damping: 1.0,
+            spring: 1.0,
+            bounce_start_velocity: 0.0,
+            bouncing: 0.0,
             flotation: 1.0,
             sound_occlusion: 0.0,
             shoot_factor: 0.0,
@@ -130,6 +136,11 @@ fn read_material(c: ByteReader) -> Result<GameMaterial, ReadError> {
     if let Some(mut p) = c.chunk(GAMEMTL_CHUNK_PHYSICS).filter(|p| p.size() >= 8) {
         m.friction = p.f32()?;
         m.damping = p.f32()?;
+        if p.remaining() >= 12 {
+            m.spring = p.f32()?;
+            m.bounce_start_velocity = p.f32()?;
+            m.bouncing = p.f32()?;
+        }
     }
     if let Some(mut f) = c.chunk(GAMEMTL_CHUNK_FACTORS).filter(|f| f.size() >= 16) {
         m.shoot_factor = f.f32()?;
@@ -209,12 +220,13 @@ impl GameMaterialLibrary {
         &self.pairs
     }
 
-    /// Returns the index (file order) of the material with this name, in any case.
+    /// Returns the index (file order) of the material with this name, in any case
+    /// and with `/` or `\` separators.
     pub fn index_of(&self, name: &str) -> Option<usize> {
-        let key = lower(name);
+        let key = lower(name).replace('/', "\\");
         self.materials
             .iter()
-            .position(|material| lower(&material.name) == key)
+            .position(|material| lower(&material.name).replace('/', "\\") == key)
     }
 
     /// Returns the index of the material with this id.
@@ -355,5 +367,30 @@ mod tests {
         );
         library.load(b"").unwrap();
         assert!(library.materials().is_empty() && library.pairs().is_empty());
+
+        // Full 20-byte GAMEMTL_CHUNK_PHYSICS carries spring, bounce start speed, and bouncing.
+        let main = [&11u32.to_le_bytes()[..], b"materials\\metal\0"].concat();
+        let phys20: Vec<u8> = [1.0f32, 1.0, 0.9, 2.5, 0.35]
+            .iter()
+            .flat_map(|v| v.to_le_bytes())
+            .collect();
+        let full = chunk(
+            GAMEMTLS_CHUNK_MTLS,
+            &chunk(
+                0,
+                &[
+                    chunk(GAMEMTL_CHUNK_MAIN, &main),
+                    chunk(GAMEMTL_CHUNK_FLAGS, &GameMaterial::BOUNCEABLE.to_le_bytes()),
+                    chunk(GAMEMTL_CHUNK_PHYSICS, &phys20),
+                ]
+                .concat(),
+            ),
+        );
+        library.load(&full).unwrap();
+        let metal = &library.materials()[0];
+        assert_eq!(
+            (metal.spring, metal.bounce_start_velocity, metal.bouncing),
+            (0.9, 2.5, 0.35)
+        );
     }
 }

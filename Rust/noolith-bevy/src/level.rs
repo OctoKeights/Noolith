@@ -272,15 +272,18 @@ fn take_level(
         .collect();
     // What the physics bumps into stays as long as the level: drawing it
     // again leaves it be.
+    let material_library = scene.material_library;
     let colliders = scene.colliders.len();
-    for (transform, collider) in scene.colliders {
-        commands.spawn((
+    for (transform, collider, material) in scene.colliders {
+        let mut entity = commands.spawn((
             RigidBody::Static,
             collider,
             transform,
             DespawnOnExit(AppState::Playing),
         ));
+        physics::insert_static_material(&mut entity, material_library.as_deref(), material);
     }
+    commands.insert_resource(physics::PhysicsMaterials(material_library));
     debug!("Noolith: {colliders} colliders");
     let level_start = if let Some(saved) = saved.as_deref() {
         LevelStart {
@@ -377,6 +380,7 @@ fn spawn_level(
     cameras: Query<&Transform, (With<Camera3d>, With<LevelPart>)>,
     mut grass: Option<ResMut<LevelGrass>>,
     unit_ball: Option<Res<lamps::UnitBall>>,
+    physics_materials: Option<Res<physics::PhysicsMaterials>>,
     mut material_assets: MaterialAssets,
     mut media: ResMut<Assets<ScatteringMedium>>,
     environment: Option<Res<LevelEnvironment>>,
@@ -507,11 +511,15 @@ fn spawn_level(
     let moved = props_physic.chain(lying);
     let mut placed = 0;
     let ball = unit_ball.as_ref().map(|ball| &ball.0);
+    let mtl_lib = physics_materials
+        .as_deref()
+        .and_then(|res| res.0.as_deref());
     for (physic_index, object, item) in moved {
         let drawing = physics::Drawing {
             meshes: &data.meshes,
             looks: &looks,
             bindposes: data.physic_bindposes[object.model].as_ref(),
+            materials: mtl_lib,
             raster,
             lamps: settings.lamps,
         };

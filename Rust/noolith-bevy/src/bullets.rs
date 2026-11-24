@@ -49,6 +49,10 @@ use crate::{AppState, space, textures};
 const MAX_WALLMARKS: usize = 256;
 const WALLMARK_TTL_S: f32 = 120.0;
 
+/// Queues a surface wallmark (bullet hole, blast scorch, or physics collide mark).
+#[derive(Message, Clone, Debug)]
+pub struct SpawnWallmark(pub Wallmark);
+
 /// The bullets in flight in the level, plus pooled tracer & wallmark visuals.
 #[derive(Resource, Default)]
 struct Bullets {
@@ -86,6 +90,7 @@ pub struct BulletsPlugin;
 impl Plugin for BulletsPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<Bullets>()
+            .add_message::<SpawnWallmark>()
             .add_systems(
                 Update,
                 (
@@ -767,12 +772,16 @@ fn draw_tracers_and_wallmarks(
     time: Res<Time>,
     choice: Option<Res<LevelChoice>>,
     mut bullets: ResMut<Bullets>,
+    mut external_wallmarks: MessageReader<SpawnWallmark>,
     cameras: Query<&GlobalTransform, (With<Camera3d>, With<LevelPart>)>,
     mut visibilities: Query<&mut Visibility>,
     meshes: Option<ResMut<Assets<Mesh>>>,
     materials: Option<ResMut<Assets<StandardMaterial>>>,
     images: Option<ResMut<Assets<Image>>>,
 ) {
+    for queued in external_wallmarks.read() {
+        bullets.pending_wallmarks.push(queued.0.clone());
+    }
     let dt = time.delta_secs();
     for (_, ttl) in &mut bullets.wallmarks {
         *ttl -= dt;

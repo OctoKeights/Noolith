@@ -25,7 +25,9 @@ use std::f32::consts::PI;
 use std::path::Path;
 
 use noolith_data::chunks::{ByteReader, ReadError};
+use noolith_data::game::combat::random_int;
 use noolith_data::game::server_entities::{AlifeObjectState, read_alife_object_state};
+use noolith_data::game_materials::{GameMaterial, GameMaterialLibrary};
 use noolith_data::json::{JsonValue, parse_json, read_text_file};
 
 use crate::animation::{Key, Skeleton};
@@ -423,15 +425,137 @@ pub enum BodyShape {
 }
 
 /// One body of a shell: the bone it moves (with every bone rigid to it), its
-/// shapes, and its mass.
+/// shapes, its game material name, and its mass.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ShellBody {
     pub bone: usize,
     pub shapes: Vec<BodyShape>,
+    /// The game material name ("materials/metal", "objects/large_furniture"),
+    /// or empty when the bone names none.
+    pub material: String,
     /// kg.
     pub mass: f32,
     /// Held still.
     pub fixed: bool,
+}
+
+/// Fallback material for dynamic objects whose model names none.
+pub const DEFAULT_OBJECT_MATERIAL: &str = "default_object";
+/// Minimum approaching normal speed (m/s) for a collision sound.
+pub const MIN_IMPACT_SPEED: f32 = 1.2;
+/// Approaching normal speed (m/s) at which a collision sound reaches full volume.
+pub const MAX_IMPACT_SPEED: f32 = 8.0;
+/// Minimum approaching normal speed (m/s) for collision particles.
+pub const PARTICLE_IMPACT_SPEED: f32 = 2.0;
+/// Minimum approaching normal speed (m/s) for collision surface marks.
+pub const MARK_IMPACT_SPEED: f32 = 3.5;
+
+/// Resolved physical contact parameters of a [`GameMaterial`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MaterialPhysics {
+    pub material: Option<usize>,
+    pub friction: f32,
+    pub restitution: f32,
+}
+
+impl Default for MaterialPhysics {
+    fn default() -> Self {
+        MaterialPhysics {
+            material: None,
+            friction: 0.5,
+            restitution: 0.0,
+        }
+    }
+}
+
+/// Maps a known [`GameMaterial`] index in `library` to dry friction and bounce.
+pub fn material_physics_at(library: &GameMaterialLibrary, index: usize) -> MaterialPhysics {
+    let Some(m) = library.materials().get(index) else {
+        return MaterialPhysics::default();
+    };
+    let friction = (m.friction.max(0.0) * 0.6).clamp(0.0, 2.0);
+    let restitution = if m.flags & GameMaterial::BOUNCEABLE != 0 {
+        (if m.bouncing > 0.0 { m.bouncing } else { 0.35 }).clamp(0.0, 0.9)
+    } else {
+        0.0
+    };
+    MaterialPhysics {
+        material: Some(index),
+        friction,
+        restitution,
+    }
+}
+
+/// Resolves a body's game material name against `library` (falling back to
+/// `default_object` or `default`) and computes its contact friction and bounce.
+pub fn material_physics(library: Option<&GameMaterialLibrary>, name: &str) -> MaterialPhysics {
+    let Some(library) = library else {
+        return MaterialPhysics::default();
+    };
+    let index = (!name.is_empty())
+        .then(|| library.index_of(name))
+        .flatten()
+        .or_else(|| library.index_of(DEFAULT_OBJECT_MATERIAL))
+        .or_else(|| library.index_of("default"));
+    match index {
+        Some(index) => material_physics_at(library, index),
+        None => MaterialPhysics::default(),
+    }
+}
+
+/// Sound, particle, and wallmark effects triggered by a physics contact.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ImpactEffect {
+    pub sound: Option<String>,
+    pub particles: Option<String>,
+    pub mark: Option<String>,
+    pub volume: f32,
+}
+
+fn pick_entry(list: &[String]) -> Option<String> {
+    let count = i32::try_from(list.len()).ok().filter(|&n| n > 0)?;
+    usize::try_from(random_int(count))
+        .ok()
+        .and_then(|idx| list.get(idx))
+        .cloned()
+}
+
+/// Evaluates `SGameMtlPair` impact effects for two colliding materials meeting
+/// at `normal_speed` (m/s). Returns `None` below [`MIN_IMPACT_SPEED`] or when
+/// the pair defines no effects.
+pub fn collision_impact(
+    library: &GameMaterialLibrary,
+    mtl_a: Option<usize>,
+    mtl_b: Option<usize>,
+    normal_speed: f32,
+) -> Option<ImpactEffect> {
+    if normal_speed < MIN_IMPACT_SPEED {
+        return None;
+    }
+    let (a, b) = mtl_a.zip(mtl_b)?;
+    let pair = library.pair(a, b)?;
+    let volume = ((normal_speed - MIN_IMPACT_SPEED) / (MAX_IMPACT_SPEED - MIN_IMPACT_SPEED))
+        .clamp(0.08, 1.0);
+    let sound = pick_entry(&pair.collide_sounds);
+    let particles = (normal_speed >= PARTICLE_IMPACT_SPEED)
+        .then(|| pick_entry(&pair.collide_particles))
+        .flatten();
+    let suppress_wm = [a, b]
+        .into_iter()
+        .filter_map(|i| library.materials().get(i))
+        .any(|m| m.flags & GameMaterial::SUPPRESS_WALLMARKS != 0);
+    let mark = (normal_speed >= MARK_IMPACT_SPEED && !suppress_wm)
+        .then(|| pick_entry(&pair.collide_marks))
+        .flatten();
+    if sound.is_none() && particles.is_none() && mark.is_none() {
+        return None;
+    }
+    Some(ImpactEffect {
+        sound,
+        particles,
+        mark,
+        volume,
+    })
 }
 
 /// How far a joint lets an axis move.
@@ -530,6 +654,7 @@ struct Element<'a> {
     parent: Option<usize>,
     joint: Option<&'a BonePhysics>,
     shapes: Vec<BodyShape>,
+    material: String,
     mass: f32,
     fixed: bool,
 }
@@ -617,6 +742,11 @@ impl Shell {
                     at: relative(&centre, &placed[0]),
                     half: scale(sub(max, min), 0.5),
                 }],
+                material: bones
+                    .iter()
+                    .find(|b| !b.material.is_empty())
+                    .map(|b| b.material.clone())
+                    .unwrap_or_default(),
                 mass: if settings.mass > 0.0 {
                     settings.mass
                 } else {
@@ -638,6 +768,7 @@ impl Shell {
                             parent: None,
                             joint: None,
                             shapes: Vec::new(),
+                            material: physics.map(|p| p.material.clone()).unwrap_or_default(),
                             mass: 0.0,
                             fixed: false,
                         });
@@ -651,6 +782,7 @@ impl Shell {
                             parent: (physics.joint != joint::NONE).then_some(parent),
                             joint: Some(physics),
                             shapes: Vec::new(),
+                            material: physics.material.clone(),
                             mass: 0.0,
                             fixed: false,
                         });
@@ -662,6 +794,9 @@ impl Shell {
                 if let (Some(physics), Some(element)) = (shaped, element_of[bone]) {
                     let element = &mut elements[element];
                     let in_body = relative(&placed[bone], &placed[element.bone]);
+                    if element.material.is_empty() && !physics.material.is_empty() {
+                        element.material = physics.material.clone();
+                    }
                     element.shapes.extend(placed_shape(physics, &in_body));
                     element.mass += physics.mass.max(0.0);
                 }
@@ -715,6 +850,7 @@ impl Shell {
             bodies.push(ShellBody {
                 bone: element.bone,
                 shapes: element.shapes.clone(),
+                material: element.material.clone(),
                 mass: element.mass.max(0.1),
                 fixed: element.fixed,
             });
@@ -1548,5 +1684,80 @@ mod tests {
         }
         let skel_read = HangingLampState::read(&skel_state, 128).unwrap();
         assert_eq!(skel_read.startup_animation, "swing");
+    }
+
+    #[test]
+    fn game_materials_drive_friction_bounce_and_impacts() {
+        fn chunk(id: u32, data: &[u8]) -> Vec<u8> {
+            let mut out = id.to_le_bytes().to_vec();
+            out.extend_from_slice(&(data.len() as u32).to_le_bytes());
+            out.extend_from_slice(data);
+            out
+        }
+        let make_mtl = |idx: u32, id: u32, name: &str, flags: u32, fric: f32, bounce: f32| {
+            let main = [&id.to_le_bytes()[..], name.as_bytes(), &[0]].concat();
+            let phys: Vec<u8> = [fric, 1.0, 1.0, 0.0, bounce]
+                .iter()
+                .flat_map(|v| v.to_le_bytes())
+                .collect();
+            chunk(
+                idx,
+                &[
+                    chunk(0x1000, &main),
+                    chunk(0x1001, &flags.to_le_bytes()),
+                    chunk(0x1002, &phys),
+                ]
+                .concat(),
+            )
+        };
+        let mtls = [
+            make_mtl(0, 1, "default", 0, 1.0, 1.0),
+            make_mtl(1, 2, "objects\\bottle", GameMaterial::BOUNCEABLE, 0.5, 0.0),
+            make_mtl(2, 3, "materials\\metal", GameMaterial::BOUNCEABLE, 1.0, 0.2),
+        ]
+        .concat();
+        let pair_head: Vec<u8> = [2u32, 3, 0, u32::MAX, 0]
+            .iter()
+            .flat_map(|v| v.to_le_bytes())
+            .collect();
+        let pair = [
+            chunk(0x1000, &pair_head),
+            chunk(
+                0x1005,
+                b"material\\bottle\\collide_1\0pfx\\sparks\0wm\\scuff\0",
+            ),
+        ]
+        .concat();
+        let bytes = [chunk(0x1002, &mtls), chunk(0x1003, &chunk(0, &pair))].concat();
+        let mut lib = GameMaterialLibrary::default();
+        lib.load(&bytes).unwrap();
+
+        // Forward-slash keys from physics.json match backslash names in gamemtl.xr.
+        let bottle = material_physics(Some(&lib), "objects/bottle");
+        assert_eq!(bottle.material, Some(1));
+        assert!((bottle.friction - 0.3).abs() < 1e-5);
+        assert!((bottle.restitution - 0.35).abs() < 1e-5);
+
+        // Non-BOUNCEABLE `default` does not bounce even when fPHBouncing is 1.0.
+        let def = material_physics(Some(&lib), "");
+        assert_eq!(def.material, Some(0));
+        assert_eq!(def.restitution, 0.0);
+
+        // Metal uses its explicit fPHBouncing (0.2).
+        let metal = material_physics(Some(&lib), "materials/metal");
+        assert!((metal.restitution - 0.2).abs() < 1e-5);
+
+        // Gentle contacts stay silent; strong contacts trigger sound, particles, and marks.
+        assert!(collision_impact(&lib, Some(1), Some(2), 0.5).is_none());
+        let moderate = collision_impact(&lib, Some(1), Some(2), 1.5).unwrap();
+        assert_eq!(
+            moderate.sound.as_deref(),
+            Some("material\\bottle\\collide_1")
+        );
+        assert!(moderate.particles.is_none() && moderate.mark.is_none());
+        let hard = collision_impact(&lib, Some(1), Some(2), 5.0).unwrap();
+        assert_eq!(hard.particles.as_deref(), Some("pfx\\sparks"));
+        assert_eq!(hard.mark.as_deref(), Some("wm\\scuff"));
+        assert!(hard.volume > moderate.volume);
     }
 }

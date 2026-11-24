@@ -13,6 +13,7 @@ use avian3d::prelude::Collider;
 use bevy::asset::RenderAssetUsages;
 use bevy::mesh::{Indices, PrimitiveTopology, VertexAttributeValues};
 use bevy::prelude::*;
+use noolith_data::game_materials::GameMaterialLibrary;
 use noolith_data::level::LevelLight;
 use noolith_data::level::{ManifestError, read_level_manifest};
 use noolith_data::level_spawn::{StaticParticle, read_static_particles};
@@ -196,9 +197,12 @@ pub struct LevelScene {
     pub player_start: Option<(Vec3, f32)>,
     /// How many props were placed, for the log.
     pub props: usize,
-    /// What the physics bumps into, where: the collision cells, and boxes
-    /// round the props.
-    pub colliders: Vec<(Transform, Collider)>,
+    /// What the physics bumps into, where: the collision cells (with their
+    /// `gamemtl.xr` material index), and boxes round the props.
+    pub colliders: Vec<(Transform, Collider, Option<usize>)>,
+    /// The game's material library (`gamemtl.xr`), shared by physics bodies and
+    /// static level colliders.
+    pub material_library: Option<Arc<GameMaterialLibrary>>,
     /// The corners of the cells' bounds.
     pub min: Vec3,
     pub max: Vec3,
@@ -228,6 +232,7 @@ impl LevelScene {
             player_start: None,
             props: 0,
             colliders: Vec::new(),
+            material_library: None,
             min: Vec3::ZERO,
             max: Vec3::ZERO,
             problems: Vec::new(),
@@ -963,6 +968,7 @@ pub fn load(
                     builder.scene.colliders.push((
                         transform * Transform::from_translation(*centre),
                         collider.clone(),
+                        None,
                     ));
                 }
             }
@@ -1018,6 +1024,13 @@ pub fn load(
                         sets,
                         bounds: parts.bounds.unwrap_or_default(),
                         parts: parts.pieces,
+                        default_material: bones
+                            .and_then(|list| {
+                                list.iter()
+                                    .find(|b| !b.material.is_empty())
+                                    .map(|b| b.material.clone())
+                            })
+                            .unwrap_or_default(),
                     });
                     models.insert(key, builder.scene.physic_models.len() - 1);
                     builder.scene.physic_models.len() - 1
@@ -1086,23 +1099,26 @@ pub fn load(
             )),
         }
     }
-    // The collision cells, without what's walked through.
-    let library = read_library(root, &mut builder.scene.problems);
+    // The collision cells, split by game material without what's walked through.
+    let library = read_library(root, &mut builder.scene.problems).map(Arc::new);
     let cells = manifest.collision.len();
     for (done, file) in manifest.collision.iter().enumerate() {
         progress("collision", done, cells);
-        match CollisionCell::read(&folder.join(file), library.as_ref()) {
-            Ok(cell) => {
-                if let Some(collider) = cell_collider(cell) {
-                    builder
-                        .scene
-                        .colliders
-                        .push((Transform::IDENTITY, collider));
+        match CollisionCell::read_by_material(&folder.join(file), library.as_deref()) {
+            Ok(groups) => {
+                for (material, cell) in groups {
+                    if let Some(collider) = cell_collider(cell) {
+                        builder
+                            .scene
+                            .colliders
+                            .push((Transform::IDENTITY, collider, material));
+                    }
                 }
             }
             Err(problem) => builder.scene.problems.push(problem),
         }
     }
+    builder.scene.material_library = library;
     progress("collision", cells, cells);
     builder.scene.grass = builder.grass(&folder, level);
     if let Ok(bytes) = fs::read(folder.join("level.ps_static")) {

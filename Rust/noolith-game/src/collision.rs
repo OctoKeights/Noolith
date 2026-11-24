@@ -11,10 +11,10 @@
 use std::fs;
 use std::path::Path;
 
-use noolith_data::game_materials::GameMaterialLibrary;
+use noolith_data::game_materials::{GameMaterial, GameMaterialLibrary};
 use noolith_data::mesh::{Mesh, read_nmesh};
 
-use crate::surfaces::remove_passable_triangles;
+use crate::surfaces::{material_of_shader, remove_passable_triangles};
 
 /// One collision cell's triangles.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -25,17 +25,11 @@ pub struct CollisionCell {
 }
 
 impl CollisionCell {
-    /// A collision cell's mesh, without the triangles of walk-through game
-    /// materials (bushes, grass) if the game's materials are known, and with
-    /// only the vertices left in use. Triangles naming a vertex the mesh
-    /// doesn't have are left out.
-    pub fn of_mesh(mut mesh: Mesh, library: Option<&GameMaterialLibrary>) -> CollisionCell {
-        if let Some(library) = library {
-            remove_passable_triangles(&mut mesh, library);
-        }
+    /// Builds a cell from a slice of triangle indices into `mesh.vertices`.
+    fn from_indices(mesh: &Mesh, indices: &[u32], remap: &mut [u32]) -> CollisionCell {
         let mut cell = CollisionCell::default();
-        let mut remap = vec![u32::MAX; mesh.vertices.len()];
-        let (triangles, _) = mesh.indices.as_chunks::<3>();
+        remap.fill(u32::MAX);
+        let (triangles, _) = indices.as_chunks::<3>();
         for triangle in triangles {
             if triangle.iter().any(|&i| i as usize >= mesh.vertices.len()) {
                 continue;
@@ -50,6 +44,71 @@ impl CollisionCell {
             }));
         }
         cell
+    }
+
+    /// A collision cell's mesh, without the triangles of walk-through game
+    /// materials (bushes, grass) if the game's materials are known, and with
+    /// only the vertices left in use. Triangles naming a vertex the mesh
+    /// doesn't have are left out.
+    pub fn of_mesh(mut mesh: Mesh, library: Option<&GameMaterialLibrary>) -> CollisionCell {
+        if let Some(library) = library {
+            remove_passable_triangles(&mut mesh, library);
+        }
+        let mut remap = vec![u32::MAX; mesh.vertices.len()];
+        CollisionCell::from_indices(&mesh, &mesh.indices, &mut remap)
+    }
+
+    /// Splits a collision cell's solid sections by their game material index in
+    /// `library`, omitting walk-through (`PASSABLE`) sections.
+    pub fn by_material(
+        mesh: &Mesh,
+        library: Option<&GameMaterialLibrary>,
+    ) -> Vec<(Option<usize>, CollisionCell)> {
+        let default_mtl = library.and_then(|lib| lib.index_of("default"));
+        let mut by_mtl: Vec<(Option<usize>, Vec<u32>)> = Vec::new();
+        if mesh.sections.is_empty() {
+            by_mtl.push((default_mtl, mesh.indices.clone()));
+        } else {
+            for section in &mesh.sections {
+                let mtl = mesh
+                    .materials
+                    .get(section.material_index as usize)
+                    .and_then(|m| library.and_then(|lib| material_of_shader(&m.shader, lib)))
+                    .or(default_mtl);
+                let passable = mtl
+                    .and_then(|idx| library?.materials().get(idx))
+                    .is_some_and(|m| m.flags & GameMaterial::PASSABLE != 0);
+                if passable {
+                    continue;
+                }
+                let first = section.first_index as usize;
+                let end = (first + section.index_count as usize).min(mesh.indices.len());
+                let Some(slice) = mesh.indices.get(first..end) else {
+                    continue;
+                };
+                if let Some((_, existing)) = by_mtl.iter_mut().find(|(k, _)| *k == mtl) {
+                    existing.extend_from_slice(slice);
+                } else {
+                    by_mtl.push((mtl, slice.to_vec()));
+                }
+            }
+        }
+        let mut remap = vec![u32::MAX; mesh.vertices.len()];
+        by_mtl
+            .into_iter()
+            .map(|(mtl, indices)| (mtl, CollisionCell::from_indices(mesh, &indices, &mut remap)))
+            .filter(|(_, cell)| !cell.triangles.is_empty())
+            .collect()
+    }
+
+    /// Reads a collision cell's `.nmesh` file split by game material.
+    pub fn read_by_material(
+        path: &Path,
+        library: Option<&GameMaterialLibrary>,
+    ) -> Result<Vec<(Option<usize>, CollisionCell)>, String> {
+        let bytes = fs::read(path).map_err(|error| format!("{}: {error}", path.display()))?;
+        let mesh = read_nmesh(&bytes).map_err(|error| format!("{}: {error}", path.display()))?;
+        Ok(CollisionCell::by_material(&mesh, library))
     }
 
     /// A collision cell's `.nmesh` file.

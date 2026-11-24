@@ -225,6 +225,7 @@ fn spawn_world_item(
         skeleton: Some(model.scene.skeleton.clone()),
         sets: Vec::new(),
         bounds: model.scene.bounds,
+        default_material: String::new(),
     };
     mark(commands, parts, id, section, &physic_model);
     true

@@ -17,34 +17,40 @@
 //! point or spot light under Bevy's own lighting, a glowing ball under Solari
 //! (as the level's lamps, `lamps.rs`).
 //!
-//! Not yet: joints that break, the game materials' friction and bounce, and
-//! a spot lamp's cone under Solari.
+//! Not yet: joints that break, and a spot lamp's cone under Solari.
 
 use std::collections::HashMap;
 use std::sync::Arc;
 
 use avian3d::prelude::{
-    AngularVelocity, Collider, FixedJoint, JointCollisionDisabled, JointDamping, LinearVelocity,
-    Mass, PrismaticJoint, RevoluteJoint, RigidBody, SleepBody, SphericalJoint,
+    AngularVelocity, CoefficientCombine, Collider, ColliderOf, CollisionEventsEnabled,
+    CollisionStart, Collisions, FixedJoint, Friction, JointCollisionDisabled, JointDamping,
+    LinearVelocity, Mass, PrismaticJoint, Restitution, RevoluteJoint, RigidBody, SleepBody,
+    SphericalJoint,
 };
 use bevy::light::NotShadowCaster;
 use bevy::mesh::skinning::{SkinnedMesh, SkinnedMeshInverseBindposes};
 use bevy::prelude::*;
 use bevy::solari::prelude::RaytracingMesh3d;
+use noolith_data::game_materials::GameMaterialLibrary;
 use noolith_data::level::LevelLight;
 use noolith_game::animation::{AnimSet, Animator, Key, Skeleton};
+use noolith_game::bullets::Wallmark;
 use noolith_game::lamps::{Lamp, LampSettings};
 use noolith_game::physics::{
-    AxisMotion, BodyShape, HangingLampState, Shell, ShellJoint, bind_pose, lamp, posed, relative,
+    AxisMotion, BodyShape, HangingLampState, Shell, ShellJoint, bind_pose, collision_impact, lamp,
+    material_physics, material_physics_at, posed, relative,
 };
 
+use crate::bullets::SpawnWallmark;
 use crate::lamps;
 use crate::level::{self, LevelPart, Rendering};
 use crate::loading::LevelChoice;
 use crate::materials::{DrawSettings, Drawn, Raster};
 use crate::models::{self, ModelAssets, Placing, RuntimeModel, RuntimeModels};
+use crate::particles::PlayParticles;
 use crate::scripts::{Scripts, ScriptsFrame};
-use crate::sound::PlaySound;
+use crate::sound::{LevelSurfaces, PlaySound};
 use crate::{AppState, space};
 
 /// An object that sleeps until it's touched (X-Ray's physic objects that
@@ -67,12 +73,43 @@ pub struct Loose {
 #[derive(Component, Clone, Copy, Debug)]
 pub struct ShellOrigin(pub Transform);
 
+/// Shared `gamemtl.xr` library for the active level's physics bodies and contacts.
+#[derive(Resource, Clone, Default)]
+pub struct PhysicsMaterials(pub Option<Arc<GameMaterialLibrary>>);
+
+/// Resolved `gamemtl.xr` material index on a static or dynamic collider/body.
+#[derive(Component, Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct BodyMaterial(pub Option<usize>);
+
+/// Material name awaiting resolution against [`PhysicsMaterials`] (for runtime
+/// bodies spawned without direct library access).
+#[derive(Component, Clone, Debug)]
+struct UnresolvedMaterial(String);
+
+/// Per-body impact sound/effect cooldown (`Time::elapsed_secs_f64()`).
+#[derive(Component, Clone, Copy, Debug, Default)]
+struct ImpactBody {
+    next_time: f64,
+    settle_grace: bool,
+}
+
 pub struct PhysicObjectsPlugin;
 
 impl Plugin for PhysicObjectsPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<ActiveHelicopters>()
+            .init_resource::<PhysicsMaterials>()
+            .add_message::<PlaySound>()
+            .add_message::<PlayParticles>()
+            .add_message::<SpawnWallmark>()
+            .add_systems(FixedFirst, resolve_body_materials)
             .add_systems(FixedLast, put_to_sleep)
+            .add_systems(
+                Update,
+                physics_impacts.run_if(|s: Option<Res<State<AppState>>>| {
+                    s.is_none_or(|state| *state.get() == AppState::Playing)
+                }),
+            )
             .add_systems(
                 Update,
                 (sync_scripted_physics, sync_helicopters)
@@ -147,6 +184,58 @@ pub struct PhysicModel {
     pub sets: Vec<Arc<AnimSet>>,
     /// Its bounds in its own space (cm), for X-Ray's box.
     pub bounds: ([f32; 3], [f32; 3]),
+    /// Fallback game material name from its bone physics, if any.
+    pub default_material: String,
+}
+
+/// Attaches `gamemtl.xr` friction, restitution, and [`BodyMaterial`] to a
+/// static level or prop collider.
+pub fn insert_static_material(
+    entity: &mut EntityCommands,
+    library: Option<&GameMaterialLibrary>,
+    material: Option<usize>,
+) {
+    let props = match (library, material) {
+        (Some(lib), Some(idx)) => material_physics_at(lib, idx),
+        (Some(lib), None) => material_physics(Some(lib), "default"),
+        _ => return,
+    };
+    entity.insert((
+        BodyMaterial(props.material),
+        Friction::new(props.friction).with_combine_rule(CoefficientCombine::GeometricMean),
+        Restitution::new(props.restitution),
+    ));
+}
+
+fn insert_body_material(
+    entity: &mut EntityCommands,
+    library: Option<&GameMaterialLibrary>,
+    name: &str,
+    dynamic: bool,
+    awake: bool,
+) {
+    match library {
+        Some(lib) => {
+            let props = material_physics(Some(lib), name);
+            entity.insert((
+                BodyMaterial(props.material),
+                Friction::new(props.friction).with_combine_rule(CoefficientCombine::GeometricMean),
+                Restitution::new(props.restitution),
+            ));
+        }
+        None => {
+            entity.insert((BodyMaterial(None), UnresolvedMaterial(name.to_owned())));
+        }
+    }
+    if dynamic {
+        entity.insert((
+            CollisionEventsEnabled,
+            ImpactBody {
+                next_time: 0.0,
+                settle_grace: !awake,
+            },
+        ));
+    }
 }
 
 /// One object the physics moves, where it starts.
@@ -175,6 +264,8 @@ pub struct Drawing<'a> {
     pub meshes: &'a [Handle<Mesh>],
     pub looks: &'a [Drawn],
     pub bindposes: Option<&'a Handle<SkinnedMeshInverseBindposes>>,
+    /// The active level's `gamemtl.xr`, if loaded.
+    pub materials: Option<&'a GameMaterialLibrary>,
     /// Bevy's own lighting, not Solari's.
     pub raster: bool,
     /// The player's settings for the lamps (`None` when Level lamps is off).
@@ -377,6 +468,7 @@ pub fn spawn_runtime(
         meshes: &model.meshes,
         looks: &looks,
         bindposes: Some(&model.bindposes),
+        materials: None,
         raster: making.settings.raster,
         lamps: making
             .shell
@@ -399,11 +491,22 @@ pub fn spawn_runtime(
         pose,
         velocity,
     };
+    let default_material = object
+        .shell
+        .as_deref()
+        .and_then(|s| {
+            s.bodies
+                .iter()
+                .find(|b| !b.material.is_empty())
+                .map(|b| b.material.clone())
+        })
+        .unwrap_or_default();
     let physic_model = PhysicModel {
         parts: model.scene.parts.clone(),
         skeleton: Some(model.scene.skeleton.clone()),
         sets: model.scene.sets.clone(),
         bounds: model.scene.bounds,
+        default_material,
     };
     let mut light_assets = LightAssets {
         ball: None,
@@ -468,15 +571,28 @@ fn spawn_shell(
         .bodies
         .iter()
         .map(|body| {
+            let kind = body_kind(object, body.fixed);
+            let mat_name = if body.material.is_empty() {
+                model.default_material.as_str()
+            } else {
+                body.material.as_str()
+            };
             let mut entity = commands.spawn((
-                body_kind(object, body.fixed),
-                collider(&body.shapes),
+                kind,
                 Mass(body.mass),
                 object.transform * placed(&bind[body.bone]),
                 Visibility::default(),
                 part(),
             ));
-            if !object.awake && body_kind(object, body.fixed) == RigidBody::Dynamic {
+            insert_body_material(
+                &mut entity,
+                drawing.materials,
+                mat_name,
+                kind == RigidBody::Dynamic,
+                object.awake || object.velocity != Vec3::ZERO,
+            );
+            entity.insert(collider(&body.shapes));
+            if !object.awake && kind == RigidBody::Dynamic {
                 entity.insert(StartsAsleep);
             }
             if object.velocity != Vec3::ZERO {
@@ -625,19 +741,27 @@ fn spawn_box(
     let centre = space::position([0, 1, 2].map(|i| (min[i] + max[i]) / 2.0));
     let size =
         (half_extents([0, 1, 2].map(|i| (max[i] - min[i]) / 2.0)) * 2.0).max(Vec3::splat(0.01));
+    let kind = body_kind(object, false);
     let mut body = commands.spawn((
-        body_kind(object, false),
-        Collider::compound(vec![(
-            centre,
-            Quat::IDENTITY,
-            Collider::cuboid(size.x, size.y, size.z),
-        )]),
+        kind,
         Mass(if object.mass > 0.0 { object.mass } else { 10.0 }),
         object.transform,
         Visibility::default(),
         LevelPart,
         DespawnOnExit(AppState::Playing),
     ));
+    insert_body_material(
+        &mut body,
+        drawing.materials,
+        &model.default_material,
+        kind == RigidBody::Dynamic,
+        object.awake || object.velocity != Vec3::ZERO,
+    );
+    body.insert(Collider::compound(vec![(
+        centre,
+        Quat::IDENTITY,
+        Collider::cuboid(size.x, size.y, size.z),
+    )]));
     if !object.awake && object.simulate {
         body.insert(StartsAsleep);
     }
@@ -786,6 +910,191 @@ fn spawn_lamp_lights(
         );
     }
     spawned
+}
+
+/// Resolves `gamemtl.xr` friction, restitution, and [`BodyMaterial`] for
+/// runtime-spawned physics bodies on their first physics step.
+fn resolve_body_materials(
+    mut commands: Commands,
+    materials: Res<PhysicsMaterials>,
+    unresolved: Query<(Entity, &UnresolvedMaterial)>,
+) {
+    let Some(lib) = materials.0.as_deref() else {
+        return;
+    };
+    for (entity, name) in &unresolved {
+        let props = material_physics(Some(lib), &name.0);
+        commands
+            .entity(entity)
+            .insert((
+                BodyMaterial(props.material),
+                Friction::new(props.friction).with_combine_rule(CoefficientCombine::GeometricMean),
+                Restitution::new(props.restitution),
+            ))
+            .remove::<UnresolvedMaterial>();
+    }
+}
+
+/// Emits `SGameMtlPair` impact sounds, particles, and surface marks when
+/// dynamic physics bodies collide past threshold speed.
+#[allow(clippy::too_many_arguments)]
+fn physics_impacts(
+    time: Res<Time>,
+    materials: Res<PhysicsMaterials>,
+    mut level_surfaces: Option<ResMut<LevelSurfaces>>,
+    mut started: MessageReader<CollisionStart>,
+    collisions: Collisions,
+    colliders: Query<&ColliderOf>,
+    kinds: Query<&RigidBody>,
+    body_materials: Query<&BodyMaterial>,
+    masses: Query<&Mass>,
+    mut impact_bodies: Query<&mut ImpactBody>,
+    mut sounds: MessageWriter<PlaySound>,
+    mut particles: MessageWriter<PlayParticles>,
+    mut wallmarks: MessageWriter<SpawnWallmark>,
+) {
+    let Some(lib) = materials.0.as_deref() else {
+        started.clear();
+        return;
+    };
+    let now = time.elapsed_secs_f64();
+    for event in started.read() {
+        let b1 = event
+            .body1
+            .or_else(|| colliders.get(event.collider1).ok().map(|of| of.body))
+            .unwrap_or(event.collider1);
+        let b2 = event
+            .body2
+            .or_else(|| colliders.get(event.collider2).ok().map(|of| of.body))
+            .unwrap_or(event.collider2);
+        // Process each dynamic-dynamic pair once, from the lower entity id.
+        let dyn1 = kinds.get(b1) == Ok(&RigidBody::Dynamic);
+        let dyn2 = kinds.get(b2) == Ok(&RigidBody::Dynamic);
+        if !dyn1 && !dyn2 {
+            continue;
+        }
+        if dyn1 && dyn2 && b1 > b2 {
+            continue;
+        }
+        let primary = if dyn1 { b1 } else { b2 };
+        if let Ok(mut impact) = impact_bodies.get_mut(primary) {
+            if impact.settle_grace {
+                impact.settle_grace = false;
+                if now < 0.2 {
+                    impact.next_time = now + 0.15;
+                    continue;
+                }
+            }
+            if now < impact.next_time {
+                continue;
+            }
+        }
+        let Some(pair) = collisions.get(event.collider1, event.collider2) else {
+            continue;
+        };
+        let mut normal_speed = 0.0f32;
+        let mut contact_pt: Option<Vec3> = None;
+        let mut contact_normal = Vec3::Y;
+        for manifold in &pair.manifolds {
+            for pt in &manifold.points {
+                let approach = (-pt.normal_speed).max(0.0);
+                if approach >= normal_speed {
+                    normal_speed = approach;
+                    contact_pt = Some(pt.point);
+                    contact_normal = manifold.normal;
+                }
+            }
+        }
+        // Fallback when pre-solve normal_speed was 0 (e.g. step-spawned overlap):
+        // derive effective delta-v from normal impulse and reduced mass.
+        let inv_m1 = if dyn1 {
+            masses.get(b1).map_or(0.1, |m| 1.0 / m.0.max(0.05))
+        } else {
+            0.0
+        };
+        let inv_m2 = if dyn2 {
+            masses.get(b2).map_or(0.1, |m| 1.0 / m.0.max(0.05))
+        } else {
+            0.0
+        };
+        let impulse_speed = pair.total_normal_impulse_magnitude() * (inv_m1 + inv_m2);
+        normal_speed = normal_speed.max(impulse_speed);
+        let Some(point) = contact_pt.or_else(|| pair.find_deepest_contact().map(|c| c.point))
+        else {
+            continue;
+        };
+        let mut resolve_mtl = |collider: Entity, body: Entity, is_dyn: bool| -> Option<usize> {
+            if let Ok(bm) = body_materials
+                .get(collider)
+                .or_else(|_| body_materials.get(body))
+                && bm.0.is_some()
+            {
+                return bm.0;
+            }
+            if !is_dyn
+                && let Some(surfaces) = level_surfaces.as_deref_mut()
+                && let Some(hit) = surfaces
+                    .surfaces()
+                    .find_material_at(space::unreal_position(point), 12.0)
+                && hit.material.is_some()
+            {
+                return hit.material;
+            }
+            lib.index_of(if is_dyn { "default_object" } else { "default" })
+        };
+        let mtl1 = resolve_mtl(event.collider1, b1, dyn1);
+        let mtl2 = resolve_mtl(event.collider2, b2, dyn2);
+        let Some(effect) = collision_impact(lib, mtl1, mtl2, normal_speed) else {
+            continue;
+        };
+        if let Ok(mut impact) = impact_bodies.get_mut(primary) {
+            impact.next_time = now + 0.12;
+        }
+        let outward = if !dyn1 {
+            contact_normal
+        } else if !dyn2 {
+            -contact_normal
+        } else {
+            contact_normal
+        }
+        .normalize_or_zero();
+        if let Some(sound) = effect.sound {
+            sounds.write(PlaySound {
+                sound,
+                at: Some(point),
+                volume: effect.volume,
+                pitch: 1.0,
+                looped: false,
+                parent: None,
+                distances: None,
+            });
+        }
+        if let Some(fx) = effect.particles {
+            let where_at = if outward == Vec3::ZERO {
+                Transform::from_translation(point)
+            } else {
+                let up = if outward.y.abs() > 0.999 {
+                    Vec3::Z
+                } else {
+                    Vec3::Y
+                };
+                Transform::from_translation(point).looking_to(outward, up)
+            };
+            particles.write(PlayParticles::at(&fx, where_at));
+        }
+        if let Some(mark) = effect.mark
+            && (!dyn1 || !dyn2)
+            && outward != Vec3::ZERO
+        {
+            wallmarks.write(SpawnWallmark(Wallmark {
+                texture: mark,
+                point: space::xray_position(point),
+                normal: space::to_xray_direction(outward),
+                size: 0.18,
+            }));
+        }
+        trace!("Noolith: physics impact at {point} ({normal_speed:.2} m/s)");
+    }
 }
 
 /// Synchronizes scripted doors (`ph_door`), Lab X8 animated doors
@@ -1221,10 +1530,15 @@ mod moving {
 
     fn put(app: &mut App, model: &PhysicModel, object: &PlacedPhysic) {
         let bindposes = Handle::<SkinnedMeshInverseBindposes>::default();
+        let lib = app
+            .world()
+            .get_resource::<PhysicsMaterials>()
+            .and_then(|res| res.0.clone());
         let drawing = Drawing {
             meshes: &[],
             looks: &[],
             bindposes: Some(&bindposes),
+            materials: lib.as_deref(),
             raster: true,
             lamps: Some(LampSettings::default()),
         };
@@ -1263,6 +1577,7 @@ mod moving {
             skeleton: None,
             sets: Vec::new(),
             bounds: ([-20.0; 3], [20.0; 3]),
+            default_material: String::new(),
         }
     }
 
@@ -1340,6 +1655,7 @@ mod moving {
                         centre: [0.0; 3],
                         radius: 0.5,
                     }],
+                    material: String::new(),
                     mass: 0.1,
                     fixed: true,
                 },
@@ -1352,6 +1668,7 @@ mod moving {
                         },
                         half: [2.0, 50.0, 100.0],
                     }],
+                    material: String::new(),
                     mass: 30.0,
                     fixed: false,
                 },
@@ -1381,6 +1698,7 @@ mod moving {
             skeleton: Some(Arc::new(skeleton)),
             sets: Vec::new(),
             bounds: ([-2.0, 0.0, -100.0], [2.0, 100.0, 100.0]),
+            default_material: String::new(),
         };
         (model, shell)
     }
@@ -1400,5 +1718,188 @@ mod moving {
         // The bones ride on the bodies: the frame's and the leaf's.
         let mut bones = app.world_mut().query::<(&ChildOf, &Transform)>();
         assert_eq!(bones.iter(app.world()).count(), 2);
+    }
+
+    fn test_material_library() -> Arc<GameMaterialLibrary> {
+        use noolith_data::game_materials::GameMaterial;
+        let chunk = |id: u32, data: &[u8]| {
+            let mut out = id.to_le_bytes().to_vec();
+            out.extend_from_slice(&(data.len() as u32).to_le_bytes());
+            out.extend_from_slice(data);
+            out
+        };
+        let mtl = |idx: u32, id: u32, name: &str, flags: u32, fric: f32, bounce: f32| {
+            let main = [&id.to_le_bytes()[..], name.as_bytes(), &[0]].concat();
+            let phys: Vec<u8> = [fric, 1.0, 1.0, 0.0, bounce]
+                .iter()
+                .flat_map(|v| v.to_le_bytes())
+                .collect();
+            chunk(
+                idx,
+                &[
+                    chunk(0x1000, &main),
+                    chunk(0x1001, &flags.to_le_bytes()),
+                    chunk(0x1002, &phys),
+                ]
+                .concat(),
+            )
+        };
+        let mtls = [
+            mtl(0, 1, "default", 0, 1.0, 0.0),
+            mtl(1, 2, "materials\\ice", 0, 0.02, 0.0),
+            mtl(
+                2,
+                3,
+                "materials\\rubber",
+                GameMaterial::BOUNCEABLE,
+                2.0,
+                0.85,
+            ),
+            mtl(3, 4, "objects\\dead_body", 0, 1.5, 0.0),
+        ]
+        .concat();
+        let pair_head = |a: u32, b: u32| -> Vec<u8> {
+            [a, b, 0, u32::MAX, 0]
+                .iter()
+                .flat_map(|v| v.to_le_bytes())
+                .collect()
+        };
+        let pair = chunk(
+            0,
+            &[
+                chunk(0x1000, &pair_head(3, 1)),
+                chunk(0x1005, b"material\\rubber\\bounce_1\0\0\0"),
+            ]
+            .concat(),
+        );
+        let bytes = [chunk(0x1002, &mtls), chunk(0x1003, &pair)].concat();
+        let mut lib = GameMaterialLibrary::default();
+        lib.load(&bytes).unwrap();
+        Arc::new(lib)
+    }
+
+    #[test]
+    fn bounceable_materials_rebound_and_emit_impact_sounds() {
+        let mut app = App::new();
+        app.add_plugins((
+            MinimalPlugins,
+            TransformPlugin,
+            PhysicsPlugins::default(),
+            PhysicObjectsPlugin,
+        ))
+        .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_secs_f32(
+            1.0 / 60.0,
+        )));
+        let lib = test_material_library();
+        app.insert_resource(PhysicsMaterials(Some(lib.clone())));
+        {
+            let mut commands = app.world_mut().commands();
+            let mut floor = commands.spawn((
+                RigidBody::Static,
+                Collider::cuboid(40.0, 1.0, 40.0),
+                Transform::from_xyz(0.0, -0.5, 0.0),
+            ));
+            insert_static_material(&mut floor, Some(&lib), lib.index_of("default"));
+        }
+        app.world_mut().flush();
+        app.finish();
+        app.cleanup();
+
+        let mut bouncy = crate_model();
+        bouncy.default_material = "materials/rubber".to_owned();
+        let mut dull = crate_model();
+        dull.default_material = "objects/dead_body".to_owned();
+        put(
+            &mut app,
+            &bouncy,
+            &object(Vec3::new(-2.0, 3.0, 0.0), None, true),
+        );
+        put(
+            &mut app,
+            &dull,
+            &object(Vec3::new(2.0, 3.0, 0.0), None, true),
+        );
+
+        let mut peak_after_hit_bouncy = 0.0f32;
+        let mut peak_after_hit_dull = 0.0f32;
+        let mut hit_bouncy = false;
+        let mut hit_dull = false;
+        let mut sound_count = 0usize;
+        for _ in 0..90 {
+            app.update();
+            let mut q = app.world_mut().query::<(&RigidBody, &Transform)>();
+            for (rb, tf) in q.iter(app.world()) {
+                if *rb != RigidBody::Dynamic {
+                    continue;
+                }
+                if tf.translation.x < 0.0 {
+                    if tf.translation.y < 0.35 {
+                        hit_bouncy = true;
+                    } else if hit_bouncy {
+                        peak_after_hit_bouncy = peak_after_hit_bouncy.max(tf.translation.y);
+                    }
+                } else if tf.translation.y < 0.35 {
+                    hit_dull = true;
+                } else if hit_dull {
+                    peak_after_hit_dull = peak_after_hit_dull.max(tf.translation.y);
+                }
+            }
+            if let Some(mut msgs) = app.world_mut().get_resource_mut::<Messages<PlaySound>>() {
+                for msg in msgs.drain() {
+                    if msg.sound == "material\\rubber\\bounce_1" {
+                        sound_count += 1;
+                    }
+                }
+            }
+        }
+        assert!(
+            peak_after_hit_bouncy > peak_after_hit_dull + 0.35,
+            "bouncy peak {peak_after_hit_bouncy} vs dull peak {peak_after_hit_dull}"
+        );
+        assert!(sound_count >= 1, "expected impact sound, got {sound_count}");
+    }
+
+    #[test]
+    fn low_friction_materials_slide_farther_than_high_friction() {
+        let slide_distance = |material: &str| -> f32 {
+            let mut app = App::new();
+            app.add_plugins((
+                MinimalPlugins,
+                TransformPlugin,
+                PhysicsPlugins::default(),
+                PhysicObjectsPlugin,
+            ))
+            .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_secs_f32(
+                1.0 / 60.0,
+            )));
+            let lib = test_material_library();
+            app.insert_resource(PhysicsMaterials(Some(lib.clone())));
+            {
+                let mut commands = app.world_mut().commands();
+                let mut floor = commands.spawn((
+                    RigidBody::Static,
+                    Collider::cuboid(100.0, 1.0, 40.0),
+                    Transform::from_xyz(0.0, -0.5, 0.0),
+                ));
+                insert_static_material(&mut floor, Some(&lib), lib.index_of(material));
+            }
+            app.world_mut().flush();
+            app.finish();
+            app.cleanup();
+
+            let mut box_model = crate_model();
+            box_model.default_material = material.to_owned();
+            let mut placed = object(Vec3::new(0.0, 0.21, 0.0), None, true);
+            placed.velocity = Vec3::new(6.0, 0.0, 0.0);
+            put(&mut app, &box_model, &placed);
+            run(&mut app, 1.5);
+            moving(&mut app)[0].x
+        };
+        let ice_x = slide_distance("materials/ice");
+        let rubber_x = slide_distance("materials/rubber");
+        assert!(
+            ice_x > rubber_x + 2.0,
+            "ice slid {ice_x} m vs rubber {rubber_x} m"
+        );
     }
 }
