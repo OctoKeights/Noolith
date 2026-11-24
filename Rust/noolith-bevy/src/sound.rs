@@ -26,13 +26,14 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use avian3d::prelude::{SpatialQuery, SpatialQueryFilter};
+use avian3d::prelude::{ColliderOf, RigidBody, SpatialQuery, SpatialQueryFilter};
 use bevy::audio::{
     AddAudioSource, ChannelCount, Decodable, PlaybackMode, Sample, SampleRate, Source,
     SpatialScale, Volume,
 };
 use bevy::prelude::*;
 use noolith_data::game_materials::GameMaterial;
+use noolith_data::occlusion::{SomMesh, read_som};
 use noolith_data::sound::{DecodedSound, read_ogg_params};
 use noolith_data::sound_environment::{
     SoundEnvironmentGeometry, SoundEnvironmentLibrary, to_reverb,
@@ -49,6 +50,7 @@ use noolith_game::surfaces::{Skip, Surfaces};
 use crate::environment::LevelEnvironment;
 use crate::level::LevelPart;
 use crate::loading::LevelChoice;
+use crate::physics::{BodyMaterial, PhysicsMaterials};
 use crate::player::Player;
 use crate::shell::Shell;
 use crate::{AppState, space};
@@ -364,6 +366,8 @@ struct Fading {
     volume: f32,
     min_distance: f32,
     max_distance: f32,
+    occlusion: f32,
+    next_occ_check: f64,
 }
 
 /// What's underfoot in the level being played, and the footsteps on it.
@@ -402,6 +406,7 @@ impl Plugin for SoundPlugin {
                 commands.remove_resource::<LevelSurfaces>();
                 commands.remove_resource::<LevelStatics>();
                 commands.remove_resource::<LevelReverb>();
+                commands.remove_resource::<LevelSoundOcclusion>();
                 commands.insert_resource(LevelAmbient::default());
             })
             .add_systems(
@@ -619,6 +624,8 @@ fn play_sounds(
                     volume,
                     min_distance,
                     max_distance,
+                    occlusion: 1.0,
+                    next_occ_check: 0.0,
                 },
             ));
         }
@@ -942,6 +949,8 @@ fn static_sounds(
                     volume,
                     min_distance,
                     max_distance,
+                    occlusion: 1.0,
+                    next_occ_check: 0.0,
                 },
                 StaticPlaying { looped },
                 DespawnOnExit(AppState::Playing),
@@ -1002,6 +1011,17 @@ fn read_environments(mut commands: Commands, choice: Res<LevelChoice>) {
             Err(error) => warn!("Noolith: level.snd_env: {error}"),
         }
     }
+    let mut sound_occ = LevelSoundOcclusion::default();
+    if let Ok(bytes) = std::fs::read(level.join("level.som")) {
+        match read_som(&bytes) {
+            Ok(som) => {
+                debug!("Noolith: level.som, {} polygons", som.len());
+                sound_occ.som = (!som.is_empty()).then_some(som);
+            }
+            Err(error) => warn!("Noolith: level.som: {error}"),
+        }
+    }
+    commands.insert_resource(sound_occ);
     commands.insert_resource(reverb);
 }
 
@@ -1079,18 +1099,109 @@ fn update_reverb(
         .set(environment.map(to_reverb), reverb::level(strength));
 }
 
-/// The 3D sounds' volume, as far as the listener is from them now.
+/// Active `level.som` sound-occlusion mesh for the current level, if present.
+#[derive(Resource, Default)]
+struct LevelSoundOcclusion {
+    som: Option<SomMesh>,
+}
+
+/// Evaluates direct-path sound transmission (`0.08..=1.0`) between `ears` and
+/// `at` using `level.som` when present, or static world wall raycast +
+/// `GameMaterial::sound_occlusion` on levels without `level.som`.
+#[allow(clippy::too_many_arguments)]
+fn sound_transmission(
+    ears: Vec3,
+    at: Vec3,
+    som: Option<&SomMesh>,
+    query: &SpatialQuery,
+    colliders: &Query<&ColliderOf>,
+    kinds: &Query<&RigidBody>,
+    body_materials: &Query<&BodyMaterial>,
+    physics_materials: Option<&PhysicsMaterials>,
+) -> f32 {
+    let to = at - ears;
+    let dist = to.length();
+    if !(0.6..=120.0).contains(&dist) {
+        return 1.0;
+    }
+    if let Some(som) = som {
+        return som
+            .ray_transmission(space::xray_position(ears), space::xray_position(at))
+            .clamp(0.08, 1.0);
+    }
+    let Ok(dir) = Dir3::new(to) else {
+        return 1.0;
+    };
+    let filter = SpatialQueryFilter::default();
+    let Some(hit) = query.cast_ray(ears, dir, dist - 0.35, true, &filter) else {
+        return 1.0;
+    };
+    let body = colliders.get(hit.entity).map_or(hit.entity, |of| of.body);
+    if kinds.get(body) != Ok(&RigidBody::Static) {
+        return 1.0;
+    }
+    if let Some(lib) = physics_materials.and_then(|pm| pm.0.as_deref())
+        && let Ok(bm) = body_materials
+            .get(hit.entity)
+            .or_else(|_| body_materials.get(body))
+        && let Some(idx) = bm.0
+        && let Some(mtl) = lib.materials().get(idx)
+    {
+        if mtl.flags & GameMaterial::PASSABLE != 0 {
+            return 1.0;
+        }
+        if mtl.sound_occlusion > 0.0 {
+            return (1.0 - mtl.sound_occlusion).clamp(0.12, 1.0);
+        }
+    }
+    0.45
+}
+
+/// The 3D sounds' volume, attenuated by distance and smoothed `level.som` /
+/// wall sound occlusion (`CSoundRender_Source` + `CSoundRender_Core::get_occlusion`).
+#[allow(clippy::too_many_arguments)]
 fn fade_sounds(
+    time: Res<Time>,
+    occlusion: Option<Res<LevelSoundOcclusion>>,
+    physics_materials: Option<Res<PhysicsMaterials>>,
+    query: SpatialQuery,
+    colliders: Query<&ColliderOf>,
+    kinds: Query<&RigidBody>,
+    body_materials: Query<&BodyMaterial>,
     listeners: Query<&GlobalTransform, With<SpatialListener>>,
-    mut playing: Query<(&Fading, &GlobalTransform, &mut SpatialAudioSink)>,
+    mut playing: Query<(&mut Fading, &GlobalTransform, &mut SpatialAudioSink)>,
 ) {
     let Some(ears) = listeners.iter().next().map(GlobalTransform::translation) else {
         return;
     };
-    for (fading, at, mut sink) in &mut playing {
-        let distance = at.translation().distance(ears);
+    let now = time.elapsed_secs_f64();
+    let dt = time.delta_secs();
+    let som = occlusion.as_deref().and_then(|o| o.som.as_ref());
+    for (mut fading, at, mut sink) in &mut playing {
+        let pos = at.translation();
+        let distance = pos.distance(ears);
         let fade = attenuation(distance, fading.min_distance, fading.max_distance);
-        sink.set_volume(Volume::Linear(fading.volume * fade));
+        if fade > 1e-4 && now >= fading.next_occ_check {
+            let first_sample = fading.next_occ_check == 0.0;
+            fading.next_occ_check = now + 0.10;
+            let target = sound_transmission(
+                ears,
+                pos,
+                som,
+                &query,
+                &colliders,
+                &kinds,
+                &body_materials,
+                physics_materials.as_deref(),
+            );
+            if first_sample {
+                fading.occlusion = target;
+            } else {
+                let blend = (dt * 10.0).clamp(0.05, 1.0);
+                fading.occlusion += (target - fading.occlusion) * blend;
+            }
+        }
+        sink.set_volume(Volume::Linear(fading.volume * fade * fading.occlusion));
     }
 }
 
@@ -1118,6 +1229,79 @@ mod tests {
         let samples: Vec<Sample> = source.collect();
         assert_eq!(samples[..3], [0.0, 0.5, -1.0]);
         assert!((samples[3] - 1.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn som_and_static_walls_attenuate_3d_sound_transmission() {
+        use avian3d::prelude::{Collider, PhysicsPlugins};
+        use bevy::ecs::system::SystemState;
+        use noolith_data::occlusion::SomPoly;
+
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, TransformPlugin, PhysicsPlugins::default()));
+        // Concrete wall at z = -4 blocking listener at origin from sound at z = -10.
+        app.world_mut().spawn((
+            RigidBody::Static,
+            Collider::cuboid(8.0, 8.0, 0.5),
+            Transform::from_xyz(0.0, 1.0, -4.0),
+        ));
+        app.finish();
+        app.cleanup();
+        for _ in 0..3 {
+            app.update();
+        }
+
+        let som = SomMesh::from_polys(vec![SomPoly {
+            v: [[-6.0, -6.0, 4.0], [-6.0, 6.0, 4.0], [6.0, 6.0, 4.0]],
+            two_sided: true,
+            occ: 0.25,
+        }]);
+        type OccQueries = (
+            SpatialQuery<'static, 'static>,
+            Query<'static, 'static, &'static ColliderOf>,
+            Query<'static, 'static, &'static RigidBody>,
+            Query<'static, 'static, &'static BodyMaterial>,
+        );
+        let mut state: SystemState<OccQueries> = SystemState::new(app.world_mut());
+        let (query, colliders, kinds, body_materials) = state.get(app.world()).unwrap();
+
+        // With `level.som`, transmission uses SOM polygon `occ` (0.25).
+        let via_som = sound_transmission(
+            Vec3::new(-2.0, 1.0, 0.0),
+            Vec3::new(-2.0, 1.0, -10.0),
+            Some(&som),
+            &query,
+            &colliders,
+            &kinds,
+            &body_materials,
+            None,
+        );
+        assert!((via_som - 0.25).abs() < 1e-4, "{via_som}");
+
+        // Without `level.som`, static wall raycast muffles behind the wall (0.45)
+        // while clear line of sight stays unoccluded (1.0).
+        let behind_wall = sound_transmission(
+            Vec3::new(0.0, 1.0, 0.0),
+            Vec3::new(0.0, 1.0, -10.0),
+            None,
+            &query,
+            &colliders,
+            &kinds,
+            &body_materials,
+            None,
+        );
+        let clear = sound_transmission(
+            Vec3::new(0.0, 1.0, 0.0),
+            Vec3::new(0.0, 1.0, 8.0),
+            None,
+            &query,
+            &colliders,
+            &kinds,
+            &body_materials,
+            None,
+        );
+        assert!((behind_wall - 0.45).abs() < 1e-4, "{behind_wall}");
+        assert!((clear - 1.0).abs() < 1e-4, "{clear}");
     }
 }
 

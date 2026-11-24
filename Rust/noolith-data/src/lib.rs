@@ -31,6 +31,7 @@ pub mod level_spawn;
 pub mod light_animations;
 pub mod ltx;
 pub mod mesh;
+pub mod occlusion;
 pub mod ogf;
 pub mod parallel;
 pub mod particles;

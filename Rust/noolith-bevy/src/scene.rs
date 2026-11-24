@@ -21,6 +21,7 @@ use noolith_data::mesh::{
     BlendMode, MATERIAL_ADDITIVE, MATERIAL_MODULATE, Mesh as Nmesh, MeshBone, MeshMaterial,
     NmeshSection, read_nmesh,
 };
+use noolith_data::occlusion::{HomMesh, read_hom};
 use noolith_data::texture::read_ntex;
 use noolith_game::animation::{AnimSet, AnimSets, ModelIndex, Skeleton, model_key};
 use noolith_game::collision::{self, CollisionCell};
@@ -172,9 +173,12 @@ pub struct PlacedItem {
 pub struct LevelScene {
     pub name: String,
     pub meshes: Vec<Mesh>,
+    pub mesh_bounds: Vec<Option<(Vec3, Vec3)>>,
     pub images: Vec<Image>,
     pub looks: Vec<Look>,
     pub pieces: Vec<Piece>,
+    /// The level's `level.hom` view-occlusion mesh, if present.
+    pub hom: Option<Arc<HomMesh>>,
     /// The skinned models with motions, and each one placed.
     pub models: Vec<ModelScene>,
     pub animated: Vec<PlacedModel>,
@@ -217,9 +221,11 @@ impl LevelScene {
         LevelScene {
             name: String::new(),
             meshes: Vec::new(),
+            mesh_bounds: Vec::new(),
             images: Vec::new(),
             looks: Vec::new(),
             pieces: Vec::new(),
+            hom: None,
             models: Vec::new(),
             animated: Vec::new(),
             physic_models: Vec::new(),
@@ -606,7 +612,18 @@ impl Builder<'_> {
             {
                 terrain.uv_per_metre = per_cm * 100.0;
             }
+            let section_bounds = (!geometry.positions.is_empty()).then(|| {
+                let mut lo = Vec3::splat(f32::INFINITY);
+                let mut hi = Vec3::splat(f32::NEG_INFINITY);
+                for &p in &geometry.positions {
+                    let v = Vec3::from(p);
+                    lo = lo.min(v);
+                    hi = hi.max(v);
+                }
+                (lo, hi)
+            });
             self.scene.meshes.push(geometry.into_mesh());
+            self.scene.mesh_bounds.push(section_bounds);
             parts.pieces.push((self.scene.meshes.len() - 1, look));
         }
         parts
@@ -1135,6 +1152,13 @@ pub fn load(
     builder.scene.grass = builder.grass(&folder, level);
     if let Ok(bytes) = fs::read(folder.join("level.ps_static")) {
         builder.scene.static_particles = read_static_particles(&bytes);
+    }
+    if let Ok(bytes) = fs::read(folder.join("level.hom")) {
+        match read_hom(&bytes) {
+            Ok(hom) if !hom.is_empty() => builder.scene.hom = Some(Arc::new(hom)),
+            Ok(_) => {}
+            Err(err) => builder.scene.problems.push(format!("level.hom: {err}")),
+        }
     }
     let missing = std::mem::take(&mut builder.missing_textures);
     if !missing.is_empty() {

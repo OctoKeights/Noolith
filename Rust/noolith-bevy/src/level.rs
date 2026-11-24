@@ -35,6 +35,7 @@ use bevy::anti_alias::dlss::{Dlss, DlssRayReconstructionFeature, DlssRayReconstr
 use bevy::anti_alias::taa::TemporalAntiAliasing;
 
 use noolith_data::level::LevelLight;
+use noolith_data::occlusion::{HomRasterizer, HomTriangle};
 use noolith_game::lamps::LampSettings;
 use noolith_game::materials::ShininessSettings;
 
@@ -95,6 +96,7 @@ pub struct Level(pub Option<LevelScene>);
 struct LevelData {
     images: Vec<Handle<Image>>,
     meshes: Vec<Handle<Mesh>>,
+    mesh_bounds: Vec<Option<(Vec3, Vec3)>>,
     looks: Vec<Look>,
     pieces: Vec<Piece>,
     /// The animated models, what takes their bind poses into their bones,
@@ -181,6 +183,45 @@ struct Spawned(Option<SpawnSettings>);
 #[derive(Component)]
 pub struct LevelPart;
 
+/// World-space AABB (Bevy metres) tested against [`LevelHom`] each frame.
+#[derive(Component, Clone, Copy, Debug)]
+struct HomBounds {
+    min: [f32; 3],
+    max: [f32; 3],
+}
+
+/// Active `level.hom` triangles (in Bevy world space) and software rasterizer.
+#[derive(Resource)]
+struct LevelHom {
+    triangles: Vec<HomTriangle>,
+    rasterizer: HomRasterizer,
+}
+
+fn transform_aabb(min: Vec3, max: Vec3, transform: Transform) -> HomBounds {
+    if transform == Transform::IDENTITY {
+        return HomBounds {
+            min: min.to_array(),
+            max: max.to_array(),
+        };
+    }
+    let mut lo = Vec3::splat(f32::INFINITY);
+    let mut hi = Vec3::splat(f32::NEG_INFINITY);
+    for mask in 0..8u8 {
+        let corner = Vec3::new(
+            if mask & 1 == 0 { min.x } else { max.x },
+            if mask & 2 == 0 { min.y } else { max.y },
+            if mask & 4 == 0 { min.z } else { max.z },
+        );
+        let world = transform.transform_point(corner);
+        lo = lo.min(world);
+        hi = hi.max(world);
+    }
+    HomBounds {
+        min: lo.to_array(),
+        max: hi.to_array(),
+    }
+}
+
 pub struct LevelPlugin;
 
 impl Plugin for LevelPlugin {
@@ -196,6 +237,14 @@ impl Plugin for LevelPlugin {
                     .run_if(in_state(AppState::Playing))
                     .run_if(resource_exists::<LevelData>)
                     .run_if(|menu: Res<GameMenu>| !menu.open),
+            )
+            .add_systems(
+                Update,
+                update_hom_occlusion
+                    .after(spawn_level)
+                    .after(crate::player::PlayerMoves)
+                    .run_if(in_state(AppState::Playing))
+                    .run_if(resource_exists::<LevelHom>),
             );
     }
 
@@ -340,9 +389,20 @@ fn take_level(
         .collect();
     commands.insert_resource(LevelZones(scene.zones));
     commands.insert_resource(LevelStaticParticles(scene.static_particles));
+    if let Some(hom) = scene.hom {
+        let triangles = hom.transformed(|p| space::from_xray_position(p).to_array(), true);
+        debug!("Noolith: level.hom, {} triangles", triangles.len());
+        commands.insert_resource(LevelHom {
+            triangles,
+            rasterizer: HomRasterizer::default(),
+        });
+    } else {
+        commands.remove_resource::<LevelHom>();
+    }
     commands.insert_resource(LevelData {
         images,
         meshes,
+        mesh_bounds: scene.mesh_bounds,
         looks: scene.looks,
         pieces: scene.pieces,
         models: scene.models,
@@ -361,6 +421,7 @@ fn take_level(
 
 fn forget_level(mut commands: Commands, mut spawned: ResMut<Spawned>) {
     commands.remove_resource::<LevelData>();
+    commands.remove_resource::<LevelHom>();
     spawned.0 = None;
 }
 
@@ -451,9 +512,13 @@ fn spawn_level(
         let mut entity = commands.spawn((
             Mesh3d(mesh.clone()),
             piece.transform,
+            Visibility::Inherited,
             LevelPart,
             DespawnOnExit(AppState::Playing),
         ));
+        if let Some(&(lo, hi)) = data.mesh_bounds.get(piece.mesh).and_then(Option::as_ref) {
+            entity.insert(transform_aabb(lo, hi, piece.transform));
+        }
         drawn.raster.insert_into(&mut entity);
         if !drawn.casts_shadows {
             entity.insert(NotShadowCaster);
@@ -480,14 +545,23 @@ fn spawn_level(
         .iter()
         .filter(|placed| settings.props || !placed.prop)
     {
-        models::spawn(
+        let model_scene = &data.models[placed.model];
+        let ent = models::spawn(
             &mut commands,
-            &data.models[placed.model],
+            model_scene,
             placed,
             &data.meshes,
             &looks,
             &data.bindposes[placed.model],
         );
+        let (bmin, bmax) = model_scene.bounds;
+        let lo = space::position(bmin).min(space::position(bmax));
+        let hi = space::position(bmin).max(space::position(bmax));
+        if (hi - lo).length_squared() > 1e-4 {
+            commands
+                .entity(ent)
+                .insert(transform_aabb(lo, hi, placed.transform));
+        }
     }
     // What the physics moves, and the items lying about that the player
     // hasn't taken (the game's world knows which: items.rs).
@@ -560,6 +634,44 @@ fn spawn_level(
         denoise,
     };
     spawn_view(&mut commands, data, view, &mut media);
+}
+
+type LevelCamera<'a> = (&'a Camera, &'a Transform, &'a Projection);
+
+/// Rasterizes `level.hom` for the active level camera and hides static pieces
+/// and animated props completely occluded behind solid HOM geometry. Solari
+/// keeps `RaytracingMesh3d` in its TLAS regardless of `Visibility`, so indirect
+/// bounce lighting and ray-traced shadows remain unaffected.
+fn update_hom_occlusion(
+    mut hom: ResMut<LevelHom>,
+    cameras: Query<LevelCamera, (With<Camera3d>, With<LevelPart>)>,
+    mut cullable: Query<(&HomBounds, &mut Visibility)>,
+) {
+    let Some((_, cam_tf, proj)) = cameras.iter().find(|(c, _, _)| c.is_active) else {
+        return;
+    };
+    let clip_from_view = proj.get_clip_from_view();
+    let view_from_world = cam_tf.to_matrix().inverse();
+    let view_proj = (clip_from_view * view_from_world).to_cols_array();
+    let LevelHom {
+        triangles,
+        rasterizer,
+    } = &mut *hom;
+    rasterizer.prepare(triangles, &view_proj);
+    if !rasterizer.is_active() {
+        for (_, mut vis) in &mut cullable {
+            vis.set_if_neq(Visibility::Inherited);
+        }
+        return;
+    }
+    for (bounds, mut vis) in &mut cullable {
+        let visible = rasterizer.is_aabb_visible(&view_proj, bounds.min, bounds.max);
+        vis.set_if_neq(if visible {
+            Visibility::Inherited
+        } else {
+            Visibility::Hidden
+        });
+    }
 }
 
 /// How the view is spawned.
@@ -729,4 +841,89 @@ fn spawn_corner(mut commands: Commands, choice: Res<LevelChoice>) {
                 });
             corner.spawn(ui::label("Esc: menu  F10: settings", 8.0, ui::DIM));
         });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hom_occlusion_hides_occluded_pieces_and_restores_visibility() {
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, TransformPlugin))
+            .insert_resource(LevelHom {
+                triangles: vec![
+                    HomTriangle {
+                        v: [[-6.0, -6.0, -5.0], [6.0, -6.0, -5.0], [6.0, 6.0, -5.0]],
+                        two_sided: true,
+                    },
+                    HomTriangle {
+                        v: [[-6.0, -6.0, -5.0], [6.0, 6.0, -5.0], [-6.0, 6.0, -5.0]],
+                        two_sided: true,
+                    },
+                ],
+                rasterizer: HomRasterizer::default(),
+            })
+            .add_systems(Update, update_hom_occlusion);
+
+        let cam = app
+            .world_mut()
+            .spawn((
+                Camera3d::default(),
+                Camera::default(),
+                Projection::from(PerspectiveProjection {
+                    fov: std::f32::consts::FRAC_PI_2,
+                    aspect_ratio: 16.0 / 9.0,
+                    near: 0.05,
+                    far: 1000.0,
+                    ..default()
+                }),
+                Transform::IDENTITY,
+                LevelPart,
+            ))
+            .id();
+        let hidden_box = app
+            .world_mut()
+            .spawn((
+                transform_aabb(
+                    Vec3::splat(-0.5),
+                    Vec3::splat(0.5),
+                    Transform::from_xyz(0.0, 0.0, -12.0),
+                ),
+                Visibility::Inherited,
+            ))
+            .id();
+        let front_box = app
+            .world_mut()
+            .spawn((
+                transform_aabb(
+                    Vec3::splat(-0.5),
+                    Vec3::splat(0.5),
+                    Transform::from_xyz(0.0, 0.0, -2.5),
+                ),
+                Visibility::Inherited,
+            ))
+            .id();
+
+        app.update();
+        assert_eq!(
+            *app.world().get::<Visibility>(hidden_box).unwrap(),
+            Visibility::Hidden
+        );
+        assert_eq!(
+            *app.world().get::<Visibility>(front_box).unwrap(),
+            Visibility::Inherited
+        );
+
+        // Moving the camera past the HOM wall makes the rear box visible again.
+        app.world_mut()
+            .get_mut::<Transform>(cam)
+            .unwrap()
+            .translation = Vec3::new(0.0, 0.0, -7.0);
+        app.update();
+        assert_eq!(
+            *app.world().get::<Visibility>(hidden_box).unwrap(),
+            Visibility::Inherited
+        );
+    }
 }
