@@ -13,10 +13,10 @@
 use crate::cpp::{Mt19937, clamp_f32, max_f32};
 use crate::ini::{Ini, get_item, item_count};
 use crate::text::{atof, lower, strtol};
+use std::cell::RefCell;
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
 use std::rc::Rc;
-use std::sync::Mutex;
 
 /// `ALife::EHitType`, in X-Ray's order (saves and scripts use the numbers).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -147,15 +147,14 @@ pub fn difficulty_from_name(name: &str) -> Difficulty {
         .map_or(Difficulty::Stalker, |i| DIFFICULTIES[i])
 }
 
-/// The game's random numbers (X-Ray's `::Random`): one stream, seedable for
-/// tests.
-static GAME_RANDOM: Mutex<Option<Mt19937>> = Mutex::new(None);
+thread_local! {
+    /// The game's random numbers (X-Ray's `::Random`): one stream per thread so
+    /// parallel tests never race `seed_game_random`.
+    static GAME_RANDOM: RefCell<Mt19937> = RefCell::new(Mt19937::new(0x5EED_1234));
+}
 
 fn with_game_random<T>(draw: impl FnOnce(&mut Mt19937) -> T) -> T {
-    let mut random = GAME_RANDOM
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    draw(random.get_or_insert_with(|| Mt19937::new(0x5EED_1234)))
+    GAME_RANDOM.with(|random| draw(&mut random.borrow_mut()))
 }
 
 pub fn seed_game_random(seed: u32) {

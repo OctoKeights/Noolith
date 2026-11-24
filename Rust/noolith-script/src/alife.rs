@@ -1752,6 +1752,54 @@ impl ALife {
         let (talk_active, _, talk_partner) = core.talk_state();
         let mut paths_left = 4i32; // A* searches a frame
         let ids: Vec<u16> = self.online_creatures.borrow().keys().copied().collect();
+        let mut obstacles: Vec<noolith_data::game::level_walker::WalkerObstacle> =
+            Vec::with_capacity(ids.len() + 1);
+        if let Some(actor) = self.actor()
+            && actor.borrow().health > 0.0
+            && self.level_of_vertex(core, actor.borrow().game_vertex_id) == level
+        {
+            let p = actor.borrow().position;
+            obstacles.push(noolith_data::game::level_walker::WalkerObstacle {
+                id: 0,
+                pos: [p.x, p.y, p.z],
+                radius: 0.42,
+                anchored: true,
+            });
+        }
+        {
+            let creatures = self.online_creatures.borrow();
+            for (&cid, oc) in creatures.iter() {
+                if !oc.placed {
+                    continue;
+                }
+                let Some(srv) = self.object(cid) else {
+                    continue;
+                };
+                let srv = srv.borrow();
+                if srv.health <= 0.0 {
+                    continue;
+                }
+                let sec = srv.section_name.as_str();
+                let radius = if !srv.kind.is_trader()
+                    && (sec.contains("boar")
+                        || sec.contains("flesh")
+                        || sec.contains("chimera")
+                        || sec.contains("gigant"))
+                {
+                    0.55
+                } else {
+                    0.35
+                };
+                let anchored = (talk_active && talk_partner == cid)
+                    || (!oc.walker.moving() && !oc.anim.is_empty());
+                obstacles.push(noolith_data::game::level_walker::WalkerObstacle {
+                    id: cid,
+                    pos: *oc.walker.position(),
+                    radius,
+                    anchored,
+                });
+            }
+        }
         for id in ids {
             let Some(monster) = self.object(id).filter(|monster| {
                 let m = monster.borrow();
@@ -2317,7 +2365,31 @@ impl ALife {
                     base_speed
                 };
                 let last_vertex = c.walker.vertex();
-                c.walker.update(graph, dt_s, speed, 4.0);
+                let self_anchored = (talk_active && talk_partner == id)
+                    || game_obj.as_ref().is_some_and(|go| {
+                        go.try_borrow().is_ok_and(|o| {
+                            is_stalker
+                                && (!o.person.movement_enabled || o.person.movement_type == 2)
+                        })
+                    });
+                let self_radius = obstacles
+                    .iter()
+                    .find(|o| o.id == id)
+                    .map_or(0.35, |o| o.radius);
+                c.walker.update_steered(
+                    graph,
+                    dt_s,
+                    speed,
+                    4.0,
+                    id,
+                    self_radius,
+                    self_anchored,
+                    &obstacles,
+                );
+                if let Some(slot) = obstacles.iter_mut().find(|o| o.id == id) {
+                    slot.pos = *c.walker.position();
+                    slot.anchored = self_anchored;
+                }
                 let p = *c.walker.position();
                 if c.walker.moving() && sight_target_pos.is_none() {
                     c.heading = c.walker.heading();
