@@ -22,7 +22,7 @@ use noolith_data::mesh::{
     NmeshSection, read_nmesh,
 };
 use noolith_data::occlusion::{HomMesh, read_hom};
-use noolith_game::animation::{AnimSet, AnimSets, ModelIndex, Skeleton, model_key};
+use noolith_game::animation::{AnimSet, AnimSets, Key, ModelIndex, Skeleton, model_key};
 use noolith_game::collision::{self, CollisionCell};
 use noolith_game::grass::Grass;
 use noolith_game::materials::{self, Surface, TerrainShaders, TextureIndex};
@@ -150,7 +150,7 @@ pub struct PlacedPhysic {
     pub simulate: bool,
     pub lamp: Option<Box<HangingLampState>>,
     pub breakable: Option<BreakableSpawn>,
-    pub pose: Option<Vec<Transform>>,
+    pub pose: Option<Vec<Key>>,
     pub velocity: Vec3,
 }
 

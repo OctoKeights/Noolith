@@ -1,0 +1,1617 @@
+//! 6-DOF rigid-body physics on Monorok's clean-room Safe Rust [`JoltWorld`]:
+//! static level `TriMesh` cells and blocking prop boxes (`gamemtl.xr` friction
+//! and `BOUNCEABLE`-gated restitution), multi-body skeletal `Shell`s
+//! (`CompoundCollider`, `Fixed`/`Spherical`/`Revolute`/`Prismatic` joints,
+//! breakable joint thresholds), swinging `CHangingLamp` punctual/spot lights,
+//! `O_BRKBL` breakable panes, `CPHDestroyable` crates, and `SGameMtlPair`
+//! collision impact sounds/particles/wallmarks. Port of `NoolithPhysics.cpp`
+//! (on `unreal-last`) and `physics.rs` (on `bevy-last`).
+
+use std::collections::HashMap;
+use std::path::Path;
+use std::sync::Arc;
+
+use monorok::EngineContext;
+use monorok::core::{Mat4, Quat, Vec3};
+use monorok::ecs::{Entity, PointLight, Renderable, SpotLight, Transform};
+use monorok::physics::{
+    BodyHandle, ColliderShape, CollisionEvent, CollisionLayers, CompoundSubShape, JointConstraint,
+    JoltWorld, RayHit, RigidBodyDesc, SpatialQueryFilter,
+};
+use noolith_data::game::combat::{Hit, HitType};
+use noolith_data::game_materials::GameMaterialLibrary;
+use noolith_data::level::LevelLight;
+use noolith_game::animation::{Key, Skeleton};
+use noolith_game::lamps::{Lamp, LampSettings};
+use noolith_game::physics::{
+    AxisMotion, BodyShape, DestroyableConfig, HangingLampState, PhysicsLibrary, Shell, ShellJoint,
+    ShellSettings, bind_pose, breaking_effects, collision_impact, lamp as lamp_flags,
+    material_physics, material_physics_at, relative,
+};
+use noolith_game::spawn::BreakableSpawn;
+
+use crate::lamps::{self, LevelLamp};
+use crate::materials::{self, DrawSettings};
+use crate::models::{self, RuntimeModel, RuntimeModels, SkinnedPart, bone_transform};
+use crate::scene::{Look, PhysicModel, PlacedPhysic, Skin, StaticColliderShape};
+use crate::space;
+
+/// Collision layer bit for static world geometry and blocking prop boxes.
+pub const LAYER_WORLD: u32 = 1 << 0;
+/// Collision layer bit for standalone single-body dynamic props and items.
+pub const LAYER_SINGLE_PROP: u32 = 1 << 1;
+
+/// Assigns a self-excluding collision layer group to a multi-body articulated
+/// `Shell` so adjacent constrained bones never fight each other while still
+/// colliding with the world, single props, and other articulated groups.
+#[must_use]
+pub const fn shell_collision_layers(shell_group: usize) -> CollisionLayers {
+    let bit = 1u32 << (2 + (shell_group % 28));
+    CollisionLayers::new(bit, !bit)
+}
+
+/// Shortest-arc unit quaternion rotating `from` onto `to`.
+#[must_use]
+pub fn quat_from_rotation_arc(from: Vec3, to: Vec3) -> Quat {
+    let f = from.normalize_or_zero();
+    let t = to.normalize_or_zero();
+    if f == Vec3::ZERO || t == Vec3::ZERO {
+        return Quat::IDENTITY;
+    }
+    let dot = f.dot(t);
+    if dot >= 0.999_99 {
+        return Quat::IDENTITY;
+    }
+    if dot <= -0.999_99 {
+        let ortho = if f.x.abs() < 0.9 {
+            Vec3::X.cross(f).normalize_or_zero()
+        } else {
+            Vec3::Y.cross(f).normalize_or_zero()
+        };
+        return Quat::new(ortho.x, ortho.y, ortho.z, 0.0).normalize();
+    }
+    let c = f.cross(t);
+    let s = ((1.0 + dot) * 2.0).sqrt();
+    Quat::new(c.x / s, c.y / s, c.z / s, 0.5 * s).normalize()
+}
+
+/// Weapon, explosion, or anomaly hit delivered to a physics body.
+#[derive(Clone, Debug)]
+pub struct PropHit {
+    pub body: BodyHandle,
+    pub point: Vec3,
+    pub hit: Hit,
+}
+
+/// Sound event emitted by physics impacts or breaking props (`sound.rs`).
+#[derive(Clone, Debug)]
+pub struct PhysicsSoundEvent {
+    pub sound: String,
+    pub position: Vec3,
+    pub volume: f32,
+}
+
+/// Particle event emitted by physics impacts or breaking props (`particles/`).
+#[derive(Clone, Debug)]
+pub struct PhysicsParticleEvent {
+    pub name: String,
+    pub transform: Transform,
+}
+
+/// Surface decal event emitted by high-speed impacts (`bullets.rs`).
+#[derive(Clone, Debug)]
+pub struct PhysicsWallmarkEvent {
+    pub mark: String,
+    pub point: Vec3,
+    pub normal: Vec3,
+    pub size: f32,
+}
+
+#[derive(Clone, Debug)]
+struct AttachedLamp {
+    light_entity: Entity,
+    body_index: usize,
+    local_in_body: Transform,
+}
+
+#[derive(Clone, Debug)]
+struct RigidVisual {
+    render_entity: Entity,
+    body: BodyHandle,
+    local_offset: Transform,
+}
+
+struct SkinnedShellVisual {
+    bodies: Vec<BodyHandle>,
+    body_of_bone: Vec<Option<usize>>,
+    bone_local_in_body: Vec<Transform>,
+    stay_world: Vec<Transform>,
+    removed_bones: Vec<bool>,
+    inverse_bindposes: Arc<Vec<Mat4>>,
+    parts: Vec<SkinnedPart>,
+    attached_lamps: Vec<AttachedLamp>,
+    force_dirty: bool,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct BreakableJointEntry {
+    prop_index: usize,
+    parent: BodyHandle,
+    child: BodyHandle,
+    child_body_index: usize,
+    anchor_a: Vec3,
+    anchor_b: Vec3,
+    break_force: Option<f32>,
+    break_torque: Option<f32>,
+    remove_child: bool,
+    snapped: bool,
+}
+
+struct DamageablePropEntry {
+    health: f32,
+    destroyed: bool,
+    bodies: Vec<BodyHandle>,
+    render_entities: Vec<Entity>,
+    light_entities: Vec<Entity>,
+    skinned_index: Option<usize>,
+    breakable: Option<BreakableSpawn>,
+    destroyable: Option<Arc<DestroyableConfig>>,
+    lamp_damageable: bool,
+}
+
+struct DebrisEntry {
+    remaining_s: f32,
+    bodies: Vec<BodyHandle>,
+    entities: Vec<Entity>,
+}
+
+/// Identifiers returned when spawning one [`PlacedPhysic`] prop or lying item.
+#[derive(Clone, Debug, Default)]
+pub struct SpawnedPhysicProp {
+    pub bodies: Vec<BodyHandle>,
+    pub render_entities: Vec<Entity>,
+    pub light_entities: Vec<Entity>,
+    pub prop_index: Option<usize>,
+}
+
+/// Complete Jolt 6-DOF simulation world and visual synchronization state for an
+/// active level.
+pub struct LevelPhysics {
+    pub jolt: JoltWorld,
+    pub material_library: Option<Arc<GameMaterialLibrary>>,
+    body_materials: HashMap<BodyHandle, Option<usize>>,
+    impact_cooldown: HashMap<BodyHandle, f64>,
+    prop_of_body: HashMap<BodyHandle, usize>,
+    item_of_body: HashMap<BodyHandle, u16>,
+    rigid_visuals: Vec<RigidVisual>,
+    skinned_shells: Vec<SkinnedShellVisual>,
+    breakable_joints: Vec<BreakableJointEntry>,
+    damageables: Vec<DamageablePropEntry>,
+    debris: Vec<DebrisEntry>,
+    expired_entities: Vec<Entity>,
+    debris_library: Option<Option<Arc<PhysicsLibrary>>>,
+    next_shell_group: usize,
+    pub sound_events: Vec<PhysicsSoundEvent>,
+    pub particle_events: Vec<PhysicsParticleEvent>,
+    pub wallmark_events: Vec<PhysicsWallmarkEvent>,
+}
+
+impl Default for LevelPhysics {
+    fn default() -> Self {
+        Self::new(None)
+    }
+}
+
+impl LevelPhysics {
+    #[must_use]
+    pub fn new(material_library: Option<Arc<GameMaterialLibrary>>) -> Self {
+        let mut jolt = JoltWorld::new();
+        jolt.solver_iterations = 8;
+        jolt.position_iterations = 3;
+        Self {
+            jolt,
+            material_library,
+            body_materials: HashMap::new(),
+            impact_cooldown: HashMap::new(),
+            prop_of_body: HashMap::new(),
+            item_of_body: HashMap::new(),
+            rigid_visuals: Vec::new(),
+            skinned_shells: Vec::new(),
+            breakable_joints: Vec::new(),
+            damageables: Vec::new(),
+            debris: Vec::new(),
+            expired_entities: Vec::new(),
+            debris_library: None,
+            next_shell_group: 0,
+            sound_events: Vec::new(),
+            particle_events: Vec::new(),
+            wallmark_events: Vec::new(),
+        }
+    }
+
+    /// Tags every body in `bodies` with an online inventory `item_id` for
+    /// raycast item pickup (`items.rs`).
+    pub fn mark_lying_item(&mut self, bodies: &[BodyHandle], item_id: u16) {
+        for &b in bodies {
+            self.item_of_body.insert(b, item_id);
+        }
+    }
+
+    #[must_use]
+    pub fn item_id_of_body(&self, body: BodyHandle) -> Option<u16> {
+        self.item_of_body.get(&body).copied()
+    }
+
+    #[must_use]
+    pub fn material_of_body(&self, body: BodyHandle) -> Option<usize> {
+        self.body_materials.get(&body).copied().flatten()
+    }
+
+    /// Hides and disables collision on all bodies & visuals belonging to a
+    /// picked-up lying item (`items.rs`).
+    pub fn remove_bodies_and_entities(
+        &mut self,
+        bodies: &[BodyHandle],
+        entities: &[Entity],
+        ctx: &mut EngineContext,
+    ) {
+        for &b in bodies {
+            self.disable_body(b);
+            self.item_of_body.remove(&b);
+        }
+        for &e in entities {
+            ctx.world.despawn(e);
+        }
+        self.rigid_visuals
+            .retain(|rv| !bodies.contains(&rv.body) && !entities.contains(&rv.render_entity));
+    }
+
+    fn disable_body(&mut self, handle: BodyHandle) {
+        if let Some(b) = self.jolt.body_mut(handle) {
+            b.layers = CollisionLayers::new(0, 0);
+            b.inv_mass = 0.0;
+            b.velocity = Vec3::ZERO;
+            b.angular_velocity = Vec3::ZERO;
+            b.sleeping = true;
+            b.position = Vec3::new(0.0, -10_000.0, 0.0);
+        }
+    }
+
+    /// Registers a static level cell `TriMesh` or blocking prop `Cuboid` in
+    /// `self.jolt`.
+    pub fn add_static_collider(
+        &mut self,
+        transform: Transform,
+        shape: StaticColliderShape,
+        material: Option<usize>,
+    ) -> BodyHandle {
+        let props = match (self.material_library.as_deref(), material) {
+            (Some(lib), Some(idx)) => material_physics_at(lib, idx),
+            (Some(lib), None) => material_physics(Some(lib), "default"),
+            _ => Default::default(),
+        };
+        let jolt_shape = match shape {
+            StaticColliderShape::TriMesh { vertices, indices } => {
+                let flat: Vec<u32> = indices.into_iter().flatten().collect();
+                self.jolt.register_trimesh(vertices, &flat)
+            }
+            StaticColliderShape::Cuboid { half_extents } => ColliderShape::Box {
+                half_extents: half_extents.max(Vec3::splat(0.01)),
+            },
+        };
+        let handle = self.jolt.add_shaped_body(
+            RigidBodyDesc {
+                position: transform.position,
+                velocity: Vec3::ZERO,
+                half_extents: jolt_shape.half_extents(),
+                inv_mass: 0.0,
+                restitution: props.restitution,
+                friction: props.friction,
+            },
+            jolt_shape,
+        );
+        if let Some(b) = self.jolt.body_mut(handle) {
+            b.orientation = transform.rotation;
+            b.prev_orientation = transform.rotation;
+            b.layers = CollisionLayers::new(LAYER_WORLD, u32::MAX);
+        }
+        self.body_materials.insert(handle, props.material);
+        handle
+    }
+
+    /// Casts a filtered ray against `self.jolt`, returning `(RayHit, material_index, item_id)`.
+    #[must_use]
+    pub fn cast_ray_material(
+        &self,
+        origin: Vec3,
+        direction: Vec3,
+        max_distance: f32,
+        filter: SpatialQueryFilter,
+    ) -> Option<(RayHit, Option<usize>, Option<u16>)> {
+        let hit = self
+            .jolt
+            .cast_ray_filtered(origin, direction, max_distance, filter)?;
+        let mtl = self.material_of_body(hit.body);
+        let item = self.item_id_of_body(hit.body);
+        Some((hit, mtl, item))
+    }
+
+    fn build_shell_body_collider(&mut self, shapes: &[BodyShape]) -> ColliderShape {
+        if shapes.len() == 1 {
+            match shapes[0] {
+                BodyShape::Sphere { centre, radius }
+                    if space::position(centre).length_sq() < 1e-6 =>
+                {
+                    return ColliderShape::Sphere {
+                        radius: (radius / 100.0).max(0.02),
+                    };
+                }
+                BodyShape::Box { at, half } => {
+                    let tf = bone_transform(&at);
+                    if tf.position.length_sq() < 1e-6 && (tf.rotation.w.abs() > 0.9999) {
+                        return ColliderShape::Box {
+                            half_extents: space::position(half).abs().max(Vec3::splat(0.02)),
+                        };
+                    }
+                }
+                _ => {}
+            }
+        }
+        let children: Vec<CompoundSubShape> = shapes
+            .iter()
+            .map(|shape| match *shape {
+                BodyShape::Box { at, half } => {
+                    let tf = bone_transform(&at);
+                    CompoundSubShape {
+                        local_position: tf.position,
+                        local_rotation: tf.rotation,
+                        shape: ColliderShape::Box {
+                            half_extents: space::position(half).abs().max(Vec3::splat(0.02)),
+                        },
+                    }
+                }
+                BodyShape::Sphere { centre, radius } => CompoundSubShape {
+                    local_position: space::position(centre),
+                    local_rotation: Quat::IDENTITY,
+                    shape: ColliderShape::Sphere {
+                        radius: (radius / 100.0).max(0.02),
+                    },
+                },
+                BodyShape::Cylinder {
+                    centre,
+                    direction,
+                    half_height,
+                    radius,
+                } => CompoundSubShape {
+                    local_position: space::position(centre),
+                    local_rotation: quat_from_rotation_arc(
+                        Vec3::Y,
+                        space::direction(direction).normalize_or_zero(),
+                    ),
+                    shape: ColliderShape::Cylinder {
+                        half_height: (half_height / 100.0).max(0.02),
+                        radius: (radius / 100.0).max(0.02),
+                    },
+                },
+            })
+            .collect();
+        self.jolt.register_compound(children)
+    }
+
+    fn add_shell_joint(
+        &mut self,
+        joint: &ShellJoint,
+        prop_index: usize,
+        parent: BodyHandle,
+        child: BodyHandle,
+        child_body_index: usize,
+        remove_child: bool,
+    ) {
+        let anchor_a = space::position(joint.parent_frame.translation);
+        let anchor_b = Vec3::ZERO;
+        let basis_a = space::rotation(joint.parent_frame.rotation);
+        let basis_b = space::rotation(joint.frame);
+        let twist_local = basis_a * space::direction([1.0, 0.0, 0.0]);
+        let limit = |m: AxisMotion| match m {
+            AxisMotion::Locked => Some(0.01),
+            AxisMotion::Limited(half) => Some(half),
+            AxisMotion::Free => None,
+        };
+        let turning = joint
+            .angular
+            .iter()
+            .filter(|m| **m != AxisMotion::Locked)
+            .count();
+
+        let constraint = if let Some(slide_cm) = joint.slide {
+            let half_m = slide_cm / 100.0;
+            JointConstraint::Prismatic {
+                body_a: parent,
+                body_b: child,
+                slider_axis: twist_local.normalize_or_zero(),
+                min_distance: -half_m,
+                max_distance: half_m,
+            }
+        } else if turning == 0 {
+            JointConstraint::Fixed {
+                body_a: parent,
+                body_b: child,
+                local_offset: anchor_a,
+                target_rot_offset: (basis_a * basis_b.conjugate()).normalize(),
+            }
+        } else if turning == 1 && joint.angular[0] != AxisMotion::Locked {
+            let (lo, hi) = match limit(joint.angular[0]) {
+                Some(half) => (-half, half),
+                None => (-std::f32::consts::PI, std::f32::consts::PI),
+            };
+            JointConstraint::Revolute {
+                body_a: parent,
+                body_b: child,
+                anchor_a,
+                anchor_b,
+                hinge_axis: twist_local.normalize_or_zero(),
+                min_angle: lo,
+                max_angle: hi,
+                motor_target_vel: 0.0,
+                motor_strength: 0.0,
+            }
+        } else {
+            let max_twist = limit(joint.angular[0]).unwrap_or(std::f32::consts::PI);
+            let swing_y = limit(joint.angular[1]).unwrap_or(std::f32::consts::PI * 0.75);
+            let swing_z = limit(joint.angular[2]).unwrap_or(std::f32::consts::PI * 0.75);
+            JointConstraint::SwingTwist {
+                body_a: parent,
+                body_b: child,
+                anchor_a,
+                anchor_b,
+                twist_axis: twist_local.normalize_or_zero(),
+                max_swing_rad: swing_y.max(swing_z),
+                min_twist_rad: -max_twist,
+                max_twist_rad: max_twist,
+            }
+        };
+        self.jolt.add_joint_constraint(constraint);
+
+        if joint.break_force.is_some() || joint.break_torque.is_some() {
+            self.breakable_joints.push(BreakableJointEntry {
+                prop_index,
+                parent,
+                child,
+                child_body_index,
+                anchor_a,
+                anchor_b,
+                break_force: joint.break_force,
+                break_torque: joint.break_torque,
+                remove_child,
+                snapped: false,
+            });
+        }
+    }
+
+    /// Spawns one [`PlacedPhysic`] prop, hanging lamp, breakable pane, or lying
+    /// item into `self.jolt` and `ctx`.
+    #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+    pub fn spawn_physic_object(
+        &mut self,
+        model: &PhysicModel,
+        object: &PlacedPhysic,
+        static_mesh_ids: &[u32],
+        template_meshes: &[monorok::RuntimeMeshAsset],
+        mesh_skins: &[Option<Arc<Skin>>],
+        material_slots: &[u32],
+        looks: &[Look],
+        lamp_settings: Option<LampSettings>,
+        visible: bool,
+        ctx: &mut EngineContext,
+    ) -> SpawnedPhysicProp {
+        if let (Some(shell), Some(skeleton)) = (&object.shell, &model.skeleton) {
+            self.spawn_shell_prop(
+                model,
+                object,
+                shell,
+                skeleton,
+                template_meshes,
+                mesh_skins,
+                material_slots,
+                looks,
+                lamp_settings,
+                visible,
+                ctx,
+            )
+        } else {
+            self.spawn_box_prop(
+                model,
+                object,
+                static_mesh_ids,
+                material_slots,
+                looks,
+                lamp_settings,
+                visible,
+                ctx,
+            )
+        }
+    }
+
+    #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+    fn spawn_shell_prop(
+        &mut self,
+        model: &PhysicModel,
+        object: &PlacedPhysic,
+        shell: &Shell,
+        skeleton: &Skeleton,
+        template_meshes: &[monorok::RuntimeMeshAsset],
+        mesh_skins: &[Option<Arc<Skin>>],
+        material_slots: &[u32],
+        looks: &[Look],
+        lamp_settings: Option<LampSettings>,
+        visible: bool,
+        ctx: &mut EngineContext,
+    ) -> SpawnedPhysicProp {
+        let bind = object.pose.clone().unwrap_or_else(|| bind_pose(skeleton));
+        let layers = if shell.bodies.len() > 1 {
+            let group = self.next_shell_group;
+            self.next_shell_group = self.next_shell_group.wrapping_add(1);
+            shell_collision_layers(group)
+        } else {
+            CollisionLayers::new(LAYER_SINGLE_PROP, u32::MAX)
+        };
+
+        let prop_index = self.damageables.len();
+        let mut bodies = Vec::with_capacity(shell.bodies.len());
+        for body_def in &shell.bodies {
+            let is_dynamic = !body_def.fixed && object.simulate;
+            let mat_name = if body_def.material.is_empty() {
+                model.default_material.as_str()
+            } else {
+                body_def.material.as_str()
+            };
+            let props = material_physics(self.material_library.as_deref(), mat_name);
+            let shape = self.build_shell_body_collider(&body_def.shapes);
+            let world_tf = object
+                .transform
+                .mul_transform(&bone_transform(&bind[body_def.bone]));
+            let inv_mass = if is_dynamic {
+                1.0 / body_def.mass.max(0.1)
+            } else {
+                0.0
+            };
+            let handle = self.jolt.add_shaped_body(
+                RigidBodyDesc {
+                    position: world_tf.position,
+                    velocity: if is_dynamic {
+                        object.velocity
+                    } else {
+                        Vec3::ZERO
+                    },
+                    half_extents: shape.half_extents(),
+                    inv_mass,
+                    restitution: props.restitution,
+                    friction: props.friction,
+                },
+                shape,
+            );
+            if let Some(b) = self.jolt.body_mut(handle) {
+                b.orientation = world_tf.rotation;
+                b.prev_orientation = world_tf.rotation;
+                b.layers = layers;
+                if is_dynamic && !object.awake && object.velocity == Vec3::ZERO {
+                    b.sleeping = true;
+                }
+            }
+            self.body_materials.insert(handle, props.material);
+            self.prop_of_body.insert(handle, prop_index);
+            bodies.push(handle);
+        }
+
+        for joint in &shell.joints {
+            let parent_dyn = !shell.bodies[joint.parent].fixed && object.simulate;
+            let child_dyn = !shell.bodies[joint.body].fixed && object.simulate;
+            if !parent_dyn && !child_dyn {
+                continue;
+            }
+            self.add_shell_joint(
+                joint,
+                prop_index,
+                bodies[joint.parent],
+                bodies[joint.body],
+                joint.body,
+                shell.bodies[joint.body].remove_after_break,
+            );
+        }
+
+        let mut bone_local_in_body = Vec::with_capacity(skeleton.len());
+        let mut stay_world = Vec::with_capacity(skeleton.len());
+        for bone_idx in 0..skeleton.len() {
+            match shell.body_of_bone[bone_idx] {
+                Some(b_idx) => {
+                    let rel = relative(&bind[bone_idx], &bind[shell.bodies[b_idx].bone]);
+                    bone_local_in_body.push(bone_transform(&rel));
+                    stay_world.push(Transform::IDENTITY);
+                }
+                None => {
+                    bone_local_in_body.push(Transform::IDENTITY);
+                    stay_world.push(
+                        object
+                            .transform
+                            .mul_transform(&bone_transform(&bind[bone_idx])),
+                    );
+                }
+            }
+        }
+
+        let inv_bp = Arc::new(models::inverse_bindposes(skeleton));
+        let first_tf =
+            bodies
+                .first()
+                .and_then(|&h| self.jolt.body(h))
+                .map_or(object.transform, |b| Transform {
+                    position: b.position,
+                    rotation: b.orientation,
+                    scale: Vec3::ONE,
+                });
+        let mut parts = Vec::with_capacity(model.parts.len());
+        let mut render_entities = Vec::with_capacity(model.parts.len());
+        for &(m_idx, l_idx) in &model.parts {
+            let Some(template) = template_meshes.get(m_idx) else {
+                continue;
+            };
+            let Some(&mat_slot) = material_slots.get(l_idx) else {
+                continue;
+            };
+            let cast_shadows = looks.get(l_idx).is_none_or(Look::traced);
+            let skin = mesh_skins.get(m_idx).cloned().flatten();
+            let sp = SkinnedPart::spawn(
+                template,
+                skin,
+                mat_slot,
+                cast_shadows,
+                visible,
+                first_tf,
+                ctx,
+            );
+            render_entities.push(sp.render_entity);
+            parts.push(sp);
+        }
+
+        let mut attached_lamps = Vec::new();
+        let mut light_entities = Vec::new();
+        if let (Some(lamp_state), Some(ls)) = (object.lamp.as_deref(), lamp_settings) {
+            for (is_ambient, built_lamp, bone_name) in [
+                (
+                    false,
+                    build_hanging_lamp(lamp_state, false, ls),
+                    &lamp_state.light_main_bone,
+                ),
+                (
+                    true,
+                    build_hanging_lamp(lamp_state, true, ls),
+                    &lamp_state.light_ambient_bone,
+                ),
+            ] {
+                let Some(built) = built_lamp else {
+                    continue;
+                };
+                if !built.visible {
+                    continue;
+                }
+                let bone_idx = (!bone_name.is_empty())
+                    .then(|| {
+                        let low = bone_name.to_ascii_lowercase();
+                        skeleton.names.iter().position(|n| *n == low)
+                    })
+                    .flatten()
+                    .unwrap_or(0);
+                let body_idx = shell
+                    .body_of_bone
+                    .get(bone_idx)
+                    .copied()
+                    .flatten()
+                    .unwrap_or(0);
+                let local_in_body = bone_local_in_body
+                    .get(bone_idx)
+                    .copied()
+                    .unwrap_or(Transform::IDENTITY);
+                let body_tf = bodies
+                    .get(body_idx)
+                    .and_then(|&h| self.jolt.body(h))
+                    .map_or(first_tf, |b| Transform {
+                        position: b.position,
+                        rotation: b.orientation,
+                        scale: Vec3::ONE,
+                    });
+                let world_light_tf = body_tf.mul_transform(&local_in_body);
+                let l_ent = spawn_hanging_light_entity(
+                    &mut ctx.world,
+                    &built,
+                    (lamp_state.flags & lamp_flags::TYPE_SPOT != 0) && !is_ambient,
+                    lamp_state.spot_cone_angle,
+                    world_light_tf,
+                );
+                light_entities.push(l_ent);
+                attached_lamps.push(AttachedLamp {
+                    light_entity: l_ent,
+                    body_index: body_idx,
+                    local_in_body,
+                });
+            }
+        }
+
+        let skinned_index = self.skinned_shells.len();
+        self.skinned_shells.push(SkinnedShellVisual {
+            bodies: bodies.clone(),
+            body_of_bone: shell.body_of_bone.clone(),
+            bone_local_in_body,
+            stay_world,
+            removed_bones: vec![false; skeleton.len()],
+            inverse_bindposes: inv_bp,
+            parts,
+            attached_lamps,
+            force_dirty: true,
+        });
+
+        let lamp_damageable = object.lamp.as_deref().is_some_and(|l| l.health > 0.0);
+        let init_health = object
+            .breakable
+            .map(|b| b.health)
+            .or_else(|| {
+                object
+                    .lamp
+                    .as_deref()
+                    .filter(|l| l.health > 0.0)
+                    .map(|l| l.health)
+            })
+            .unwrap_or(100.0);
+        self.damageables.push(DamageablePropEntry {
+            health: init_health,
+            destroyed: false,
+            bodies: bodies.clone(),
+            render_entities: render_entities.clone(),
+            light_entities: light_entities.clone(),
+            skinned_index: Some(skinned_index),
+            breakable: object.breakable,
+            destroyable: model.destroyable.clone(),
+            lamp_damageable,
+        });
+
+        SpawnedPhysicProp {
+            bodies,
+            render_entities,
+            light_entities,
+            prop_index: Some(prop_index),
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn spawn_box_prop(
+        &mut self,
+        model: &PhysicModel,
+        object: &PlacedPhysic,
+        static_mesh_ids: &[u32],
+        material_slots: &[u32],
+        looks: &[Look],
+        lamp_settings: Option<LampSettings>,
+        visible: bool,
+        ctx: &mut EngineContext,
+    ) -> SpawnedPhysicProp {
+        let (bmin, bmax) = model.bounds;
+        let local_centre = space::position([0, 1, 2].map(|i| (bmin[i] + bmax[i]) * 0.5));
+        let half_extents = (space::position(bmax) - space::position(bmin))
+            .abs()
+            .max(Vec3::splat(0.04))
+            * 0.5;
+        let is_dynamic = object.simulate;
+        let props = material_physics(
+            self.material_library.as_deref(),
+            model.default_material.as_str(),
+        );
+        let world_body_tf = object
+            .transform
+            .mul_transform(&Transform::from_position(local_centre));
+        let mass = if object.mass > 0.0 { object.mass } else { 10.0 };
+        let handle = self.jolt.add_shaped_body(
+            RigidBodyDesc {
+                position: world_body_tf.position,
+                velocity: if is_dynamic {
+                    object.velocity
+                } else {
+                    Vec3::ZERO
+                },
+                half_extents,
+                inv_mass: if is_dynamic { 1.0 / mass } else { 0.0 },
+                restitution: props.restitution,
+                friction: props.friction,
+            },
+            ColliderShape::Box { half_extents },
+        );
+        if let Some(b) = self.jolt.body_mut(handle) {
+            b.orientation = world_body_tf.rotation;
+            b.prev_orientation = world_body_tf.rotation;
+            b.layers = CollisionLayers::new(
+                if is_dynamic {
+                    LAYER_SINGLE_PROP
+                } else {
+                    LAYER_WORLD
+                },
+                u32::MAX,
+            );
+            if is_dynamic && !object.awake && object.velocity == Vec3::ZERO {
+                b.sleeping = true;
+            }
+        }
+        let prop_index = self.damageables.len();
+        self.body_materials.insert(handle, props.material);
+        self.prop_of_body.insert(handle, prop_index);
+
+        let local_mesh_offset = Transform::from_position(-local_centre);
+        let mut render_entities = Vec::with_capacity(model.parts.len());
+        for &(m_idx, l_idx) in &model.parts {
+            let Some(&mesh_id) = static_mesh_ids.get(m_idx) else {
+                continue;
+            };
+            let Some(&mat_slot) = material_slots.get(l_idx) else {
+                continue;
+            };
+            let cast_shadows = looks.get(l_idx).is_none_or(Look::traced);
+            let ent = ctx.world.spawn();
+            ctx.world
+                .transforms
+                .insert_tracked(ent, object.transform, ctx.world.tick);
+            ctx.world.renderables.insert_tracked(
+                ent,
+                Renderable {
+                    meshlet_asset_id: mesh_id,
+                    material_slot: mat_slot,
+                    cast_shadows,
+                    visible,
+                    culled: false,
+                },
+                ctx.world.tick,
+            );
+            if is_dynamic {
+                self.rigid_visuals.push(RigidVisual {
+                    render_entity: ent,
+                    body: handle,
+                    local_offset: local_mesh_offset,
+                });
+            }
+            render_entities.push(ent);
+        }
+
+        let mut light_entities = Vec::new();
+        if let (Some(lamp_state), Some(ls)) = (object.lamp.as_deref(), lamp_settings)
+            && let Some(built) = build_hanging_lamp(lamp_state, false, ls)
+            && built.visible
+        {
+            let l_ent = spawn_hanging_light_entity(
+                &mut ctx.world,
+                &built,
+                lamp_state.flags & lamp_flags::TYPE_SPOT != 0,
+                lamp_state.spot_cone_angle,
+                object.transform,
+            );
+            light_entities.push(l_ent);
+        }
+
+        let lamp_damageable = object.lamp.as_deref().is_some_and(|l| l.health > 0.0);
+        let init_health = object
+            .breakable
+            .map(|b| b.health)
+            .or_else(|| {
+                object
+                    .lamp
+                    .as_deref()
+                    .filter(|l| l.health > 0.0)
+                    .map(|l| l.health)
+            })
+            .unwrap_or(100.0);
+        self.damageables.push(DamageablePropEntry {
+            health: init_health,
+            destroyed: false,
+            bodies: vec![handle],
+            render_entities: render_entities.clone(),
+            light_entities: light_entities.clone(),
+            skinned_index: None,
+            breakable: object.breakable,
+            destroyable: model.destroyable.clone(),
+            lamp_damageable,
+        });
+
+        SpawnedPhysicProp {
+            bodies: vec![handle],
+            render_entities,
+            light_entities,
+            prop_index: Some(prop_index),
+        }
+    }
+
+    /// Spawns a runtime ragdoll or loose physics object from a cached
+    /// [`RuntimeModel`] (`people.rs`, `items.rs`, `anomalies.rs`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn spawn_runtime_loose(
+        &mut self,
+        model: &RuntimeModel,
+        shell: Option<Shell>,
+        mass: f32,
+        place: Transform,
+        pose: Option<Vec<Key>>,
+        velocity: Vec3,
+        draw_settings: &DrawSettings,
+        ctx: &mut EngineContext,
+    ) -> SpawnedPhysicProp {
+        let mut mat_slots = Vec::with_capacity(model.looks.len());
+        for look in &model.looks {
+            let dl = materials::build_material(look, &model.texture_ids, draw_settings);
+            mat_slots.push(ctx.assets.register_material(dl.material));
+        }
+        let default_material = shell
+            .as_ref()
+            .and_then(|s| {
+                s.bodies
+                    .iter()
+                    .find(|b| !b.material.is_empty())
+                    .map(|b| b.material.clone())
+            })
+            .unwrap_or_default();
+        let physic_model = PhysicModel {
+            parts: model.scene.parts.clone(),
+            skeleton: Some(model.scene.skeleton.clone()),
+            sets: model.scene.sets.clone(),
+            bounds: model.scene.bounds,
+            default_material,
+            destroyable: None,
+        };
+        let static_ids: Vec<u32> = if shell.is_none() {
+            model
+                .template_meshes
+                .iter()
+                .map(|m| {
+                    let mut rigid = m.clone();
+                    rigid.deformable = false;
+                    ctx.assets.register_mesh(rigid)
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let placed = PlacedPhysic {
+            model: 0,
+            transform: place,
+            shell: shell.map(Arc::new),
+            mass,
+            awake: true,
+            simulate: true,
+            lamp: None,
+            breakable: None,
+            pose,
+            velocity,
+        };
+        self.spawn_physic_object(
+            &physic_model,
+            &placed,
+            &static_ids,
+            &model.template_meshes,
+            &model.mesh_skins,
+            &mat_slots,
+            &model.looks,
+            None,
+            true,
+            ctx,
+        )
+    }
+
+    /// Applies a bullet, explosion, or melee [`PropHit`] (`impulse`, breakable
+    /// panes, destroyable crates, damageable lamps).
+    pub fn apply_hit(
+        &mut self,
+        hit: PropHit,
+        game_dir: &Path,
+        draw_settings: &DrawSettings,
+        runtime_models: &mut RuntimeModels,
+        ctx: &mut EngineContext,
+    ) {
+        let impulse_vec =
+            space::xray_direction(hit.hit.direction).normalize_or_zero() * hit.hit.impulse.max(0.0);
+        if impulse_vec != Vec3::ZERO {
+            self.jolt
+                .apply_impulse_at_point(hit.body, impulse_vec, hit.point);
+        }
+
+        let mtl = self.material_of_body(hit.body);
+        let Some(&prop_idx) = self.prop_of_body.get(&hit.body) else {
+            return;
+        };
+        let Some(entry) = self.damageables.get_mut(prop_idx) else {
+            return;
+        };
+        if entry.destroyed {
+            return;
+        }
+        let has_damage_rules =
+            entry.breakable.is_some() || entry.destroyable.is_some() || entry.lamp_damageable;
+        if !has_damage_rules {
+            return;
+        }
+
+        let mut damage = hit.hit.power.max(0.0);
+        if let Some(ref dest) = entry.destroyable {
+            let scale = match hit.hit.kind {
+                HitType::FireWound => dest.fire_wound_immunity,
+                HitType::Explosion => dest.explosion_immunity,
+                HitType::Strike | HitType::Wound | HitType::Wound2 | HitType::PhysicStrike => {
+                    dest.strike_immunity
+                }
+                _ => 0.0,
+            };
+            damage *= scale;
+        } else if let Some(brk) = entry.breakable {
+            damage *= brk.config.immunity_factor;
+            if damage < brk.config.hit_break_threshold
+                && !matches!(
+                    hit.hit.kind,
+                    HitType::Explosion | HitType::Strike | HitType::Wound
+                )
+            {
+                return;
+            }
+        }
+        if damage <= 0.0 {
+            return;
+        }
+        entry.health -= damage;
+        if entry.health > 0.0 {
+            return;
+        }
+        entry.destroyed = true;
+
+        if let Some(ref lib) = self.material_library {
+            let (snd, part) = breaking_effects(lib, mtl);
+            if let Some(s) = snd {
+                self.sound_events.push(PhysicsSoundEvent {
+                    sound: s,
+                    position: hit.point,
+                    volume: 1.0,
+                });
+            }
+            if let Some(p) = part {
+                self.particle_events.push(PhysicsParticleEvent {
+                    name: p,
+                    transform: Transform::from_position(hit.point),
+                });
+            }
+        }
+
+        if entry.lamp_damageable && entry.destroyable.is_none() && entry.breakable.is_none() {
+            for &l_ent in &entry.light_entities {
+                if let Some(ll) = ctx.world.get_custom_mut::<LevelLamp>(l_ent) {
+                    ll.switched_off = true;
+                }
+            }
+            return;
+        }
+
+        let bodies_to_clear = entry.bodies.clone();
+        let ents_to_clear = entry.render_entities.clone();
+        let lights_to_clear = entry.light_entities.clone();
+        let destroyable = entry.destroyable.clone();
+
+        let root_tf = bodies_to_clear
+            .first()
+            .and_then(|&h| self.jolt.body(h))
+            .map_or(Transform::from_position(hit.point), |b| Transform {
+                position: b.position,
+                rotation: b.orientation,
+                scale: Vec3::ONE,
+            });
+
+        for b in bodies_to_clear {
+            self.disable_body(b);
+        }
+        for e in ents_to_clear.into_iter().chain(lights_to_clear) {
+            ctx.world.despawn(e);
+        }
+
+        if let Some(dest) = destroyable {
+            if let Some(ref snd) = dest.break_sound {
+                self.sound_events.push(PhysicsSoundEvent {
+                    sound: snd.clone(),
+                    position: root_tf.position,
+                    volume: 1.0,
+                });
+            }
+            if let Some(ref part) = dest.destroy_particles {
+                self.particle_events.push(PhysicsParticleEvent {
+                    name: part.clone(),
+                    transform: root_tf,
+                });
+            }
+            let lib = self
+                .debris_library
+                .get_or_insert_with(|| PhysicsLibrary::read(game_dir).map(Arc::new))
+                .clone();
+            let mut debris_bodies = Vec::new();
+            let mut debris_ents = Vec::new();
+            for part_model in &dest.parts {
+                if let Some(rm) = runtime_models.get(game_dir, part_model, "debris", ctx) {
+                    let bones = lib.as_deref().and_then(|l| l.find(part_model));
+                    let part_shell = Shell::of_model(
+                        &rm.scene.skeleton,
+                        bones,
+                        &ShellSettings::default(),
+                        rm.scene.bounds,
+                    );
+                    let spawned = self.spawn_runtime_loose(
+                        &rm,
+                        part_shell,
+                        3.0,
+                        root_tf,
+                        None,
+                        impulse_vec * 0.15 + Vec3::new(0.0, 1.5, 0.0),
+                        draw_settings,
+                        ctx,
+                    );
+                    debris_bodies.extend(spawned.bodies);
+                    debris_ents.extend(spawned.render_entities);
+                }
+            }
+            if !debris_bodies.is_empty() || !debris_ents.is_empty() {
+                self.debris.push(DebrisEntry {
+                    remaining_s: dest.autoremove_time.max(5.0),
+                    bodies: debris_bodies,
+                    entities: debris_ents,
+                });
+            }
+        }
+    }
+
+    /// Steps Jolt 6-DOF simulation by `fixed_dt`, evaluates `gamemtl.xr` impact
+    /// effects on newly started contacts, checks breakable joint thresholds,
+    /// and expires temporary debris.
+    pub fn step_fixed(&mut self, fixed_dt: f32, elapsed_s: f64) {
+        let _telemetry = self.jolt.step_deterministic(fixed_dt);
+
+        // 1. Contact impact sounds / particles / wallmarks.
+        if let Some(ref lib) = self.material_library {
+            let events: Vec<CollisionEvent> = self.jolt.collision_events().to_vec();
+            for ev in events {
+                let CollisionEvent::Started(ha, hb) = ev else {
+                    continue;
+                };
+                let (Some(ba), Some(bb)) = (self.jolt.body(ha), self.jolt.body(hb)) else {
+                    continue;
+                };
+                if ba.inv_mass == 0.0 && bb.inv_mass == 0.0 {
+                    continue;
+                }
+                let dyn_handle = if ba.inv_mass > 0.0 { ha } else { hb };
+                if self
+                    .impact_cooldown
+                    .get(&dyn_handle)
+                    .is_some_and(|&next| elapsed_s < next)
+                {
+                    continue;
+                }
+                let rel_speed = (bb.velocity - ba.velocity).length();
+                let mtl_a = self.material_of_body(ha);
+                let mtl_b = self.material_of_body(hb);
+                if let Some(impact) = collision_impact(lib, mtl_a, mtl_b, rel_speed) {
+                    self.impact_cooldown.insert(dyn_handle, elapsed_s + 0.14);
+                    let pt = if ba.inv_mass > 0.0 && bb.inv_mass > 0.0 {
+                        (ba.position + bb.position) * 0.5
+                    } else if ba.inv_mass > 0.0 {
+                        ba.position
+                    } else {
+                        bb.position
+                    };
+                    if let Some(snd) = impact.sound {
+                        self.sound_events.push(PhysicsSoundEvent {
+                            sound: snd,
+                            position: pt,
+                            volume: impact.volume,
+                        });
+                    }
+                    if let Some(part) = impact.particles {
+                        self.particle_events.push(PhysicsParticleEvent {
+                            name: part,
+                            transform: Transform::from_position(pt),
+                        });
+                    }
+                    if let Some(mark) = impact.mark {
+                        let normal = (ba.position - bb.position).normalize_or_zero();
+                        self.wallmark_events.push(PhysicsWallmarkEvent {
+                            mark,
+                            point: pt,
+                            normal: if normal == Vec3::ZERO {
+                                Vec3::Y
+                            } else {
+                                normal
+                            },
+                            size: 0.18,
+                        });
+                    }
+                }
+            }
+        }
+
+        // 2. Breakable joint separation / torque checks.
+        let mut snapped_children = Vec::new();
+        for j in &mut self.breakable_joints {
+            if j.snapped {
+                continue;
+            }
+            let (Some(pa), Some(cb)) = (self.jolt.body(j.parent), self.jolt.body(j.child)) else {
+                continue;
+            };
+            let world_a = pa.position + pa.orientation * j.anchor_a;
+            let world_b = cb.position + cb.orientation * j.anchor_b;
+            let stretch = (world_b - world_a).length();
+            let est_force = stretch * 12_000.0;
+            let est_torque = (cb.angular_velocity - pa.angular_velocity).length() * 60.0;
+            let over_force = j.break_force.is_some_and(|lim| est_force > lim);
+            let over_torque = j.break_torque.is_some_and(|lim| est_torque > lim);
+            if over_force || over_torque {
+                j.snapped = true;
+                if j.remove_child {
+                    snapped_children.push((j.child, j.prop_index, j.child_body_index));
+                }
+            }
+        }
+        for (child_handle, prop_idx, child_b_idx) in snapped_children {
+            self.disable_body(child_handle);
+            if let Some(sk_idx) = self.damageables.get(prop_idx).and_then(|d| d.skinned_index)
+                && let Some(sk) = self.skinned_shells.get_mut(sk_idx)
+            {
+                for (bone_idx, &owner) in sk.body_of_bone.iter().enumerate() {
+                    if owner == Some(child_b_idx) {
+                        sk.removed_bones[bone_idx] = true;
+                    }
+                }
+                sk.force_dirty = true;
+            }
+        }
+
+        // 3. Expire temporary shatter/crate debris.
+        if !self.debris.is_empty() {
+            let mut expired = Vec::new();
+            self.debris.retain_mut(|d| {
+                d.remaining_s -= fixed_dt;
+                if d.remaining_s <= 0.0 {
+                    expired.push((
+                        std::mem::take(&mut d.bodies),
+                        std::mem::take(&mut d.entities),
+                    ));
+                    false
+                } else {
+                    true
+                }
+            });
+            for (bodies, ents) in expired {
+                for b in bodies {
+                    self.disable_body(b);
+                }
+                self.expired_entities.extend(ents);
+            }
+        }
+    }
+
+    /// Synchronizes dynamic rigid-body `Transform`s, swinging lamp lights, and
+    /// awake multi-body skeletal `Shell` deformable meshes into `ctx`.
+    pub fn sync_visuals(&mut self, props_visible: bool, ctx: &mut EngineContext) {
+        for e in self.expired_entities.drain(..) {
+            ctx.world.despawn(e);
+        }
+        let tick = ctx.world.tick;
+
+        for rv in &self.rigid_visuals {
+            let Some(b) = self.jolt.body(rv.body) else {
+                continue;
+            };
+            if b.sleeping {
+                continue;
+            }
+            let body_tf = Transform {
+                position: b.position,
+                rotation: b.orientation,
+                scale: Vec3::ONE,
+            };
+            let world_tf = body_tf.mul_transform(&rv.local_offset);
+            ctx.world
+                .transforms
+                .insert_tracked(rv.render_entity, world_tf, tick);
+        }
+
+        for sk in &mut self.skinned_shells {
+            let any_awake = sk.force_dirty
+                || sk
+                    .bodies
+                    .iter()
+                    .any(|&h| self.jolt.body(h).is_some_and(|b| !b.sleeping));
+            if !any_awake {
+                continue;
+            }
+            sk.force_dirty = false;
+
+            let Some(&first_handle) = sk.bodies.first() else {
+                continue;
+            };
+            let Some(first_body) = self.jolt.body(first_handle) else {
+                continue;
+            };
+            let first_tf = Transform {
+                position: first_body.position,
+                rotation: first_body.orientation,
+                scale: Vec3::ONE,
+            };
+            let inv_first = space::invert_transform(&first_tf);
+
+            let mut model_bones = Vec::with_capacity(sk.body_of_bone.len());
+            for bone_idx in 0..sk.body_of_bone.len() {
+                if sk.removed_bones[bone_idx] {
+                    model_bones.push(Transform {
+                        position: Vec3::ZERO,
+                        rotation: Quat::IDENTITY,
+                        scale: Vec3::ZERO,
+                    });
+                    continue;
+                }
+                let world_bone = match sk.body_of_bone[bone_idx] {
+                    Some(b_idx) => {
+                        let b_tf = sk
+                            .bodies
+                            .get(b_idx)
+                            .and_then(|&h| self.jolt.body(h))
+                            .map_or(first_tf, |b| Transform {
+                                position: b.position,
+                                rotation: b.orientation,
+                                scale: Vec3::ONE,
+                            });
+                        b_tf.mul_transform(&sk.bone_local_in_body[bone_idx])
+                    }
+                    None => sk.stay_world[bone_idx],
+                };
+                model_bones.push(inv_first.mul_transform(&world_bone));
+            }
+
+            let palette = models::build_skinning_palette(&model_bones, &sk.inverse_bindposes);
+            for part in &sk.parts {
+                ctx.world
+                    .transforms
+                    .insert_tracked(part.render_entity, first_tf, tick);
+                if let Some(r) = ctx
+                    .world
+                    .renderables
+                    .get_mut_tracked(part.render_entity, tick)
+                {
+                    r.visible = props_visible;
+                }
+                part.apply_palette(&palette, &mut ctx.assets);
+            }
+
+            for lamp in &sk.attached_lamps {
+                if let Some(b) = sk
+                    .bodies
+                    .get(lamp.body_index)
+                    .and_then(|&h| self.jolt.body(h))
+                {
+                    let b_tf = Transform {
+                        position: b.position,
+                        rotation: b.orientation,
+                        scale: Vec3::ONE,
+                    };
+                    let l_tf = b_tf.mul_transform(&lamp.local_in_body);
+                    ctx.world
+                        .transforms
+                        .insert_tracked(lamp.light_entity, l_tf, tick);
+                }
+            }
+        }
+    }
+
+    pub fn set_props_visible(&self, visible: bool, ctx: &mut EngineContext) {
+        let tick = ctx.world.tick;
+        for d in &self.damageables {
+            for &e in &d.render_entities {
+                if let Some(r) = ctx.world.renderables.get_mut_tracked(e, tick) {
+                    r.visible = visible;
+                }
+            }
+        }
+    }
+
+    pub fn despawn_all(self, ctx: &mut EngineContext) {
+        for d in self.damageables {
+            for e in d.render_entities.into_iter().chain(d.light_entities) {
+                ctx.world.despawn(e);
+            }
+        }
+        for deb in self.debris {
+            for e in deb.entities {
+                ctx.world.despawn(e);
+            }
+        }
+        for e in self.expired_entities {
+            ctx.world.despawn(e);
+        }
+    }
+}
+
+fn build_hanging_lamp(
+    state: &HangingLampState,
+    ambient: bool,
+    settings: LampSettings,
+) -> Option<Lamp> {
+    if ambient {
+        if state.flags & lamp_flags::POINT_AMBIENT == 0
+            || state.ambient_radius <= 0.0
+            || state.ambient_power <= 0.0
+        {
+            return None;
+        }
+        let light = LevelLight {
+            light_type: 1,
+            color: state.light_colour().map(|c| c * state.ambient_power),
+            range: state.ambient_radius * 100.0,
+            ..LevelLight::default()
+        };
+        Some(Lamp::new(0, &light, settings, 1.0, false))
+    } else {
+        if state.range <= 0.0 {
+            return None;
+        }
+        let is_spot = state.flags & lamp_flags::TYPE_SPOT != 0;
+        let shadows = state.flags & lamp_flags::CAST_SHADOW != 0;
+        let light = LevelLight {
+            light_type: if is_spot { 2 } else { 1 },
+            color: state.light_colour(),
+            range: state.range * 100.0,
+            theta: state.spot_cone_angle * 0.5,
+            ..LevelLight::default()
+        };
+        Some(Lamp::new(0, &light, settings, 1.0, shadows))
+    }
+}
+
+fn spawn_hanging_light_entity(
+    world: &mut monorok::ecs::World,
+    lamp: &Lamp,
+    is_spot: bool,
+    cone_angle_rad: f32,
+    place: Transform,
+) -> Entity {
+    let ent = world.spawn();
+    world.transforms.insert_tracked(ent, place, world.tick);
+    let color = Vec3::new(lamp.colour[0], lamp.colour[1], lamp.colour[2]);
+    let intensity_lumens = lamps::lumens(lamp);
+    let range_m = (lamp.range / 100.0).max(0.1);
+    if is_spot {
+        let outer = (cone_angle_rad * 0.5).clamp(0.1, 1.45);
+        world.spot_lights.insert_tracked(
+            ent,
+            SpotLight {
+                color,
+                intensity_lumens,
+                range_m,
+                inner_cone_rad: outer * 0.75,
+                outer_cone_rad: outer,
+                source_radius_m: 0.05,
+                cast_shadows: false,
+            },
+            world.tick,
+        );
+    } else {
+        world.point_lights.insert_tracked(
+            ent,
+            PointLight {
+                color,
+                intensity_lumens,
+                range_m,
+                source_radius_m: 0.05,
+                cast_shadows: false,
+            },
+            world.tick,
+        );
+    }
+    world.insert_custom(
+        ent,
+        LevelLamp {
+            lamp: lamp.clone(),
+            switched_off: false,
+        },
+    );
+    ent
+}
+
+/// Pure helper kept for compatibility with callers passing `&LevelLight`.
+#[must_use]
+pub fn is_directional_sun(light: &LevelLight) -> bool {
+    light.light_type == 3
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shell_collision_layers_prevent_self_collision_but_hit_world_and_props() {
+        let world_layer = CollisionLayers::new(LAYER_WORLD, u32::MAX);
+        let prop_layer = CollisionLayers::new(LAYER_SINGLE_PROP, u32::MAX);
+        let shell_0 = shell_collision_layers(0);
+        let shell_1 = shell_collision_layers(1);
+
+        // Two bones in the same articulated shell never fight each other.
+        assert!(!shell_0.interacts_with(shell_0));
+        // Both still collide with the world, single props, and other shells!
+        assert!(shell_0.interacts_with(world_layer));
+        assert!(shell_0.interacts_with(prop_layer));
+        assert!(shell_0.interacts_with(shell_1));
+    }
+
+    #[test]
+    fn cylinder_rotation_arc_aligns_y_axis_to_target_direction() {
+        for target in [
+            Vec3::X,
+            Vec3::NEG_X,
+            Vec3::Y,
+            Vec3::NEG_Y,
+            Vec3::Z,
+            Vec3::new(0.4, -0.7, 0.5).normalize_or_zero(),
+        ] {
+            let q = quat_from_rotation_arc(Vec3::Y, target);
+            let aligned = q * Vec3::Y;
+            assert!(
+                (aligned - target).length() < 1e-4,
+                "expected {target:?}, got {aligned:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn static_trimesh_catches_falling_box_prop_and_preserves_material() {
+        let mut lp = LevelPhysics::new(None);
+        let floor = lp.add_static_collider(
+            Transform::IDENTITY,
+            StaticColliderShape::TriMesh {
+                vertices: vec![
+                    Vec3::new(-5.0, 0.0, -5.0),
+                    Vec3::new(5.0, 0.0, 5.0),
+                    Vec3::new(5.0, 0.0, -5.0),
+                    Vec3::new(-5.0, 0.0, 5.0),
+                ],
+                indices: vec![[0, 1, 2], [0, 3, 1]],
+            },
+            None,
+        );
+
+        let crate_body = lp.jolt.add_shaped_body(
+            RigidBodyDesc {
+                position: Vec3::new(0.0, 1.0, 0.0),
+                velocity: Vec3::ZERO,
+                half_extents: Vec3::splat(0.25),
+                inv_mass: 1.0 / 5.0,
+                restitution: 0.0,
+                friction: 0.6,
+            },
+            ColliderShape::Box {
+                half_extents: Vec3::splat(0.25),
+            },
+        );
+        for _ in 0..90 {
+            lp.jolt.step_deterministic(1.0 / 60.0);
+        }
+        let y = lp.jolt.body(crate_body).unwrap().position.y;
+        assert!(
+            y > 0.20 && y < 0.50,
+            "falling crate should rest on static TriMesh floor (y = {y})"
+        );
+
+        let (hit, _, _) = lp
+            .cast_ray_material(
+                Vec3::new(2.0, 2.0, 0.0),
+                Vec3::NEG_Y,
+                10.0,
+                SpatialQueryFilter::DEFAULT,
+            )
+            .unwrap();
+        assert_eq!(hit.body, floor);
+        assert!((hit.distance - 2.0).abs() < 1e-3);
+    }
+}

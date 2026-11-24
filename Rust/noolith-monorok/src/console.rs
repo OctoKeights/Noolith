@@ -54,6 +54,9 @@ pub enum ConsoleEffect {
     TimeCommand(String),
     WeatherCommand(String),
     SpawnStaticModel(String),
+    SpawnCharacter(String, String),
+    PlayMotion(String),
+    ClearRuntimeCache,
 }
 
 #[derive(Debug, Default)]
@@ -499,6 +502,27 @@ impl ConsoleState {
                 } else {
                     effects.push(ConsoleEffect::SpawnStaticModel(rest.to_owned()));
                 }
+            }
+            "noolith.spawncharacter" => {
+                if let Some(first) = parsed.args.first() {
+                    let motion = parsed.args.get(1).cloned().unwrap_or_default();
+                    effects.push(ConsoleEffect::SpawnCharacter(first.clone(), motion));
+                } else {
+                    self.log(
+                        ConsoleTone::Warn,
+                        "usage: noolith.SpawnCharacter <model> [motion]",
+                    );
+                }
+            }
+            "noolith.playmotion" => {
+                if rest.is_empty() {
+                    self.log(ConsoleTone::Warn, "usage: noolith.PlayMotion <motion>");
+                } else {
+                    effects.push(ConsoleEffect::PlayMotion(rest.to_owned()));
+                }
+            }
+            "noolith.clearcache" => {
+                effects.push(ConsoleEffect::ClearRuntimeCache);
             }
             _ => {
                 let msg = format!("Unknown command: {name}");

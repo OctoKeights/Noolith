@@ -28,6 +28,8 @@ pub mod loading;
 pub mod log;
 pub mod materials;
 pub mod menu;
+pub mod models;
+pub mod physics;
 pub mod scene;
 pub mod shell;
 pub mod space;
@@ -455,6 +457,14 @@ impl MonorokGame for NoolithApp {
         app
     }
 
+    fn fixed_update(&mut self, _ctx: &mut EngineContext, fixed_dt: f32) {
+        if self.state == AppState::Playing
+            && let Some(ref mut lvl) = self.active_level
+        {
+            lvl.step_fixed(fixed_dt, f64::from(self.elapsed), self.game_menu.open);
+        }
+    }
+
     fn update(&mut self, ctx: &mut EngineContext, frame_dt: f32) {
         let sys_start = Instant::now();
         self.elapsed += frame_dt;
@@ -569,6 +579,52 @@ impl MonorokGame for NoolithApp {
                     } else {
                         self.console.log(ConsoleTone::Warn, "Load a level first.");
                     }
+                }
+                ConsoleEffect::SpawnCharacter(model_name, motion) => {
+                    if let (Some(ch), Some(lvl)) =
+                        (self.active_choice.as_ref(), self.active_level.as_mut())
+                    {
+                        let fwd = (ctx.environment.camera_target - ctx.environment.camera_eye)
+                            .normalize_or_zero();
+                        let place = space::transform_looking_to(
+                            ctx.environment.camera_eye + fwd * 3.0,
+                            -fwd,
+                            Vec3::Y,
+                        );
+                        match lvl.spawn_character(
+                            &ch.game_dir,
+                            &model_name,
+                            &motion,
+                            place,
+                            &self.shell,
+                            ctx,
+                        ) {
+                            Ok(key) => self
+                                .console
+                                .log(ConsoleTone::Info, format!("Spawned character {key}")),
+                            Err(err) => self.console.log(ConsoleTone::Warn, err),
+                        }
+                    } else {
+                        self.console.log(ConsoleTone::Warn, "Load a level first.");
+                    }
+                }
+                ConsoleEffect::PlayMotion(motion) => {
+                    if let Some(ref mut lvl) = self.active_level {
+                        let n = lvl.play_motion_on_spawned(&motion);
+                        self.console.log(
+                            ConsoleTone::Info,
+                            format!("Playing '{motion}' on {n} spawned character(s)"),
+                        );
+                    } else {
+                        self.console.log(ConsoleTone::Warn, "Load a level first.");
+                    }
+                }
+                ConsoleEffect::ClearRuntimeCache => {
+                    if let Some(ref mut lvl) = self.active_level {
+                        lvl.runtime_models.clear();
+                    }
+                    self.console
+                        .log(ConsoleTone::Info, "Cleared runtime model cache.");
                 }
             }
         }

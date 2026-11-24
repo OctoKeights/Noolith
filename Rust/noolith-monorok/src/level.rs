@@ -5,15 +5,17 @@
 //! culling (`HomRasterizer`), and rebuilds materials/lamps/props live when
 //! settings change. Port of `level.rs` (on `bevy-last`).
 
+use std::path::Path;
 use std::sync::Arc;
 
-use monorok::EngineContext;
 use monorok::core::{Mat4, Vec3};
 use monorok::ecs::{Entity, Renderable, Transform, World};
+use monorok::{EngineContext, RuntimeMeshAsset};
 use noolith_data::game_materials::GameMaterialLibrary;
 use noolith_data::level::LevelLight;
 use noolith_data::level_spawn::StaticParticle;
 use noolith_data::occlusion::{HomRasterizer, HomTriangle};
+use noolith_game::animation::Animator;
 use noolith_game::lamps::LampSettings;
 use noolith_game::materials::ShininessSettings;
 
@@ -21,6 +23,8 @@ use crate::environment::{self, LevelEnvironment, SUN_LUX};
 use crate::grass::LevelGrass;
 use crate::lamps;
 use crate::materials::{self, DrawSettings, DrawnLook};
+use crate::models::{self, AnimatedInstance, Placing, RuntimeModels};
+use crate::physics::{LevelPhysics, SpawnedPhysicProp};
 use crate::scene::{
     LevelScene, LoadedStaticModel, Look, ModelScene, PhysicModel, Piece, PlacedItem, PlacedModel,
     PlacedPhysic, Skin, StaticColliderShape,
@@ -155,13 +159,23 @@ pub fn update_hom_occlusion(world: &mut World, hom: &mut LevelHom, view_proj: &M
     }
 }
 
+/// Spawned lying inventory item awaiting registration with `items.rs`.
+#[derive(Clone, Debug)]
+pub struct SpawnedLyingItem {
+    pub section: String,
+    pub spawn_key: String,
+    pub position: Vec3,
+    pub prop: SpawnedPhysicProp,
+}
+
 /// Live uploaded state of an active level in `AppState::Playing`.
 pub struct ActiveLevel {
     pub name: String,
     pub cell_or_piece_count: usize,
     pub texture_ids: Vec<u32>,
+    pub template_meshes: Vec<RuntimeMeshAsset>,
     pub mesh_ids: Vec<u32>,
-    pub mesh_skins: Vec<Option<Skin>>,
+    pub mesh_skins: Vec<Option<Arc<Skin>>>,
     pub mesh_bounds: Vec<Option<(Vec3, Vec3)>>,
     pub looks: Vec<Look>,
     pub material_slots: Vec<u32>,
@@ -178,9 +192,13 @@ pub struct ActiveLevel {
     pub material_library: Option<Arc<GameMaterialLibrary>>,
     pub models: Vec<ModelScene>,
     pub animated: Vec<PlacedModel>,
+    pub animated_instances: Vec<AnimatedInstance>,
     pub physic_models: Vec<PhysicModel>,
     pub physic: Vec<PlacedPhysic>,
     pub items: Vec<PlacedItem>,
+    pub spawned_items: Vec<SpawnedLyingItem>,
+    pub physics: LevelPhysics,
+    pub runtime_models: RuntimeModels,
     pub zones: Vec<noolith_game::spawn::SpawnZone>,
     pub static_particles: Vec<StaticParticle>,
     pub grass: Option<LevelGrass>,
@@ -190,8 +208,9 @@ pub struct ActiveLevel {
 }
 
 impl ActiveLevel {
-    /// Uploads all textures, meshes, materials, lamps, grass, HOM, and weather
-    /// of `scene` into `ctx` and places the initial camera.
+    /// Uploads all textures, meshes, materials, lamps, grass, HOM, animated
+    /// models, Jolt physics props, and weather of `scene` into `ctx`.
+    #[allow(clippy::too_many_lines)]
     pub fn spawn_from_scene(
         scene: LevelScene,
         choice: &LevelChoice,
@@ -212,10 +231,19 @@ impl ActiveLevel {
             })
             .collect();
 
-        let mesh_ids: Vec<u32> = scene
-            .meshes
+        let template_meshes = scene.meshes;
+        let mesh_ids: Vec<u32> = template_meshes
+            .iter()
+            .map(|mesh| {
+                let mut static_copy = mesh.clone();
+                static_copy.deformable = false;
+                ctx.assets.register_mesh(static_copy)
+            })
+            .collect();
+        let mesh_skins: Vec<Option<Arc<Skin>>> = scene
+            .mesh_skins
             .into_iter()
-            .map(|mesh| ctx.assets.register_mesh(mesh))
+            .map(|s| s.map(Arc::new))
             .collect();
 
         let settings = SpawnSettings::of(shell);
@@ -258,6 +286,77 @@ impl ActiveLevel {
                     .insert_custom(ent, transform_aabb(lo, hi, piece.transform));
             }
             piece_entities.push((ent, piece.prop));
+        }
+
+        let mut animated_instances = Vec::with_capacity(scene.animated.len());
+        for placed in &scene.animated {
+            let Some(model_scene) = scene.models.get(placed.model) else {
+                continue;
+            };
+            let inst = models::spawn_scene_animated(
+                model_scene,
+                placed,
+                &template_meshes,
+                &mesh_skins,
+                &material_slots,
+                &scene.looks,
+                settings.props || !placed.prop,
+                ctx,
+            );
+            let (bmin, bmax) = model_scene.bounds;
+            let lo = space::position(bmin).min(space::position(bmax));
+            let hi = space::position(bmin).max(space::position(bmax));
+            if (hi - lo).length_sq() > 1e-4 {
+                let hb = transform_aabb(lo, hi, placed.transform);
+                for part in &inst.parts {
+                    ctx.world.insert_custom(part.render_entity, hb);
+                }
+            }
+            animated_instances.push(inst);
+        }
+
+        let mut physics = LevelPhysics::new(scene.material_library.clone());
+        for (tf, shape, mtl) in &scene.colliders {
+            physics.add_static_collider(*tf, shape.clone(), *mtl);
+        }
+        for obj in &scene.physic {
+            if let Some(p_model) = scene.physic_models.get(obj.model) {
+                physics.spawn_physic_object(
+                    p_model,
+                    obj,
+                    &mesh_ids,
+                    &template_meshes,
+                    &mesh_skins,
+                    &material_slots,
+                    &scene.looks,
+                    settings.lamps,
+                    settings.props,
+                    ctx,
+                );
+            }
+        }
+        let mut spawned_items = Vec::with_capacity(scene.items.len());
+        for item in &scene.items {
+            if let Some(p_model) = scene.physic_models.get(item.physic.model) {
+                let prop = physics.spawn_physic_object(
+                    p_model,
+                    &item.physic,
+                    &mesh_ids,
+                    &template_meshes,
+                    &mesh_skins,
+                    &material_slots,
+                    &scene.looks,
+                    settings.lamps,
+                    true,
+                    ctx,
+                );
+                spawned_items.push(SpawnedLyingItem {
+                    section: item.section.clone(),
+                    spawn_key: item.spawn_key.clone(),
+                    position: item.physic.transform.position,
+                    prop,
+                });
+            }
         }
 
         let lamp_entities = if let Some(lamp_settings) = settings.lamps {
@@ -312,10 +411,11 @@ impl ActiveLevel {
         ctx.environment.camera_target = initial_cam.position + initial_cam.forward();
 
         log_info!(
-            "Noolith: spawned {} ({} pieces, {} textures, {} lamps, {} colliders)",
+            "Noolith: spawned {} ({} pieces, {} animated, {} physics props, {} lamps, {} colliders)",
             choice.level,
             piece_entities.len(),
-            texture_ids.len(),
+            animated_instances.len(),
+            scene.physic.len() + spawned_items.len(),
             lamp_entities.len(),
             scene.colliders.len()
         );
@@ -324,8 +424,9 @@ impl ActiveLevel {
             name: scene.name,
             cell_or_piece_count: piece_entities.len(),
             texture_ids,
+            template_meshes,
             mesh_ids,
-            mesh_skins: scene.mesh_skins,
+            mesh_skins,
             mesh_bounds: scene.mesh_bounds,
             looks: scene.looks,
             material_slots,
@@ -342,9 +443,13 @@ impl ActiveLevel {
             material_library: scene.material_library,
             models: scene.models,
             animated: scene.animated,
+            animated_instances,
             physic_models: scene.physic_models,
             physic: scene.physic,
             items: scene.items,
+            spawned_items,
+            physics,
+            runtime_models: RuntimeModels::default(),
             zones: scene.zones,
             static_particles: scene.static_particles,
             grass,
@@ -411,6 +516,53 @@ impl ActiveLevel {
         }
     }
 
+    /// Spawns a runtime skinned character (`noolith.SpawnCharacter`) at `at`.
+    pub fn spawn_character(
+        &mut self,
+        game_dir: &Path,
+        model_name: &str,
+        motion: &str,
+        at: Transform,
+        shell: &Shell,
+        ctx: &mut EngineContext,
+    ) -> Result<String, String> {
+        let rm = self
+            .runtime_models
+            .get(game_dir, model_name, "character", ctx)
+            .ok_or_else(|| format!("could not load skinned model '{model_name}'"))?;
+        let mut animator = Animator::new(rm.scene.skeleton.clone(), rm.scene.sets.clone());
+        animator.play_or_idle(motion);
+        let ds = draw_settings(shell);
+        let mut inst = models::spawn_runtime(
+            &rm,
+            animator,
+            Placing {
+                place: at,
+                shadows: true,
+                hold_root: false,
+                hidden: &[],
+            },
+            &ds,
+            ctx,
+        );
+        inst.spawned_character = true;
+        let key = rm.scene.key.clone();
+        self.animated_instances.push(inst);
+        Ok(key)
+    }
+
+    /// Plays `motion` on all characters placed via `--character` or
+    /// `noolith.SpawnCharacter`, returning how many accepted the motion.
+    pub fn play_motion_on_spawned(&mut self, motion: &str) -> usize {
+        let mut count = 0usize;
+        for inst in &mut self.animated_instances {
+            if inst.spawned_character && inst.animator.play(motion) {
+                count += 1;
+            }
+        }
+        count
+    }
+
     fn apply_changed_settings(&mut self, next: SpawnSettings, ctx: &mut EngineContext) {
         if next.draw != self.spawned_settings.draw {
             for (look, &slot) in self.looks.iter().zip(self.material_slots.iter()) {
@@ -428,6 +580,12 @@ impl ActiveLevel {
                     r.visible = next.props;
                 }
             }
+            for inst in &self.animated_instances {
+                if inst.prop {
+                    inst.set_visible(next.props, ctx);
+                }
+            }
+            self.physics.set_props_visible(next.props, ctx);
         }
         if next.lamps != self.spawned_settings.lamps {
             for ent in self.lamp_entities.drain(..) {
@@ -443,7 +601,15 @@ impl ActiveLevel {
         self.spawned_settings = next;
     }
 
-    /// Per-frame level update: settings sync, weather/sun/fog, lamp fading,
+    /// Steps deterministic 60 Hz Jolt physics when `!paused`.
+    pub fn step_fixed(&mut self, fixed_dt: f32, elapsed_s: f64, paused: bool) {
+        if !paused {
+            self.physics.step_fixed(fixed_dt, elapsed_s);
+        }
+    }
+
+    /// Per-frame level update: settings sync, weather/sun/fog, skeletal
+    /// animation + deformable `BLAS` skinning, physics visual sync, lamp fading,
     /// async grass block streaming, and `level.hom` view occlusion.
     pub fn step(
         &mut self,
@@ -453,11 +619,19 @@ impl ActiveLevel {
         viewport: (u32, u32),
         ctx: &mut EngineContext,
     ) {
+        self.runtime_models.finish_reading(ctx);
+
         if !paused {
             let wanted = SpawnSettings::of(shell);
             if wanted != self.spawned_settings {
                 self.apply_changed_settings(wanted, ctx);
             }
+            for inst in &mut self.animated_instances {
+                if self.spawned_settings.props || !inst.prop {
+                    inst.step(dt, ctx);
+                }
+            }
+            self.physics.sync_visuals(self.spawned_settings.props, ctx);
         }
 
         if let Some(ref mut env) = self.environment {
@@ -491,6 +665,11 @@ impl ActiveLevel {
         if let Some(mut grass) = self.grass.take() {
             grass.clear(ctx);
         }
+        for inst in self.animated_instances {
+            inst.despawn(ctx);
+        }
+        self.physics.despawn_all(ctx);
+        self.runtime_models.clear();
         for (ent, _) in self.piece_entities {
             ctx.world.despawn(ent);
         }
