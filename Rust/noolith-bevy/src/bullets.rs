@@ -39,7 +39,7 @@ use crate::loading::LevelChoice;
 use crate::models::{AnimatedModel, ModelAssets, RuntimeModels};
 use crate::particles::PlayParticles;
 use crate::people::{Flesh, Hurt, People};
-use crate::physics::{self, Loose, RuntimeDrawing};
+use crate::physics::{self, BodyMaterial, DamageableTarget, Loose, PropHit, RuntimeDrawing};
 use crate::player::Player;
 use crate::scripts::Scripts;
 use crate::shell::Shell as GameShell;
@@ -91,6 +91,7 @@ impl Plugin for BulletsPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<Bullets>()
             .add_message::<SpawnWallmark>()
+            .add_message::<PropHit>()
             .add_systems(
                 Update,
                 (
@@ -333,12 +334,16 @@ fn detonate_missiles(
     colliders: Query<&ColliderOf>,
     kinds: Query<&RigidBody>,
     flesh: Query<(Entity, &Flesh, &GlobalTransform)>,
+    damageables: Query<(Entity, &GlobalTransform), With<DamageableTarget>>,
     mut dynamic_bodies: Query<(Entity, &GlobalTransform, Forces)>,
     players: Query<(Entity, &Player, &Transform)>,
     mut bullets: ResMut<Bullets>,
-    mut sounds: MessageWriter<PlaySound>,
-    mut particles: MessageWriter<PlayParticles>,
-    mut hurts: MessageWriter<Hurt>,
+    (mut sounds, mut particles, mut hurts, mut prop_hits): (
+        MessageWriter<PlaySound>,
+        MessageWriter<PlayParticles>,
+        MessageWriter<Hurt>,
+        MessageWriter<PropHit>,
+    ),
 ) {
     let dt = time.delta_secs();
     if dt <= 0.0 {
@@ -452,6 +457,32 @@ fn detonate_missiles(
                     forces.apply_linear_impulse(push);
                 }
             }
+            for (entity, tf) in &damageables {
+                if missile.parts.contains(&entity) {
+                    continue;
+                }
+                let target_bevy = tf.translation();
+                if target_bevy.distance(det_bevy) > params.blast_radius {
+                    continue;
+                }
+                let cover = cover_to(target_bevy, Some(entity));
+                let blast =
+                    grenade_blast(params, &det_xray, &space::xray_position(target_bevy), cover);
+                if blast.any() {
+                    prop_hits.write(PropHit {
+                        body: entity,
+                        point: target_bevy,
+                        hit: Hit {
+                            kind: blast.kind,
+                            power: blast.power,
+                            impulse: blast.impulse,
+                            direction: blast.direction,
+                            who: missile.who,
+                            ..Hit::default()
+                        },
+                    });
+                }
+            }
             if let (Some(game), Ok((player_ent, player, player_tf))) = (&game, players.single())
                 && !player.rules.dead
                 && !player.rules.waiting
@@ -541,6 +572,7 @@ struct Rays<'w, 's> {
     query: SpatialQuery<'w, 's>,
     colliders: Query<'w, 's, &'static ColliderOf>,
     kinds: Query<'w, 's, &'static RigidBody>,
+    materials: Query<'w, 's, &'static BodyMaterial>,
     flesh: Query<'w, 's, &'static Flesh>,
     models: Query<'w, 's, &'static AnimatedModel>,
     places: Query<'w, 's, &'static GlobalTransform>,
@@ -601,6 +633,14 @@ impl Rays<'_, '_> {
         self.colliders.get(collider).map_or(collider, |of| of.body)
     }
 
+    fn material_of(&self, collider: Entity, body: Entity) -> Option<usize> {
+        self.materials
+            .get(collider)
+            .or_else(|_| self.materials.get(body))
+            .ok()
+            .and_then(|bm| bm.0)
+    }
+
     /// The bone of someone's model nearest a point (`BoneAt`), or "" for the
     /// whole body.
     fn bone_at(&self, body: Entity, point: Vec3) -> String {
@@ -649,6 +689,7 @@ impl Tracer for Rays<'_, '_> {
                 normal: space::xray_position(normal),
                 body: player_entity.to_bits(),
                 level: false,
+                material: None,
                 creature: Some(Creature {
                     material: "creatures\\actor",
                     bone: "bip01_spine1".to_owned(),
@@ -669,6 +710,7 @@ impl Tracer for Rays<'_, '_> {
             // The level's collision stands still; a prop's box does too, and
             // has no triangle of the level's near it.
             level: self.kinds.get(body) == Ok(&RigidBody::Static),
+            material: self.material_of(hit.entity, body),
             creature,
         })
     }
@@ -688,6 +730,7 @@ fn fly(
     mut sounds: MessageWriter<PlaySound>,
     mut particles: MessageWriter<PlayParticles>,
     mut hurts: MessageWriter<Hurt>,
+    mut prop_hits: MessageWriter<PropHit>,
 ) {
     if bullets.flights.is_empty() {
         return;
@@ -722,6 +765,12 @@ fn fly(
                 );
                 hurts.write(Hurt {
                     id: flesh.id,
+                    hit: hurt,
+                });
+            } else {
+                prop_hits.write(PropHit {
+                    body,
+                    point,
                     hit: hurt,
                 });
             }
@@ -1010,6 +1059,7 @@ mod tests {
             .add_message::<PlaySound>()
             .add_message::<PlayParticles>()
             .add_message::<Hurt>()
+            .add_message::<PropHit>()
             .init_resource::<Bullets>()
             .add_systems(
                 Update,

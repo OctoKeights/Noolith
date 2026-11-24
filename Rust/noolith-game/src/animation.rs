@@ -954,6 +954,8 @@ struct ModelInfo {
     skinned: bool,
     /// "actors\\stalker_animation, ..." (`OGF_S_MOTION_REFS`).
     motion_refs: String,
+    /// Embedded `.ogf` `OGF_S_USERDATA` ini snippet (`#include "models\\..."`).
+    user_data: String,
 }
 
 /// A converted game's skinned models and animation sets: models.json gives
@@ -976,6 +978,10 @@ impl ModelIndex {
                 let info = ModelInfo {
                     skinned: entry.bool_or("skinned", false),
                     motion_refs: entry.string_or("motions", ""),
+                    user_data: entry
+                        .string_or("userData", "")
+                        .trim_end_matches('\0')
+                        .to_owned(),
                 };
                 index.models.insert(key.to_lowercase(), info);
             }
@@ -996,6 +1002,15 @@ impl ModelIndex {
             &read_text_file(&game.join("models.json")),
             &read_text_file(&game.join("animations.json")),
         )
+    }
+
+    /// Embedded `OGF_S_USERDATA` ini text of a model, if `models.json` has one.
+    pub fn user_data(&self, model: &str) -> Option<&str> {
+        let key = crate::physics::physics_key(model);
+        self.models
+            .get(&key)
+            .map(|info| info.user_data.as_str())
+            .filter(|s| !s.is_empty())
     }
 
     /// Whether a model is skinned and has motions to play.

@@ -35,7 +35,9 @@ use noolith_data::ini::Ini;
 use noolith_data::level_spawn::{SpawnObject, read_level_spawn, xray_angles_to_unreal};
 
 use crate::environment::config_dir;
-use crate::physics::{HangingLampState, PhysicObjectState, ShellSettings};
+use crate::physics::{
+    BreakableConfig, BreakableObjectState, HangingLampState, PhysicObjectState, ShellSettings,
+};
 
 /// What a placed object is to the game.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -46,6 +48,8 @@ pub enum PropKind {
     PhysicObject,
     /// `O_HLAMP` and `SO_HLAMP`: a lamp hanging by physics.
     HangingLamp,
+    /// `O_BRKBL`: a level-embedded glass pane or brittle board that shatters.
+    Breakable,
 }
 
 impl PropKind {
@@ -55,6 +59,7 @@ impl PropKind {
         match class.trim().to_ascii_uppercase().as_str() {
             "O_PHYSIC" | "P_DSTRBL" | "O_PHYS_S" | "O_DSTR_S" => PropKind::PhysicObject,
             "O_HLAMP" | "SO_HLAMP" => PropKind::HangingLamp,
+            "O_BRKBL" => PropKind::Breakable,
             _ => PropKind::Still,
         }
     }
@@ -96,8 +101,16 @@ pub struct SpawnZone {
     pub state: ZoneSpawnState,
 }
 
-/// An object of the level the physics moves (X-Ray's `CPhysicObject` and
-/// `CHangingLamp`): a box, a barrel, a door on its hinges, a lamp on its chain.
+/// Health and thresholds of a spawned `O_BRKBL` breakable object.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BreakableSpawn {
+    pub health: f32,
+    pub config: BreakableConfig,
+}
+
+/// An object of the level the physics moves (X-Ray's `CPhysicObject`,
+/// `CHangingLamp` and `CBreakableObject`): a box, a barrel, a door on its
+/// hinges, a lamp on its chain, or a breakable glass pane.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PhysicSpawn {
     pub model: String,
@@ -106,10 +119,12 @@ pub struct PhysicSpawn {
     pub settings: ShellSettings,
     /// It starts moving at once (else it sleeps until touched).
     pub awake: bool,
-    /// The physics moves it: a hanging lamp can be set to hang still.
+    /// The physics moves it: a hanging lamp or intact breakable pane stands still.
     pub simulate: bool,
     /// A hanging lamp's light.
     pub lamp: Option<Box<HangingLampState>>,
+    /// Breakable pane state (`O_BRKBL`), if it shatters into dynamic shards on hit.
+    pub breakable: Option<BreakableSpawn>,
 }
 
 /// An item lying in the level, to be picked up (X-Ray's inventory item
@@ -268,6 +283,7 @@ pub fn sort(
                     awake: state.awake(),
                     simulate: true,
                     lamp: None,
+                    breakable: None,
                 })
             }
             PropKind::HangingLamp => {
@@ -278,8 +294,25 @@ pub fn sort(
                     awake: false,
                     simulate: state.simulated(),
                     lamp: Some(Box::new(state)),
+                    breakable: None,
                 })
             }
+            PropKind::Breakable => BreakableObjectState::read(&object.state, object.version)
+                .filter(|state| state.health > 0.0)
+                .map(|state| PhysicSpawn {
+                    model: model.clone(),
+                    transform: *m,
+                    settings: ShellSettings::default(),
+                    awake: false,
+                    simulate: false,
+                    lamp: None,
+                    breakable: Some(BreakableSpawn {
+                        health: state.health,
+                        config: config
+                            .map(|ini| BreakableConfig::from_ini(ini, &section))
+                            .unwrap_or_default(),
+                    }),
+                }),
             _ => None,
         };
         if let Some(physic) = physic {
@@ -529,6 +562,39 @@ mod tests {
         assert_eq!(PropKind::of_class(" o_physic "), PropKind::PhysicObject);
         assert_eq!(PropKind::of_class("O_DSTR_S"), PropKind::PhysicObject);
         assert_eq!(PropKind::of_class("O_HLAMP"), PropKind::HangingLamp);
+        assert_eq!(PropKind::of_class("O_BRKBL"), PropKind::Breakable);
         assert_eq!(PropKind::of_class("II_MEDKI"), PropKind::Still);
+    }
+
+    #[test]
+    fn breakable_panes_are_sorted_as_intact_shells() {
+        let ini = Ini::parse(
+            "[breakable_object]\nclass = O_BRKBL\nremove_time = 8\nimmunity_factor = 1.4\n",
+            "",
+            &NoFiles,
+        );
+        let mut pane = object(
+            "breakable_object",
+            &["meshes\\brkbl#0.ogf"],
+            [3.0, 0.0, 0.0],
+        );
+        pane.state = [
+            &[0u8; 18][..],
+            b"\0",
+            &[0xFF; 8],
+            b"meshes\\brkbl#0.ogf\0\0",
+            &1.0f32.to_le_bytes(),
+        ]
+        .concat();
+        let spawn = sort(&[pane], "zaton", Some(&ini), |key| MODELS.contains(&key));
+        assert!(spawn.props.is_empty());
+        assert_eq!(spawn.physic.len(), 1);
+        let p = &spawn.physic[0];
+        assert_eq!(p.model, "levels/zaton/meshes/brkbl#0");
+        assert!(!p.simulate && !p.awake);
+        let brk = p.breakable.expect("breakable state");
+        assert_eq!(brk.health, 1.0);
+        assert_eq!(brk.config.remove_time, 8.0);
+        assert!((brk.config.immunity_factor - 1.4).abs() < 1e-5);
     }
 }

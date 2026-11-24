@@ -28,9 +28,12 @@ use noolith_data::chunks::{ByteReader, ReadError};
 use noolith_data::game::combat::random_int;
 use noolith_data::game::server_entities::{AlifeObjectState, read_alife_object_state};
 use noolith_data::game_materials::{GameMaterial, GameMaterialLibrary};
+use noolith_data::ini::{DiskFiles, Ini, IniFiles};
 use noolith_data::json::{JsonValue, parse_json, read_text_file};
+use noolith_data::text::atof;
 
 use crate::animation::{Key, Skeleton};
+use crate::environment::config_dir;
 
 type V3 = [f32; 3];
 type Quat = [f32; 4];
@@ -437,6 +440,9 @@ pub struct ShellBody {
     pub mass: f32,
     /// Held still.
     pub fixed: bool,
+    /// `SBoneShape::sfRemoveAfterBreak` (`shape_flags & 2 != 0`): hidden and
+    /// removed from collision when its joint snaps.
+    pub remove_after_break: bool,
 }
 
 /// Fallback material for dynamic objects whose model names none.
@@ -558,6 +564,59 @@ pub fn collision_impact(
     })
 }
 
+/// Evaluates breaking sound and particle effects for a material when a joint
+/// snaps or a brittle object shatters. Ignores `creatures\*` pairs (where
+/// X-Ray reuses `breaking_sounds` for running footsteps) and falls back to the
+/// material's pair with `default`.
+pub fn breaking_effects(
+    library: &GameMaterialLibrary,
+    mtl: Option<usize>,
+) -> (Option<String>, Option<String>) {
+    let Some(idx) = mtl else {
+        return (None, None);
+    };
+    let is_creature = |name: &str| {
+        let lower = name.to_ascii_lowercase();
+        lower.starts_with("creatures\\") || lower.starts_with("creatures/")
+    };
+    let materials = library.materials();
+    let Some(own) = materials.get(idx) else {
+        return (None, None);
+    };
+    let mut sound = None;
+    if !is_creature(&own.name) {
+        if let Some(self_pair) = library.pair(idx, idx)
+            && !self_pair.breaking_sounds.is_empty()
+        {
+            sound = pick_entry(&self_pair.breaking_sounds);
+        }
+        if sound.is_none() {
+            for (other_idx, other) in materials.iter().enumerate() {
+                if is_creature(&other.name) {
+                    continue;
+                }
+                if let Some(pair) = library.pair(idx, other_idx)
+                    && !pair.breaking_sounds.is_empty()
+                {
+                    sound = pick_entry(&pair.breaking_sounds);
+                    break;
+                }
+            }
+        }
+    }
+    let default_pair = library
+        .index_of("default")
+        .and_then(|def| library.pair(idx, def))
+        .or_else(|| library.pair(idx, idx));
+    if sound.is_none()
+        && let Some(pair) = default_pair
+    {
+        sound = pick_entry(&pair.collide_sounds);
+    }
+    let particles = default_pair.and_then(|pair| pick_entry(&pair.collide_particles));
+    (sound, particles)
+}
+
 /// How far a joint lets an axis move.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum AxisMotion {
@@ -657,6 +716,7 @@ struct Element<'a> {
     material: String,
     mass: f32,
     fixed: bool,
+    remove_after_break: bool,
 }
 
 fn placed_shape(bone: &BonePhysics, bone_in_body: &Key) -> Option<BodyShape> {
@@ -753,6 +813,7 @@ impl Shell {
                     10.0
                 },
                 fixed: false,
+                remove_after_break: false,
             });
             element_of.fill(Some(0));
         } else {
@@ -771,6 +832,7 @@ impl Shell {
                             material: physics.map(|p| p.material.clone()).unwrap_or_default(),
                             mass: 0.0,
                             fixed: false,
+                            remove_after_break: physics.is_some_and(|p| p.shape_flags & 2 != 0),
                         });
                         Some(elements.len() - 1)
                     }
@@ -785,6 +847,7 @@ impl Shell {
                             material: physics.material.clone(),
                             mass: 0.0,
                             fixed: false,
+                            remove_after_break: physics.shape_flags & 2 != 0,
                         });
                         Some(elements.len() - 1)
                     }
@@ -853,6 +916,7 @@ impl Shell {
                 material: element.material.clone(),
                 mass: element.mass.max(0.1),
                 fixed: element.fixed,
+                remove_after_break: element.remove_after_break,
             });
         }
         if bodies.is_empty() {
@@ -914,6 +978,13 @@ impl Shell {
                 .then(|| Shell::build(skeleton, &[], &boxed, bounds))
                 .flatten()
         })
+    }
+
+    /// True if any joint in the shell has a finite `break_force` or `break_torque`.
+    pub fn is_breakable(&self) -> bool {
+        self.joints
+            .iter()
+            .any(|j| j.break_force.is_some() || j.break_torque.is_some())
     }
 }
 
@@ -1278,6 +1349,172 @@ impl HangingLampState {
     /// Whether the physics moves it (else it hangs still).
     pub fn simulated(&self) -> bool {
         self.flags & lamp::PHYSIC != 0
+    }
+}
+
+/// `CSE_ALifeObjectBreakable` (`O_BRKBL` / `[breakable_object]`): level-embedded
+/// glass panes and brittle wooden boards that stand static until shattered.
+#[derive(Clone, Debug, PartialEq)]
+pub struct BreakableObjectState {
+    pub object: AlifeObjectState,
+    pub visual: String,
+    pub health: f32,
+}
+
+impl Default for BreakableObjectState {
+    fn default() -> Self {
+        BreakableObjectState {
+            object: AlifeObjectState::default(),
+            visual: String::new(),
+            health: 1.0,
+        }
+    }
+}
+
+impl BreakableObjectState {
+    /// `CSE_ALifeObjectBreakable::STATE_Read`.
+    pub fn read(state: &[u8], version: u16) -> Option<BreakableObjectState> {
+        let mut out = BreakableObjectState::default();
+        let mut r = ByteReader::new(state);
+        let mut read = || -> Result<bool, ReadError> {
+            read_alife_object_state(&mut r, version, &mut out.object)?;
+            if version > 31 {
+                out.visual = read_visual(&mut r, version)?;
+            }
+            out.health = r.f32()?;
+            if version <= 31 {
+                out.visual = read_visual(&mut r, version)?;
+            }
+            Ok(true)
+        };
+        read().ok()?.then_some(out)
+    }
+}
+
+/// Thresholds and shard lifetime for `CBreakableObject` (`[breakable_object]`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BreakableConfig {
+    pub remove_time: f32,
+    pub hit_break_threshold: f32,
+    pub collision_break_threshold: f32,
+    pub immunity_factor: f32,
+}
+
+impl Default for BreakableConfig {
+    fn default() -> Self {
+        BreakableConfig {
+            remove_time: 10.0,
+            hit_break_threshold: 0.0,
+            collision_break_threshold: 2000.0,
+            immunity_factor: 1.3,
+        }
+    }
+}
+
+impl BreakableConfig {
+    pub fn from_ini(ini: &Ini, section: &str) -> BreakableConfig {
+        let def = BreakableConfig::default();
+        let float = |key: &str, alt: &str, fallback: f32| {
+            ini.read_string(section, key)
+                .or_else(|| ini.read_string(section, alt))
+                .map_or(fallback, |s| atof(s) as f32)
+        };
+        BreakableConfig {
+            remove_time: float("remove_time", "remove_time", def.remove_time).max(0.5),
+            hit_break_threshold: float(
+                "hit_break_threthhold",
+                "hit_break_threshold",
+                def.hit_break_threshold,
+            ),
+            collision_break_threshold: float(
+                "collision_break_threthhold",
+                "collision_break_threshold",
+                def.collision_break_threshold,
+            ),
+            immunity_factor: float("immunity_factor", "immunity_factor", def.immunity_factor),
+        }
+    }
+}
+
+/// `CPHDestroyable` configuration embedded in a model's `OGF_S_USERDATA`
+/// (e.g. `#include "models\objects\box_wood_01.ltx"`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct DestroyableConfig {
+    /// Debris part models listed in `[destroyed]`.
+    pub parts: Vec<String>,
+    /// Seconds before spawned debris parts despawn (`[autoremove_parts] time`).
+    pub autoremove_time: f32,
+    /// `[particles] destroy_particles`.
+    pub destroy_particles: Option<String>,
+    /// `[sound] break_sound`.
+    pub break_sound: Option<String>,
+    /// Peak bone factor in `[collision_damage]`.
+    pub collision_damage_factor: f32,
+    pub fire_wound_immunity: f32,
+    pub explosion_immunity: f32,
+    pub strike_immunity: f32,
+}
+
+impl DestroyableConfig {
+    /// Parses a model's `userData` against `folder` and `files`. Returns `None`
+    /// unless the ini defines `[destroyed]` (matching `CPHDestroyable::Init`).
+    pub fn parse_with(
+        user_data: &str,
+        folder: &str,
+        files: &dyn IniFiles,
+    ) -> Option<DestroyableConfig> {
+        let trimmed = user_data.trim();
+        if trimmed.is_empty() {
+            return None;
+        }
+        let ini = Ini::parse(trimmed, folder, files);
+        let destroyed = ini.find_section("destroyed")?;
+        let parts: Vec<String> = destroyed
+            .data
+            .iter()
+            .map(|item| item.name.trim().to_owned())
+            .filter(|name| !name.is_empty())
+            .collect();
+        let autoremove_time = ini
+            .read_string("autoremove_parts", "time")
+            .map_or(30.0, |s| atof(s) as f32)
+            .max(1.0);
+        let non_empty = |sec: &str, key: &str| {
+            ini.read_string(sec, key)
+                .map(str::trim)
+                .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("none"))
+                .map(str::to_owned)
+        };
+        let collision_damage_factor = ini.find_section("collision_damage").map_or(0.0, |sec| {
+            sec.data
+                .iter()
+                .filter(|item| item.has_value)
+                .map(|item| (atof(&item.value) as f32).max(0.0))
+                .fold(0.0f32, f32::max)
+        });
+        let immunity = |key: &str, fallback: f32| {
+            ini.read_string("immunities", key)
+                .map_or(fallback, |s| (atof(s) as f32).max(0.0))
+        };
+        Some(DestroyableConfig {
+            parts,
+            autoremove_time,
+            destroy_particles: non_empty("particles", "destroy_particles"),
+            break_sound: non_empty("sound", "break_sound"),
+            collision_damage_factor,
+            fire_wound_immunity: immunity("fire_wound_immunity", 0.5),
+            explosion_immunity: immunity("explosion_immunity", 1.0),
+            strike_immunity: immunity("strike_immunity", 0.5),
+        })
+    }
+
+    /// Parses a model's `userData` resolving `#include`s under `<game_dir>/configs`.
+    pub fn parse(user_data: &str, game_dir: &Path) -> Option<DestroyableConfig> {
+        DestroyableConfig::parse_with(
+            user_data,
+            &config_dir(game_dir).to_string_lossy(),
+            &DiskFiles,
+        )
     }
 }
 
@@ -1759,5 +1996,120 @@ mod tests {
         assert_eq!(hard.particles.as_deref(), Some("pfx\\sparks"));
         assert_eq!(hard.mark.as_deref(), Some("wm\\scuff"));
         assert!(hard.volume > moderate.volume);
+    }
+
+    #[test]
+    fn breakable_states_destroyable_configs_and_breaking_sounds_work() {
+        use noolith_data::ini::NoFiles;
+
+        let mut brk_bytes = object("meshes\\brkbl#0.ogf");
+        brk_bytes.extend(0.75f32.to_le_bytes());
+        let brk = BreakableObjectState::read(&brk_bytes, 128).unwrap();
+        assert_eq!(brk.visual, "meshes\\brkbl#0.ogf");
+        assert!((brk.health - 0.75).abs() < 1e-5);
+
+        let sys = Ini::parse(
+            "[breakable_object]\nremove_time = 12\nhit_break_threthhold = 0.1\n\
+             collision_break_threthhold = 1500\nimmunity_factor = 1.5\n",
+            "",
+            &NoFiles,
+        );
+        let cfg = BreakableConfig::from_ini(&sys, "breakable_object");
+        assert_eq!(cfg.remove_time, 12.0);
+        assert!((cfg.hit_break_threshold - 0.1).abs() < 1e-5);
+        assert_eq!(cfg.collision_break_threshold, 1500.0);
+        assert_eq!(cfg.immunity_factor, 1.5);
+
+        let ud = "[destroyed]\ndynamics\\box\\part_1\ndynamics\\box\\part_2\n\
+                  [autoremove_parts]\ntime = 25\n\
+                  [particles]\ndestroy_particles = destroy_fx\\destroy_wood_00\n\
+                  [sound]\nbreak_sound = material\\wood\\wood_big_hard_1\n\
+                  [collision_damage]\nlink = 0.004\n\
+                  [immunities]\nfire_wound_immunity = 0.6\nexplosion_immunity = 1.2\n";
+        let d = DestroyableConfig::parse_with(ud, "", &NoFiles).unwrap();
+        assert_eq!(d.parts, ["dynamics\\box\\part_1", "dynamics\\box\\part_2"]);
+        assert_eq!(d.autoremove_time, 25.0);
+        assert_eq!(
+            d.destroy_particles.as_deref(),
+            Some("destroy_fx\\destroy_wood_00")
+        );
+        assert_eq!(
+            d.break_sound.as_deref(),
+            Some("material\\wood\\wood_big_hard_1")
+        );
+        assert!((d.collision_damage_factor - 0.004).abs() < 1e-6);
+        assert!((d.fire_wound_immunity - 0.6).abs() < 1e-6);
+        assert!((d.explosion_immunity - 1.2).abs() < 1e-6);
+        assert!(DestroyableConfig::parse_with("[vis_effects]\nx = 1\n", "", &NoFiles).is_none());
+
+        // Creature running-step `breaking_sounds` are ignored; non-creature breaking
+        // sounds and `(mtl, default)` fallbacks are selected.
+        let chunk = |id: u32, data: &[u8]| {
+            let mut out = id.to_le_bytes().to_vec();
+            out.extend_from_slice(&(data.len() as u32).to_le_bytes());
+            out.extend_from_slice(data);
+            out
+        };
+        let mtl = |idx: u32, id: u32, name: &str| {
+            let main = [&id.to_le_bytes()[..], name.as_bytes(), &[0]].concat();
+            chunk(idx, &chunk(0x1000, &main))
+        };
+        let mtls = [
+            mtl(0, 1, "default"),
+            mtl(1, 2, "creatures\\actor"),
+            mtl(2, 3, "objects\\glass"),
+            mtl(3, 4, "objects\\bottle"),
+        ]
+        .concat();
+        let pair_head = |a: u32, b: u32| -> Vec<u8> {
+            [a, b, 0, u32::MAX, 0]
+                .iter()
+                .flat_map(|v| v.to_le_bytes())
+                .collect()
+        };
+        let pairs = [
+            chunk(
+                0,
+                &[
+                    chunk(0x1000, &pair_head(2, 3)),
+                    chunk(0x1002, b"material\\actor\\step\\run_glass\0"),
+                ]
+                .concat(),
+            ),
+            chunk(
+                1,
+                &[
+                    chunk(0x1000, &pair_head(3, 1)),
+                    chunk(
+                        0x1005,
+                        b"material\\glass\\glass_fall01hl\0pfx\\glass_brk\0\0",
+                    ),
+                ]
+                .concat(),
+            ),
+            chunk(
+                2,
+                &[
+                    chunk(0x1000, &pair_head(4, 4)),
+                    chunk(0x1002, b"material\\bottle\\bottle_break_1\0"),
+                ]
+                .concat(),
+            ),
+        ]
+        .concat();
+        let mut lib = GameMaterialLibrary::default();
+        lib.load(&[chunk(0x1002, &mtls), chunk(0x1003, &pairs)].concat())
+            .unwrap();
+        assert_eq!(
+            breaking_effects(&lib, lib.index_of("objects/glass")),
+            (
+                Some("material\\glass\\glass_fall01hl".to_owned()),
+                Some("pfx\\glass_brk".to_owned()),
+            )
+        );
+        assert_eq!(
+            breaking_effects(&lib, lib.index_of("objects/bottle")).0,
+            Some("material\\bottle\\bottle_break_1".to_owned())
+        );
     }
 }

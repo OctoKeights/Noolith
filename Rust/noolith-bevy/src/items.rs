@@ -226,6 +226,7 @@ fn spawn_world_item(
         sets: Vec::new(),
         bounds: model.scene.bounds,
         default_material: String::new(),
+        destroyable: None,
     };
     mark(commands, parts, id, section, &physic_model);
     true

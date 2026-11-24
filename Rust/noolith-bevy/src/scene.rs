@@ -26,7 +26,7 @@ use noolith_game::animation::{AnimSet, AnimSets, ModelIndex, Skeleton, model_key
 use noolith_game::collision::{self, CollisionCell};
 use noolith_game::grass::Grass;
 use noolith_game::materials::{self, Surface, TerrainShaders, TextureIndex};
-use noolith_game::physics::{PhysicsLibrary, Shell};
+use noolith_game::physics::{DestroyableConfig, PhysicsLibrary, Shell};
 use noolith_game::spawn;
 use noolith_game::surfaces::Surfaces;
 use noolith_game::surfaces::read_library;
@@ -993,6 +993,7 @@ pub fn load(
                     awake: false,
                     simulate: true,
                     lamp: None,
+                    breakable: None,
                 };
                 (physic, Some(item))
             }))
@@ -1002,7 +1003,10 @@ pub fn load(
                 .as_ref()
                 .and_then(|library| library.find(&physic.model));
             let is_animated = builder.index.is_animated(&physic.model);
-            let skinned = bones.is_some() || physic.settings.kind == 0 || is_animated;
+            let skinned = bones.is_some()
+                || physic.settings.kind == 0
+                || is_animated
+                || physic.breakable.is_some();
             let key = (physic.model.as_str(), skinned);
             let model = match models.get(&key) {
                 Some(&model) => model,
@@ -1031,6 +1035,11 @@ pub fn load(
                                     .map(|b| b.material.clone())
                             })
                             .unwrap_or_default(),
+                        destroyable: builder
+                            .index
+                            .user_data(&physic.model)
+                            .and_then(|ud| DestroyableConfig::parse(ud, root))
+                            .map(Arc::new),
                     });
                     models.insert(key, builder.scene.physic_models.len() - 1);
                     builder.scene.physic_models.len() - 1
@@ -1062,6 +1071,7 @@ pub fn load(
                 awake: physic.awake,
                 simulate: physic.simulate,
                 lamp: physic.lamp.clone(),
+                breakable: physic.breakable,
                 pose: None,
                 velocity: Vec3::ZERO,
             };

@@ -47,6 +47,8 @@ pub struct WorldObjectState {
     pub joint_velocity: f32,
     pub physics_fixed: bool,
     pub physics_frozen: bool,
+    pub physics_breakable: bool,
+    pub physics_breaking: bool,
     pub break_blocked: bool,
     pub door_ignore_dynamics: bool,
     pub door_open: bool,
@@ -110,6 +112,8 @@ impl Default for WorldObjectState {
             joint_velocity: 0.0,
             physics_fixed: true,
             physics_frozen: false,
+            physics_breakable: false,
+            physics_breaking: false,
             break_blocked: false,
             door_ignore_dynamics: false,
             door_open: false,
@@ -530,6 +534,7 @@ pub struct WorldPropSync {
     pub door_controlled: bool,
     pub door_angle: f32,
     pub physics_fixed: bool,
+    pub break_blocked: bool,
     pub anim_active: bool,
     pub anim_time: f32,
     pub anim_duration: f32,
@@ -617,6 +622,7 @@ impl Core {
                 door_controlled,
                 door_angle: lo.world.door_angle,
                 physics_fixed: lo.world.physics_fixed,
+                break_blocked: lo.world.break_blocked,
                 anim_active,
                 anim_time: lo.world.anim_time,
                 anim_duration: lo.world.anim_duration.max(0.1),
@@ -626,6 +632,60 @@ impl Core {
             });
         }
         out
+    }
+
+    /// Updates `physics_element:is_breakable`, `physics_shell:is_breakable`,
+    /// and `physics_shell:is_breaking` for an online world physics object.
+    pub fn set_world_physics_break_state(&self, id: u16, breakable: bool, breaking: bool) {
+        if let Some(obj) = self.find_object(id)
+            && let Ok(mut o) = obj.try_borrow_mut()
+        {
+            o.world.physics_breakable = breakable;
+            o.world.physics_breaking = breaking;
+        }
+    }
+
+    /// Dispatches `callback.hit` and (when `destroyed`) `callback.death` on an
+    /// online world prop or destroyable crate (`bind_physic_object.script`), so
+    /// `[ph_on_hit]` and `[drop_box]` (`xr_box.ph_item_box:spawn_items`) run.
+    pub fn damage_world_object(
+        &self,
+        id: u16,
+        amount: f32,
+        dir: [f32; 3],
+        who: u16,
+        destroyed: bool,
+    ) {
+        let Some(object) = self.find_object(id) else {
+            return;
+        };
+        let who_obj = (who != 0xFFFF).then(|| self.find_object(who)).flatten();
+        let hit_cb = self.script_callback_id("hit");
+        if hit_cb >= 0 && object.try_borrow().is_ok_and(|o| o.has_callback(hit_cb)) {
+            let dir_vec = Fvector::new(dir[0], dir[1], dir[2]);
+            let push_dir = || {
+                let _ = Stack { l: self.state() }.push_object(dir_vec);
+            };
+            self.object_callback(
+                &object,
+                hit_cb,
+                &[
+                    Arg::GameObject(Some(&object)),
+                    Arg::Number(f64::from(amount)),
+                    Arg::Push(&push_dir),
+                    Arg::GameObject(who_obj.as_ref()),
+                    Arg::Number(0.0),
+                ],
+            );
+        }
+        if destroyed {
+            if let Some(alife) = self.alife()
+                && let Some(so) = alife.object(id)
+            {
+                so.borrow_mut().health = 0.0;
+            }
+            self.level_object_died(id, who);
+        }
     }
 
     /// Returns snapshots of all online `CHelicopter` entities on the level.
@@ -2897,7 +2957,16 @@ pub fn register_world(lua: &mut Lua) -> Result<(), String> {
                 Ok(0)
             }),
         )
-        .function("is_breakable", |s| boolean(s, false))
+        .function(
+            "is_breakable",
+            f!(|s| {
+                let o = s
+                    .with(1, |h: &PhysicsElementHandle| h.0.clone())
+                    .map_err(q)?;
+                let v = o.try_borrow().map_err(q)?.world.physics_breakable;
+                boolean(s, v)
+            }),
+        )
         .function("get_linear_vel", nothing)
         .function("get_angular_vel", nothing)
         .function("get_mass", |s| number(s, 10.0))
@@ -3000,8 +3069,22 @@ pub fn register_world(lua: &mut Lua) -> Result<(), String> {
                 Ok(0)
             }),
         )
-        .function("is_breakable", |s| boolean(s, false))
-        .function("is_breaking", |s| boolean(s, false))
+        .function(
+            "is_breakable",
+            f!(|s| {
+                let o = s.with(1, |h: &PhysicsShellHandle| h.0.clone()).map_err(q)?;
+                let v = o.try_borrow().map_err(q)?.world.physics_breakable;
+                boolean(s, v)
+            }),
+        )
+        .function(
+            "is_breaking",
+            f!(|s| {
+                let o = s.with(1, |h: &PhysicsShellHandle| h.0.clone()).map_err(q)?;
+                let v = o.try_borrow().map_err(q)?.world.physics_breaking;
+                boolean(s, v)
+            }),
+        )
         .function(
             "block_breaking",
             f!(|s| {

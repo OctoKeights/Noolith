@@ -50,8 +50,11 @@ pub struct Met {
     /// What it is, as the front end knows it.
     pub body: u64,
     /// Whether it is the level's own collision, whose triangles have game
-    /// materials. Anything else is an ordinary hard surface.
+    /// materials. Anything else is an ordinary hard surface unless `material`
+    /// names its `gamemtl.xr` entry.
     pub level: bool,
+    /// Known `gamemtl.xr` material index on the collider or rigid body, if any.
+    pub material: Option<usize>,
     /// Something alive, if it is one.
     pub creature: Option<Creature>,
 }
@@ -270,24 +273,34 @@ fn fly(
                 .as_deref()
                 .and_then(Surfaces::library)
                 .and_then(|library| library.index_of(creature.material)),
-            // The level's own collision: the triangle's game material.
+            // The level's own collision: the triangle's game material, or a
+            // static prop/pane collider's own material.
             None if met.level => surfaces
                 .as_deref_mut()
                 .and_then(|surfaces| {
                     surfaces.find_material_at(converted(met.point), SURFACE_TOLERANCE)
                 })
-                .and_then(|hit| hit.material),
-            None => None,
+                .and_then(|hit| hit.material)
+                .or(met.material),
+            None => met.material,
         };
         let material = surface.and_then(|index| surfaces.as_deref()?.material(index));
         let suppress_wm = material.is_some_and(|m| m.flags & GameMaterial::SUPPRESS_WALLMARKS != 0);
+        let breakable_mtl = material.is_some_and(|m| m.flags & GameMaterial::BREAKABLE != 0);
         let hit = flight.bullet.hit_surface(&met.point, &met.normal, material);
         let (particles, sound, mark_tex) = match surfaces.as_deref().and_then(Surfaces::library) {
-            Some(library) if !hit.passed => impact(library, bullet_material, surface),
+            Some(library) if !hit.passed || breakable_mtl => {
+                impact(library, bullet_material, surface)
+            }
             _ => (None, None, None),
         };
         let wm_size = flight.bullet.shot().wallmark_size;
-        let wallmark = if met.level && met.creature.is_none() && !suppress_wm && wm_size > 0.0 {
+        let wallmark = if met.level
+            && met.creature.is_none()
+            && !suppress_wm
+            && !breakable_mtl
+            && wm_size > 0.0
+        {
             mark_tex.map(|texture| Wallmark {
                 texture,
                 point: met.point,
@@ -297,11 +310,20 @@ fn fly(
         } else {
             None
         };
-        let creature_hit = met.creature.as_ref().map(|creature| {
-            // Through a body once.
-            flight.ignored.push(met.body);
-            flight.bullet.make_hit(&hit, &creature.bone)
-        });
+        let struck_hit = match &met.creature {
+            Some(creature) => {
+                // Through a body once.
+                flight.ignored.push(met.body);
+                Some(flight.bullet.make_hit(&hit, &creature.bone))
+            }
+            None if !hit.passed || breakable_mtl => {
+                if hit.passed {
+                    flight.ignored.push(met.body);
+                }
+                Some(flight.bullet.make_hit(&hit, ""))
+            }
+            None => None,
+        };
         struck.push(Struck {
             body: met.body,
             point: met.point,
@@ -312,7 +334,7 @@ fn fly(
             particles,
             sound,
             wallmark,
-            hit: creature_hit,
+            hit: struck_hit,
         });
         if !hit.passed {
             reached = met.point;
@@ -366,6 +388,7 @@ mod tests {
                 normal: [0.0, 0.0, -1.0],
                 body: 7,
                 level: true,
+                material: None,
                 creature: None,
             })
         }
