@@ -84,8 +84,13 @@ impl PlayerTorch {
         }
 
         let beam = self.torch.update(yaw, pitch, dt);
-        let spot_pos = eye + space::xray_direction(beam.from);
         let spot_dir = space::xray_direction(beam.direction).normalize_or_zero();
+        let resolved_dir = if spot_dir == Vec3::ZERO {
+            Vec3::NEG_Z
+        } else {
+            spot_dir
+        };
+        let spot_pos = eye + space::xray_direction(beam.from) + resolved_dir * 0.28;
         let omni_pos = eye + space::xray_direction(beam.omni);
 
         let spot_max = self.def.colour.into_iter().fold(0.0f32, f32::max);
@@ -98,22 +103,14 @@ impl PlayerTorch {
             let outer_cone = (self.def.spot_angle.to_radians() * 0.5).clamp(0.08, 1.45);
             let spot_light = SpotLight {
                 color: spot_color,
-                intensity_lumens: lumens_of(spot_max * lamp_intensity * 2.5, self.def.range),
+                intensity_lumens: lumens_of(spot_max * lamp_intensity * 0.45, self.def.range),
                 range_m: self.def.range,
                 inner_cone_rad: outer_cone * 0.72,
                 outer_cone_rad: outer_cone,
                 source_radius_m: 0.03,
                 cast_shadows,
             };
-            let spot_tf = space::transform_looking_to(
-                spot_pos,
-                if spot_dir == Vec3::ZERO {
-                    Vec3::NEG_Z
-                } else {
-                    spot_dir
-                },
-                Vec3::Y,
-            );
+            let spot_tf = space::transform_looking_to(spot_pos, resolved_dir, Vec3::Y);
             let tick = ctx.world.tick;
             match self.spot_entity {
                 Some(ent) => {
@@ -138,7 +135,7 @@ impl PlayerTorch {
             );
             let omni_light = PointLight {
                 color: omni_color,
-                intensity_lumens: lumens_of(omni_max * lamp_intensity, self.def.omni_range),
+                intensity_lumens: lumens_of(omni_max * lamp_intensity * 0.18, self.def.omni_range),
                 range_m: self.def.omni_range,
                 source_radius_m: 0.04,
                 cast_shadows: false,

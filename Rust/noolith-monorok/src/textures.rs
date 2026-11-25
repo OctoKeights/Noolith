@@ -9,8 +9,64 @@ use monorok::RuntimeTextureAsset;
 use noolith_data::texture_enhance::decode_ntex;
 
 /// Maximum width/height retained on CPU for 3D scene `.ntex` uploads into
-/// Monorok's `PbrAtlasPacker`.
-pub const MAX_SCENE_TEXTURE_SIDE: u32 = 512;
+/// Monorok's `256x256`-per-tile `PbrAtlasPacker`.
+pub const MAX_SCENE_TEXTURE_SIDE: u32 = 256;
+
+/// Hard ceiling on `EngineAssetStore` textures (`< 512` `vk_ui` bindless
+/// `SpriteBatcher` descriptor array limit and `< 32x32` `PbrAtlasPacker` limit)
+/// so every 2D UI atlas, `.ogm` video, and 3D albedo maps to a valid GPU slot.
+pub const MAX_ATLAS_TEXTURES: usize = 508;
+
+/// Registers a decoded `RGBA8` texture into `assets` while below `cap`,
+/// returning `None` when the atlas budget for this category is full.
+pub fn register_texture_capped(
+    assets: &mut monorok::EngineAssetStore,
+    width: u32,
+    height: u32,
+    rgba8: Vec<u8>,
+    cap: usize,
+) -> Option<u32> {
+    let limit = cap.min(MAX_ATLAS_TEXTURES);
+    if assets.texture_count() >= limit {
+        return None;
+    }
+    Some(assets.register_rgba8_texture(width, height, rgba8))
+}
+
+/// Converts a single 8-bit sRGB channel (`0..=255`) to 8-bit linear reflectance
+/// (`0..=255`) for `VK_FORMAT_R8G8B8A8_UNORM` 3D PBR atlas sampling.
+#[must_use]
+pub fn srgb_u8_to_linear_u8(v: u8) -> u8 {
+    let s = f32::from(v) / 255.0;
+    let lin = if s <= 0.04045 {
+        s / 12.92
+    } else {
+        ((s + 0.055) / 1.055).powf(2.4)
+    };
+    (lin.clamp(0.0, 1.0) * 255.0).round() as u8
+}
+
+/// Decodes a 3D diffuse/albedo `.ntex` buffer into linear-light `RGBA8`
+/// (linearizing RGB from sRGB while preserving linear alpha) so Monorok's
+/// `VK_FORMAT_R8G8B8A8_UNORM` PBR atlas + `pow(1/2.2)` display encode produces
+/// accurate Zone colours without double-gamma washout.
+#[must_use]
+pub fn decode_ntex_srgb_to_linear_rgba8(
+    bytes: &[u8],
+    max_side: u32,
+) -> Option<RuntimeTextureAsset> {
+    let mut lut = [0u8; 256];
+    for (i, slot) in lut.iter_mut().enumerate() {
+        *slot = srgb_u8_to_linear_u8(i as u8);
+    }
+    let mut tex = decode_ntex_to_rgba8(bytes, max_side)?;
+    for px in tex.rgba8.as_chunks_mut::<4>().0 {
+        px[0] = lut[px[0] as usize];
+        px[1] = lut[px[1] as usize];
+        px[2] = lut[px[2] as usize];
+    }
+    Some(tex)
+}
 
 /// Decodes a `.ntex` buffer into a Monorok [`RuntimeTextureAsset`] (`RGBA8`),
 /// downsampling 2x box mips until both dimensions fit within `max_side`.

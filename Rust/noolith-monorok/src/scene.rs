@@ -265,6 +265,7 @@ pub struct LoadedModel {
     pub meshes: Vec<RuntimeMeshAsset>,
     pub mesh_skins: Vec<Option<Skin>>,
     pub images: Vec<RuntimeTextureAsset>,
+    pub image_keys: Vec<String>,
     pub looks: Vec<Look>,
     pub model: ModelScene,
     pub problems: Vec<String>,
@@ -389,14 +390,15 @@ impl Geometry {
 
 struct Builder<'a> {
     root: &'a Path,
-    texture_index: TextureIndex,
-    terrain_shaders: TerrainShaders,
+    texture_index: &'a TextureIndex,
+    terrain_shaders: &'a TerrainShaders,
     scene: LevelScene,
     images: HashMap<String, Option<usize>>,
+    image_keys: Vec<String>,
     bump_normals: HashMap<String, Option<usize>>,
     looks: HashMap<String, usize>,
     missing_textures: Vec<String>,
-    index: ModelIndex,
+    index: &'a ModelIndex,
     sets: AnimSets,
     models: HashMap<String, Option<usize>>,
 }
@@ -411,7 +413,7 @@ impl Builder<'_> {
         }
         let path = self.root.join(format!("{key}.ntex"));
         let decoded = match fs::read(&path) {
-            Ok(bytes) => textures::decode_ntex_to_rgba8(&bytes, MAX_SCENE_TEXTURE_SIDE),
+            Ok(bytes) => textures::decode_ntex_srgb_to_linear_rgba8(&bytes, MAX_SCENE_TEXTURE_SIDE),
             Err(_) => {
                 if report {
                     self.missing_textures.push(key.to_owned());
@@ -421,6 +423,7 @@ impl Builder<'_> {
         };
         let index = decoded.map(|tex| {
             self.scene.images.push(tex);
+            self.image_keys.push(key.to_owned());
             self.scene.images.len() - 1
         });
         self.images.insert(key.to_owned(), index);
@@ -442,6 +445,7 @@ impl Builder<'_> {
                 .and_then(|b| textures::decode_ntex_to_rgba8(&b, MAX_SCENE_TEXTURE_SIDE));
             let normal_tex = textures::reconstruct_xray_normal_map(&bt, err_tex.as_ref());
             self.scene.images.push(normal_tex);
+            self.image_keys.push(format!("$normal:{bump_key}"));
             self.scene.images.len() - 1
         });
         self.bump_normals.insert(bump_key.to_owned(), idx);
@@ -456,23 +460,18 @@ impl Builder<'_> {
         if let Some(&index) = self.looks.get(&key) {
             return index;
         }
-        let plan = materials::plan(material, &self.texture_index, &self.terrain_shaders, 1.0);
+        let plan = materials::plan(material, self.texture_index, self.terrain_shaders, 1.0);
         let blend = Blend::of(material);
         let ground = plan.ground;
         let look = match plan.surface {
             Surface::Terrain(terrain) => {
                 let base = plan.base.as_deref().and_then(|k| self.image(k, false));
-                let [first, second] = &terrain.masks;
-                let mask = self
-                    .image(first, false)
-                    .or_else(|| self.image(second, false));
-                let details = terrain.details.each_ref().map(|k| self.image(k, false));
                 Look {
                     blend,
                     base,
                     kind: LookKind::Terrain(TerrainLook {
-                        mask,
-                        details,
+                        mask: None,
+                        details: [None; 4],
                         detail_scale: terrain.detail_scale,
                         uv_per_metre: 0.0,
                     }),
@@ -628,8 +627,11 @@ impl Builder<'_> {
     fn skinned(&mut self, key: &str) -> Option<ModelScene> {
         let sets = self
             .sets
-            .load(self.root, &self.index, key, &mut self.scene.problems);
-        let parts = self.nmesh_as(self.root, &format!("{key}.nmesh"), true);
+            .load(self.root, self.index, key, &mut self.scene.problems);
+        let mut parts = self.nmesh_as(self.root, &format!("{key}.nmesh"), true);
+        if parts.pieces.is_empty() && !key.starts_with("meshes/") {
+            parts = self.nmesh_as(self.root, &format!("meshes/{key}.nmesh"), true);
+        }
         (!parts.bones.is_empty() && !parts.pieces.is_empty()).then(|| ModelScene {
             key: key.to_owned(),
             parts: parts.pieces,
@@ -640,27 +642,43 @@ impl Builder<'_> {
     }
 }
 
-/// Loads one standalone skinned model of a converted game (`root`).
-pub fn load_model(root: &Path, model: &str) -> Result<LoadedModel, String> {
+/// Shared per-game index metadata cached across runtime model loads so worker
+/// threads do not re-parse `textures.json` and `models.json` for every stalker.
+pub struct SharedModelIndices {
+    pub texture_index: TextureIndex,
+    pub terrain_shaders: TerrainShaders,
+    pub model_index: ModelIndex,
+}
+
+impl SharedModelIndices {
+    #[must_use]
+    pub fn read(root: &Path) -> Self {
+        Self {
+            texture_index: TextureIndex::read(root).unwrap_or_default(),
+            terrain_shaders: TerrainShaders::read(root),
+            model_index: ModelIndex::read(root),
+        }
+    }
+}
+
+/// Loads one standalone skinned model using pre-loaded [`SharedModelIndices`].
+pub fn load_model_with_indices(
+    root: &Path,
+    model: &str,
+    indices: &SharedModelIndices,
+) -> Result<LoadedModel, String> {
     let key = model_key(model);
-    let mut problems = Vec::new();
-    let texture_index = TextureIndex::read(root).unwrap_or_else(|problem| {
-        problems.push(problem);
-        TextureIndex::default()
-    });
     let mut builder = Builder {
         root,
-        texture_index,
-        terrain_shaders: TerrainShaders::read(root),
-        scene: LevelScene {
-            problems,
-            ..LevelScene::empty()
-        },
+        texture_index: &indices.texture_index,
+        terrain_shaders: &indices.terrain_shaders,
+        scene: LevelScene::empty(),
         images: HashMap::new(),
+        image_keys: Vec::new(),
         bump_normals: HashMap::new(),
         looks: HashMap::new(),
         missing_textures: Vec::new(),
-        index: ModelIndex::read(root),
+        index: &indices.model_index,
         sets: AnimSets::default(),
         models: HashMap::new(),
     };
@@ -680,10 +698,17 @@ pub fn load_model(root: &Path, model: &str) -> Result<LoadedModel, String> {
         meshes: scene.meshes,
         mesh_skins: scene.mesh_skins,
         images: scene.images,
+        image_keys: builder.image_keys,
         looks: scene.looks,
         model,
         problems: scene.problems,
     })
+}
+
+/// Loads one standalone skinned model of a converted game (`root`).
+pub fn load_model(root: &Path, model: &str) -> Result<LoadedModel, String> {
+    let indices = SharedModelIndices::read(root);
+    load_model_with_indices(root, model, &indices)
 }
 
 /// Loads one standalone static `.nmesh` model for `noolith.SpawnModel`.
@@ -694,19 +719,22 @@ pub fn load_static_model(root: &Path, model: &str) -> Result<LoadedStaticModel, 
         problems.push(problem);
         TextureIndex::default()
     });
+    let terrain_shaders = TerrainShaders::read(root);
+    let model_index = ModelIndex::read(root);
     let mut builder = Builder {
         root,
-        texture_index,
-        terrain_shaders: TerrainShaders::read(root),
+        texture_index: &texture_index,
+        terrain_shaders: &terrain_shaders,
         scene: LevelScene {
             problems,
             ..LevelScene::empty()
         },
         images: HashMap::new(),
+        image_keys: Vec::new(),
         bump_normals: HashMap::new(),
         looks: HashMap::new(),
         missing_textures: Vec::new(),
-        index: ModelIndex::read(root),
+        index: &model_index,
         sets: AnimSets::default(),
         models: HashMap::new(),
     };
@@ -824,10 +852,12 @@ pub fn load(
         problems.push(problem);
         TextureIndex::default()
     });
+    let terrain_shaders = TerrainShaders::read(root);
+    let model_index = ModelIndex::read(root);
     let mut builder = Builder {
         root,
-        texture_index,
-        terrain_shaders: TerrainShaders::read(root),
+        texture_index: &texture_index,
+        terrain_shaders: &terrain_shaders,
         scene: LevelScene {
             name: manifest.name.clone(),
             sun: sun_direction(sun),
@@ -838,10 +868,11 @@ pub fn load(
             ..LevelScene::empty()
         },
         images: HashMap::new(),
+        image_keys: Vec::new(),
         bump_normals: HashMap::new(),
         looks: HashMap::new(),
         missing_textures: Vec::new(),
-        index: ModelIndex::read(root),
+        index: &model_index,
         sets: AnimSets::default(),
         models: HashMap::new(),
     };
@@ -969,7 +1000,7 @@ pub fn load(
                     let sets = if !parts.bones.is_empty() && is_animated {
                         builder.sets.load(
                             root,
-                            &builder.index,
+                            builder.index,
                             &physic.model,
                             &mut builder.scene.problems,
                         )

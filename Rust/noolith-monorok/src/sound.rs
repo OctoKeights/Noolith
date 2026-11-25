@@ -264,13 +264,43 @@ impl LevelSound {
     }
 }
 
+/// Maximum simultaneous ECS `AudioEmitter` loops kept live in `ctx.world` so
+/// level-wide `level.snd_static` and anomaly loops never exhaust or thrash
+/// Monorok's 32-voice `SpatialAudioGraph` pool.
+const MAX_ACTIVE_LOOP_EMITTERS: usize = 10;
+
+#[derive(Clone, Debug)]
+struct ManagedLoop {
+    clip: UploadedClip,
+    at: Option<Vec3>,
+    volume: f32,
+    distances: Option<(f32, f32)>,
+    category: SoundCategory,
+    entity: Option<Entity>,
+    applied_gain_db: f32,
+}
+
 /// Persistent Monorok audio coordinator across launcher menus and levels.
 #[derive(Default)]
 pub struct SoundSystem {
     cache: Arc<Mutex<SoundCache>>,
     uploaded: HashMap<(PathBuf, String), Option<UploadedClip>>,
-    loop_entities: HashMap<u64, Vec<Entity>>,
+    managed_loops: HashMap<u64, Vec<ManagedLoop>>,
+    loop_sync_timer: f32,
     next_owner_id: u64,
+}
+
+fn category_volume(category: SoundCategory, shell: &Shell) -> f32 {
+    match category {
+        SoundCategory::Sfx | SoundCategory::Ui => shell.settings.get("noolith.SoundVolume"),
+        SoundCategory::Ambient => {
+            shell.settings.get("noolith.SoundVolume") * shell.settings.get("noolith.AmbientVolume")
+        }
+        SoundCategory::Footstep => {
+            shell.settings.get("noolith.SoundVolume") * shell.settings.get("noolith.FootstepVolume")
+        }
+        SoundCategory::Music => shell.settings.get("noolith.MusicVolume"),
+    }
 }
 
 impl SoundSystem {
@@ -291,17 +321,21 @@ impl SoundSystem {
     }
 
     pub fn stop_owner(&mut self, owner: u64, ctx: &mut EngineContext) {
-        if let Some(ents) = self.loop_entities.remove(&owner) {
-            for ent in ents {
-                ctx.world.despawn(ent);
+        if let Some(loops) = self.managed_loops.remove(&owner) {
+            for mut ml in loops {
+                if let Some(ent) = ml.entity.take() {
+                    ctx.world.despawn(ent);
+                }
             }
         }
     }
 
     pub fn stop_all_loops(&mut self, ctx: &mut EngineContext) {
-        for (_, ents) in self.loop_entities.drain() {
-            for ent in ents {
-                ctx.world.despawn(ent);
+        for (_, loops) in self.managed_loops.drain() {
+            for mut ml in loops {
+                if let Some(ent) = ml.entity.take() {
+                    ctx.world.despawn(ent);
+                }
             }
         }
         ctx.clear_reverb_zones();
@@ -320,32 +354,152 @@ impl SoundSystem {
         shell: &Shell,
         ctx: &mut EngineContext,
     ) {
-        let Some(ents) = self.loop_entities.get(&owner) else {
+        let Some(loops) = self.managed_loops.get_mut(&owner) else {
             return;
         };
-        let master = shell.settings.get("noolith.SoundVolume");
-        let gain = match at {
-            Some(pos) => {
-                let (min_d, max_d) = distances.unwrap_or((1.0, 50.0));
-                let dist = (pos - listener).length();
-                let att = attenuation(dist, min_d, max_d);
-                let occ = som.map_or(1.0, |s| {
-                    s.ray_transmission(space::xray_position(listener), space::xray_position(pos))
-                });
-                volume * master * att * occ
-            }
-            None => volume * master,
-        };
-        let gain_db = linear_to_db(gain);
         let tick = ctx.world.tick;
-        for &ent in ents {
-            if let Some(pos) = at {
+        for ml in loops {
+            ml.at = at.filter(|_| ml.clip.channels <= 1);
+            ml.volume = volume;
+            if distances.is_some() {
+                ml.distances = distances;
+            }
+            if let (Some(ent), Some(pos)) = (ml.entity, ml.at) {
                 ctx.world
                     .transforms
                     .insert_tracked(ent, Transform::from_position(pos), tick);
             }
-            if let Some(em) = ctx.world.audio_emitters.get_mut_tracked(ent, tick) {
-                em.gain_db = gain_db;
+        }
+        self.sync_loop_emitters(som, listener, shell, ctx);
+    }
+
+    fn sync_loop_emitters(
+        &mut self,
+        som: Option<&SomMesh>,
+        listener: Vec3,
+        shell: &Shell,
+        ctx: &mut EngineContext,
+    ) {
+        struct Candidate {
+            owner: u64,
+            idx: usize,
+            gain: f32,
+            comp_gain: f32,
+            falloff: f32,
+            occluded: bool,
+        }
+
+        let mut candidates = Vec::new();
+        for (&owner, list) in &self.managed_loops {
+            for (idx, ml) in list.iter().enumerate() {
+                let cat_vol = category_volume(ml.category, shell);
+                let base_vol = ml.clip.params.base_volume.clamp(0.05, 2.0);
+                let (min_d, max_d) = ml
+                    .distances
+                    .unwrap_or((ml.clip.params.min_dist, ml.clip.params.max_dist));
+                let falloff = (1.0 / min_d.clamp(1.0, 25.0)).clamp(0.04, 0.5);
+                let (gain, comp_gain, occluded) = match ml.at {
+                    Some(pos) => {
+                        let dist = (pos - listener).length();
+                        let att = attenuation(dist, min_d, max_d);
+                        if att <= 1e-4 {
+                            continue;
+                        }
+                        let occ = som.map_or(1.0, |s| {
+                            s.ray_transmission(
+                                space::xray_position(listener),
+                                space::xray_position(pos),
+                            )
+                        });
+                        let g = ml.volume * cat_vol * base_vol * att * occ;
+                        // Compensate for `spatialize_emitter_3d`'s `1 / (1 + dist * falloff)` curve.
+                        let mono_att = (1.0 / (1.0 + dist * falloff)).clamp(0.02, 1.0);
+                        (g, g / mono_att, occ < 0.5)
+                    }
+                    None => {
+                        let g = ml.volume * cat_vol * base_vol;
+                        (g, g, false)
+                    }
+                };
+                if gain > 0.003 {
+                    candidates.push(Candidate {
+                        owner,
+                        idx,
+                        gain,
+                        comp_gain,
+                        falloff,
+                        occluded,
+                    });
+                }
+            }
+        }
+
+        candidates.sort_by(|a, b| b.gain.total_cmp(&a.gain));
+        candidates.truncate(MAX_ACTIVE_LOOP_EMITTERS);
+
+        let mut chosen_map: HashMap<(u64, usize), (f32, f32, bool)> =
+            HashMap::with_capacity(candidates.len());
+        for c in candidates {
+            chosen_map.insert((c.owner, c.idx), (c.comp_gain, c.falloff, c.occluded));
+        }
+
+        let tick = ctx.world.tick;
+        for (&owner, list) in &mut self.managed_loops {
+            for (idx, ml) in list.iter_mut().enumerate() {
+                let Some(&(comp_gain, falloff, occluded)) = chosen_map.get(&(owner, idx)) else {
+                    if let Some(ent) = ml.entity.take() {
+                        ctx.world.despawn(ent);
+                    }
+                    continue;
+                };
+                let target_db = linear_to_db(comp_gain);
+                let pos = ml.at.unwrap_or(listener);
+                // `LiveAudioBridge` reads `emitter.gain_db` when spawning the voice; refresh only on large gain shifts.
+                if let Some(ent) = ml.entity
+                    && (target_db - ml.applied_gain_db).abs() > 4.5
+                {
+                    ctx.world.despawn(ent);
+                    ml.entity = None;
+                }
+                match ml.entity {
+                    Some(ent) => {
+                        ctx.world.transforms.insert_tracked(
+                            ent,
+                            Transform::from_position(pos),
+                            tick,
+                        );
+                        if let Some(em) = ctx.world.audio_emitters.get_mut_tracked(ent, tick) {
+                            em.gain_db = target_db;
+                            em.occluded = occluded;
+                            em.attenuation = falloff;
+                        }
+                    }
+                    None => {
+                        let ent = ctx.world.spawn();
+                        ctx.world.transforms.insert_tracked(
+                            ent,
+                            Transform::from_position(pos),
+                            tick,
+                        );
+                        ctx.world.audio_emitters.insert_tracked(
+                            ent,
+                            AudioEmitter {
+                                bus_id: if ml.category == SoundCategory::Ambient {
+                                    4
+                                } else {
+                                    2
+                                },
+                                gain_db: target_db,
+                                occluded,
+                                attenuation: falloff,
+                            },
+                            tick,
+                        );
+                        ctx.world.insert_custom(ent, AudioClipBinding(ml.clip.id));
+                        ml.entity = Some(ent);
+                        ml.applied_gain_db = target_db;
+                    }
+                }
             }
         }
     }
@@ -361,13 +515,23 @@ impl SoundSystem {
         if let Some(cached) = self.uploaded.get(&key) {
             return *cached;
         }
+        let mut stereo_r: Option<Arc<DecodedSound>> = None;
         let decoded = {
             let mut guard = self.cache.lock().ok()?;
             match guard.load(game_dir, sound_name) {
                 Ok(Some(s)) => s,
                 Ok(None) => {
-                    self.uploaded.insert(key, None);
-                    return None;
+                    let left_name = format!("{sound_name}_l");
+                    if let Ok(Some(l)) = guard.load(game_dir, &left_name) {
+                        stereo_r = guard
+                            .load(game_dir, &format!("{sound_name}_r"))
+                            .ok()
+                            .flatten();
+                        l
+                    } else {
+                        self.uploaded.insert(key, None);
+                        return None;
+                    }
                 }
                 Err(problem) => {
                     log_debug!("Noolith: {problem}");
@@ -376,7 +540,13 @@ impl SoundSystem {
                 }
             }
         };
-        let pcm = pcm_to_mono_48k(&decoded);
+        let mut pcm = pcm_to_mono_48k(&decoded);
+        if let Some(ref right_dec) = stereo_r {
+            let pcm_r = pcm_to_mono_48k(right_dec);
+            for (l, &r) in pcm.iter_mut().zip(pcm_r.iter()) {
+                *l = (*l + r) * 0.5;
+            }
+        }
         if pcm.is_empty() {
             self.uploaded.insert(key, None);
             return None;
@@ -386,13 +556,17 @@ impl SoundSystem {
             id,
             params: decoded.params,
             seconds: decoded.seconds(),
-            channels: decoded.channels,
+            channels: if stereo_r.is_some() {
+                2
+            } else {
+                decoded.channels
+            },
         };
         self.uploaded.insert(key, Some(info));
         Some(info)
     }
 
-    /// Plays a 2D or 3D sound, or spawns a looping `AudioEmitter` entity when
+    /// Plays a 2D or 3D sound, or registers a managed looping emitter when
     /// `req.looped` is set. Returns the clip duration in seconds if played.
     pub fn play(
         &mut self,
@@ -406,18 +580,7 @@ impl SoundSystem {
         if req.sound.trim().is_empty() {
             return None;
         }
-        let cat_vol = match req.category {
-            SoundCategory::Sfx | SoundCategory::Ui => shell.settings.get("noolith.SoundVolume"),
-            SoundCategory::Ambient => {
-                shell.settings.get("noolith.SoundVolume")
-                    * shell.settings.get("noolith.AmbientVolume")
-            }
-            SoundCategory::Footstep => {
-                shell.settings.get("noolith.SoundVolume")
-                    * shell.settings.get("noolith.FootstepVolume")
-            }
-            SoundCategory::Music => shell.settings.get("noolith.MusicVolume"),
-        };
+        let cat_vol = category_volume(req.category, shell);
         if cat_vol <= 1e-4 || req.volume <= 1e-4 {
             return None;
         }
@@ -433,39 +596,21 @@ impl SoundSystem {
         }
 
         if req.looped {
-            let pos = spatial_pos.unwrap_or(listener);
-            let (min_d, max_d) = req
-                .distances
-                .unwrap_or((clip.params.min_dist, clip.params.max_dist));
-            let falloff = (1.0 / (max_d - min_d).max(2.0)).clamp(0.02, 0.5);
-            let occ_trans = som.map_or(1.0, |s| {
-                s.ray_transmission(space::xray_position(listener), space::xray_position(pos))
-            });
-            let ent = ctx.world.spawn();
-            let tick = ctx.world.tick;
-            ctx.world
-                .transforms
-                .insert_tracked(ent, Transform::from_position(pos), tick);
-            ctx.world.audio_emitters.insert_tracked(
-                ent,
-                AudioEmitter {
-                    bus_id: if req.category == SoundCategory::Ambient {
-                        4
-                    } else {
-                        2
-                    },
-                    gain_db: linear_to_db(req.volume * cat_vol * base_vol * occ_trans),
-                    occluded: occ_trans < 0.5,
-                    attenuation: falloff,
-                },
-                tick,
-            );
-            ctx.world.insert_custom(ent, AudioClipBinding(clip.id));
-            if let Some(owner) = req.owner {
-                self.loop_entities.entry(owner).or_default().push(ent);
-            } else {
-                let anon = self.alloc_owner_id();
-                self.loop_entities.insert(anon, vec![ent]);
+            let owner = req.owner.unwrap_or_else(|| self.alloc_owner_id());
+            self.managed_loops
+                .entry(owner)
+                .or_default()
+                .push(ManagedLoop {
+                    clip,
+                    at: spatial_pos,
+                    volume: req.volume,
+                    distances: req.distances,
+                    category: req.category,
+                    entity: None,
+                    applied_gain_db: -60.0,
+                });
+            if self.managed_loops.len() <= MAX_ACTIVE_LOOP_EMITTERS {
+                self.sync_loop_emitters(som, listener, shell, ctx);
             }
             return Some(clip.seconds);
         }
@@ -544,13 +689,16 @@ impl SoundSystem {
         shell: &Shell,
         ctx: &mut EngineContext,
     ) {
-        ctx.set_bus_gain_db(
-            AudioBus::Master,
-            linear_to_db(shell.settings.get("noolith.SoundVolume").max(0.001)),
-        );
+        ctx.set_bus_gain_db(AudioBus::Master, 0.0);
 
         if paused {
             return;
+        }
+
+        self.loop_sync_timer += dt;
+        if self.loop_sync_timer >= 0.10 {
+            self.loop_sync_timer = 0.0;
+            self.sync_loop_emitters(level_sound.som.as_ref(), listener, shell, ctx);
         }
 
         // 1. Player footstep on the `gamemtl.xr` surface underfoot.
@@ -726,13 +874,29 @@ fn update_listener_reverb(
     ctx: &mut EngineContext,
 ) {
     let strength = reverb::level(shell.settings.get("noolith.Reverb"));
+    ctx.clear_reverb_zones();
     if strength <= 0.0 {
         level_sound.current_env_name = "off".to_owned();
-        ctx.clear_reverb_zones();
+        ctx.add_reverb_zone(ReverbZone3D {
+            center: listener,
+            half_extents: Vec3::splat(64.0),
+            blend_margin_m: 4.0,
+            wet_mix: 0.01,
+            feedback: 0.15,
+            priority: 4,
+        });
         return;
     }
 
     let Some(ref lib) = level_sound.env_lib else {
+        ctx.add_reverb_zone(ReverbZone3D {
+            center: listener,
+            half_extents: Vec3::splat(64.0),
+            blend_margin_m: 4.0,
+            wet_mix: 0.02,
+            feedback: 0.22,
+            priority: 4,
+        });
         return;
     };
 
@@ -759,21 +923,31 @@ fn update_listener_reverb(
             lib.index_of(guessed)
         });
 
-    ctx.clear_reverb_zones();
     let Some(env_def) = preset_idx.and_then(|idx| lib.environments().get(idx)) else {
         level_sound.current_env_name = "open".to_owned();
+        ctx.add_reverb_zone(ReverbZone3D {
+            center: listener,
+            half_extents: Vec3::splat(64.0),
+            blend_margin_m: 4.0,
+            wet_mix: 0.02,
+            feedback: 0.22,
+            priority: 4,
+        });
         return;
     };
     level_sound.current_env_name.clone_from(&env_def.name);
     let rev = to_reverb(env_def);
-    if rev.silent {
-        return;
-    }
-    let wet = (rev.gain * rev.late_gain * strength * 0.85).clamp(0.04, 0.85);
-    let feedback = (1.0 - 0.18 / rev.decay_time.clamp(0.15, 12.0)).clamp(0.35, 0.94);
+    let (wet, feedback) = if rev.silent {
+        (0.02, 0.22)
+    } else {
+        (
+            (rev.gain * rev.late_gain * strength * 0.32).clamp(0.02, 0.28),
+            (1.0 - 0.24 / rev.decay_time.clamp(0.15, 8.0)).clamp(0.25, 0.78),
+        )
+    };
     ctx.add_reverb_zone(ReverbZone3D {
         center: listener,
-        half_extents: Vec3::splat(32.0),
+        half_extents: Vec3::splat(48.0),
         blend_margin_m: 4.0,
         wet_mix: wet,
         feedback,

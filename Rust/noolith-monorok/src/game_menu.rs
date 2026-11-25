@@ -7,9 +7,7 @@ use monorok::ui::{FlexDirection, SpriteBatcher, UiNodeId, UiStyle, UiTree};
 
 use crate::menu;
 use crate::shell::Shell;
-use crate::ui::{
-    self, UiAction, UiDriver, add_button, add_column, add_heading, add_label, add_row,
-};
+use crate::ui::{UiAction, UiDriver, add_button, add_column, add_heading, add_label, add_row};
 
 #[derive(Debug, Default)]
 pub struct GameMenu {
@@ -19,11 +17,11 @@ pub struct GameMenu {
 pub fn build_in_level_overlay(
     tree: &mut UiTree,
     driver: &mut UiDriver,
-    batcher: &mut SpriteBatcher,
+    _batcher: &mut SpriteBatcher,
     menu_state: &GameMenu,
     level_label: &str,
     shell: &Shell,
-    viewport: (u32, u32),
+    _viewport: (u32, u32),
 ) {
     if !menu_state.open {
         // Minimal corner header: `<game> / <level>` + `Settings` button.
@@ -46,13 +44,6 @@ pub fn build_in_level_overlay(
         return;
     }
 
-    ui::push_solid_quad(
-        batcher,
-        [0.0, 0.0, viewport.0 as f32, viewport.1 as f32],
-        [0.0, 0.0, 0.0, 0.78],
-        -5,
-        0,
-    );
     tree.set_root_style(UiStyle {
         direction: FlexDirection::Column,
         padding: 40.0,

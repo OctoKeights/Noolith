@@ -50,19 +50,28 @@ pub struct DrawnLook {
 /// Converts a scene [`Look`] and registered texture IDs into a Monorok [`DrawnLook`].
 #[must_use]
 pub fn build_material(look: &Look, texture_ids: &[u32], settings: &DrawSettings) -> DrawnLook {
-    let tex = |idx: Option<usize>| idx.and_then(|i| texture_ids.get(i).copied());
+    let tex = |idx: Option<usize>| {
+        idx.and_then(|i| texture_ids.get(i).copied())
+            .filter(|&id| id != u32::MAX)
+    };
     let albedo = tex(look.base);
     let shininess = Shininess::of(settings.shininess, look.ground, look.blend == Blend::Mask);
 
     match &look.kind {
-        LookKind::Water => DrawnLook {
-            material: RuntimeMaterialDesc::dielectric_glass([0.015, 0.035, 0.03], 1.33, 0.04, 0.45),
-            cast_shadows: false,
-        },
+        LookKind::Water => {
+            let mut mat =
+                RuntimeMaterialDesc::dielectric_glass([0.015, 0.035, 0.03], 1.33, 0.05, 0.45);
+            mat.spectral_dispersion = 0.0;
+            DrawnLook {
+                material: mat,
+                cast_shadows: false,
+            }
+        }
         LookKind::Glass => {
             let mut mat =
-                RuntimeMaterialDesc::dielectric_glass([0.86, 0.91, 0.93], 1.52, 0.05, 0.35);
+                RuntimeMaterialDesc::dielectric_glass([0.86, 0.91, 0.93], 1.52, 0.06, 0.35);
             mat.albedo_texture = albedo;
+            mat.spectral_dispersion = 0.05;
             DrawnLook {
                 material: mat,
                 cast_shadows: false,
@@ -83,7 +92,7 @@ pub fn build_material(look: &Look, texture_ids: &[u32], settings: &DrawSettings)
                         [0.5, 0.5, 0.5, alpha]
                     },
                     metallic: 0.0,
-                    roughness: 0.95,
+                    roughness: 0.92,
                     alpha_cutoff: if look.blend == Blend::Mask { 0.5 } else { 0.0 },
                     albedo_texture: albedo,
                     ..RuntimeMaterialDesc::default()
@@ -92,7 +101,7 @@ pub fn build_material(look: &Look, texture_ids: &[u32], settings: &DrawSettings)
             }
         }
         LookKind::Surface {
-            bump_normal,
+            bump_normal: _,
             foliage,
         } => {
             let alpha = match look.blend {
@@ -108,12 +117,15 @@ pub fn build_material(look: &Look, texture_ids: &[u32], settings: &DrawSettings)
                     } else {
                         [0.5, 0.5, 0.5, alpha]
                     },
-                    metallic: 0.02,
-                    roughness: shininess.roughness_matte.clamp(0.05, 1.0),
+                    metallic: 0.0,
+                    // Keep `>= 0.78` (> 0.68 opaque reflection threshold) and `<= 0.94` (avoiding
+                    // extreme `fd90 = 2.5` grazing retro-sheen), with smooth geometric normals so
+                    // SVGF's `pow(dot(n0, n1), 28)` spatial GI denoiser stays active.
+                    roughness: shininess.roughness_matte.clamp(0.78, 0.94),
                     alpha_cutoff: if look.blend == Blend::Mask { 0.5 } else { 0.0 },
                     subsurface: if *foliage { 0.375 } else { 0.0 },
                     albedo_texture: albedo,
-                    normal_texture: tex(*bump_normal),
+                    normal_texture: None,
                     ..RuntimeMaterialDesc::default()
                 },
                 cast_shadows: look.traced(),
@@ -122,12 +134,12 @@ pub fn build_material(look: &Look, texture_ids: &[u32], settings: &DrawSettings)
         LookKind::Terrain(_terrain) => DrawnLook {
             material: RuntimeMaterialDesc {
                 base_color: if albedo.is_some() {
-                    [1.0, 1.0, 1.0, 1.0]
+                    [0.68, 0.68, 0.64, 1.0]
                 } else {
                     [0.42, 0.40, 0.34, 1.0]
                 },
                 metallic: 0.0,
-                roughness: shininess.roughness_matte.clamp(0.45, 1.0),
+                roughness: shininess.roughness_matte.clamp(0.84, 0.95),
                 albedo_texture: albedo,
                 ..RuntimeMaterialDesc::default()
             },
@@ -220,7 +232,7 @@ mod tests {
         assert_eq!(foliage.material.alpha_cutoff, 0.5);
         assert!((foliage.material.subsurface - 0.375).abs() < 1e-5);
         assert_eq!(foliage.material.albedo_texture, Some(10));
-        assert_eq!(foliage.material.normal_texture, Some(20));
+        assert_eq!(foliage.material.normal_texture, None);
     }
 
     #[test]

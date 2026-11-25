@@ -25,7 +25,7 @@ use noolith_game::settings::{all_settings, setting};
 use crate::menu::MenuState;
 use crate::shell::Shell;
 use crate::test_run::{PendingShots, TestSequence, start_test_sequence};
-use crate::ui::{self, add_column, add_heading, add_label};
+use crate::ui::{add_column, add_heading, add_label};
 use crate::{AppState, LevelChoice, choice, log_info, log_warn};
 
 const MAX_LOG_LINES: usize = 200;
@@ -935,15 +935,6 @@ impl ConsoleState {
         if !self.open {
             return;
         }
-        let panel_h = (viewport.1 as f32 * 0.48).clamp(220.0, 460.0);
-        ui::push_solid_quad(
-            batcher,
-            [0.0, 0.0, viewport.0 as f32, panel_h],
-            [0.02, 0.025, 0.03, 0.90],
-            10,
-            0,
-        );
-
         tree.set_root_style(UiStyle {
             direction: FlexDirection::Column,
             padding: 12.0,

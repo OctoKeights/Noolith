@@ -42,6 +42,34 @@ use crate::{space, textures};
 const MAX_WALLMARKS: usize = 256;
 const WALLMARK_TTL_S: f32 = 120.0;
 const PLAYER_TRACE_ID: u64 = u64::MAX - 1;
+const MAX_TRACER_QUADS: usize = 32;
+const WALLMARK_TEXTURE_CAP: usize = 450;
+
+fn wallmark_style_id(style: noolith_game::materials::WallmarkStyle) -> u8 {
+    match style {
+        noolith_game::materials::WallmarkStyle::Scorch => 0,
+        noolith_game::materials::WallmarkStyle::Blood => 1,
+        noolith_game::materials::WallmarkStyle::Alpha => 2,
+    }
+}
+
+fn build_tracer_pool_mesh() -> RuntimeMeshAsset {
+    let verts = MAX_TRACER_QUADS * 4;
+    let mut uvs = Vec::with_capacity(verts);
+    let mut indices = Vec::with_capacity(MAX_TRACER_QUADS * 6);
+    for i in 0..MAX_TRACER_QUADS {
+        let b = (i * 4) as u32;
+        uvs.extend([[0.0, 1.0], [1.0, 1.0], [1.0, 0.0], [0.0, 0.0]]);
+        indices.extend([b, b + 1, b + 2, b, b + 2, b + 3]);
+    }
+    RuntimeMeshAsset {
+        positions: vec![[0.0, -10_000.0, 0.0]; verts],
+        normals: vec![[0.0, 1.0, 0.0]; verts],
+        uvs,
+        indices,
+        deformable: true,
+    }
+}
 
 /// Particle burst emitted by a bullet impact or grenade explosion.
 #[derive(Clone, Debug)]
@@ -219,13 +247,107 @@ pub struct BulletsState {
     wallmarks: VecDeque<(Entity, f32)>,
     wallmark_quad_mesh: Option<u32>,
     wallmark_textures: HashMap<String, Option<u32>>,
+    wallmark_materials: HashMap<(Option<u32>, u8), u32>,
     tracer_entity: Option<Entity>,
     tracer_mesh_id: Option<u32>,
     tracer_mat_slot: Option<u32>,
+    warmed_up: bool,
     roll_seed: u32,
 }
 
 impl BulletsState {
+    /// Pre-allocates the wallmark quad mesh, deformable bullet-tracer pool, and
+    /// `textures/wm/*.ntex` decal materials during level load so gunfights never
+    /// call `insert_mesh`, `register_mesh`, or `register_material` mid-frame.
+    pub fn warm_up(&mut self, game_dir: &Path, ctx: &mut EngineContext) {
+        if self.wallmark_quad_mesh.is_none() {
+            self.wallmark_quad_mesh = Some(ctx.assets.register_mesh(RuntimeMeshAsset {
+                positions: vec![
+                    [-0.5, -0.5, 0.0],
+                    [0.5, -0.5, 0.0],
+                    [0.5, 0.5, 0.0],
+                    [-0.5, 0.5, 0.0],
+                ],
+                normals: vec![[0.0, 0.0, 1.0]; 4],
+                uvs: vec![[0.0, 1.0], [1.0, 1.0], [1.0, 0.0], [0.0, 0.0]],
+                indices: vec![0, 1, 2, 0, 2, 3],
+                deformable: false,
+            }));
+        }
+        if self.tracer_mesh_id.is_none() {
+            self.tracer_mesh_id = Some(ctx.assets.register_mesh(build_tracer_pool_mesh()));
+        }
+        if self.tracer_mat_slot.is_none() {
+            let tex =
+                Self::load_fx_texture(game_dir, "fx\\fx_tracer_weapons", WALLMARK_TEXTURE_CAP, ctx)
+                    .or_else(|| {
+                        Self::load_fx_texture(game_dir, "fx\\fx_tracer", WALLMARK_TEXTURE_CAP, ctx)
+                    });
+            self.tracer_mat_slot = Some(ctx.assets.register_material(RuntimeMaterialDesc {
+                base_color: [1.0, 0.85, 0.45, 0.85],
+                emissive: [1.8, 1.3, 0.55],
+                metallic: 0.0,
+                roughness: 1.0,
+                albedo_texture: tex,
+                ..RuntimeMaterialDesc::default()
+            }));
+        }
+
+        for style in [
+            noolith_game::materials::WallmarkStyle::Scorch,
+            noolith_game::materials::WallmarkStyle::Blood,
+            noolith_game::materials::WallmarkStyle::Alpha,
+        ] {
+            let sid = wallmark_style_id(style);
+            self.wallmark_materials
+                .entry((None, sid))
+                .or_insert_with(|| {
+                    ctx.assets
+                        .register_material(dynamic_wallmark_material(None, style))
+                });
+        }
+
+        let wm_dir = game_dir.join("textures").join("wm");
+        if let Ok(entries) = std::fs::read_dir(&wm_dir) {
+            let mut stems: Vec<String> = entries
+                .flatten()
+                .filter_map(|e| {
+                    let p = e.path();
+                    p.extension()?
+                        .to_str()?
+                        .eq_ignore_ascii_case("ntex")
+                        .then(|| p.file_stem()?.to_str().map(str::to_ascii_lowercase))?
+                })
+                .collect();
+            stems.sort();
+            for stem in stems {
+                if ctx.assets.texture_count() >= WALLMARK_TEXTURE_CAP {
+                    break;
+                }
+                let raw_name = format!("wm\\{stem}");
+                let Some(key) = texture_key(&raw_name) else {
+                    continue;
+                };
+                if self.wallmark_textures.contains_key(&key) {
+                    continue;
+                }
+                let loaded = Self::load_fx_texture(game_dir, &raw_name, WALLMARK_TEXTURE_CAP, ctx);
+                if let Some(tid) = loaded {
+                    let style = wallmark_style(&raw_name);
+                    let sid = wallmark_style_id(style);
+                    self.wallmark_materials
+                        .entry((Some(tid), sid))
+                        .or_insert_with(|| {
+                            ctx.assets
+                                .register_material(dynamic_wallmark_material(Some(tid), style))
+                        });
+                }
+                self.wallmark_textures.insert(key, loaded);
+            }
+        }
+        self.warmed_up = true;
+    }
+
     #[must_use]
     pub fn is_bolt(&self, body: BodyHandle) -> bool {
         self.bolt_bodies.contains(&body)
@@ -255,8 +377,10 @@ impl BulletsState {
         }
         self.wallmark_quad_mesh = None;
         self.wallmark_textures.clear();
+        self.wallmark_materials.clear();
         self.tracer_mesh_id = None;
         self.tracer_mat_slot = None;
+        self.warmed_up = false;
     }
 
     /// Steps player & NPC gunfire, thrown bolts & grenades, ballistic raycasts,
@@ -908,14 +1032,23 @@ impl BulletsState {
         }
     }
 
-    fn load_fx_texture(game_dir: &Path, name: &str, ctx: &mut EngineContext) -> Option<u32> {
+    fn load_fx_texture(
+        game_dir: &Path,
+        name: &str,
+        cap: usize,
+        ctx: &mut EngineContext,
+    ) -> Option<u32> {
         let key = texture_key(name)?;
         let path = game_dir.join(format!("{key}.ntex"));
         let bytes = std::fs::read(path).ok()?;
-        let decoded = textures::decode_ntex_to_rgba8(&bytes, textures::MAX_SCENE_TEXTURE_SIDE)?;
-        Some(
-            ctx.assets
-                .register_rgba8_texture(decoded.width, decoded.height, decoded.rgba8),
+        let decoded =
+            textures::decode_ntex_srgb_to_linear_rgba8(&bytes, textures::MAX_SCENE_TEXTURE_SIDE)?;
+        textures::register_texture_capped(
+            &mut ctx.assets,
+            decoded.width,
+            decoded.height,
+            decoded.rgba8,
+            cap,
         )
     }
 
@@ -953,21 +1086,33 @@ impl BulletsState {
 
             let pending = std::mem::take(&mut self.pending_wallmarks);
             for wm in pending {
-                let tex_id = *self
-                    .wallmark_textures
-                    .entry(wm.texture.clone())
-                    .or_insert_with(|| Self::load_fx_texture(game_dir, &wm.texture, ctx));
-                let Some(tex_id) = tex_id else {
-                    continue;
+                let norm_key = texture_key(&wm.texture).unwrap_or_default();
+                let tex_id = if self.warmed_up {
+                    self.wallmark_textures.get(&norm_key).copied().flatten()
+                } else {
+                    *self.wallmark_textures.entry(norm_key).or_insert_with(|| {
+                        Self::load_fx_texture(game_dir, &wm.texture, WALLMARK_TEXTURE_CAP, ctx)
+                    })
                 };
                 let normal = space::xray_direction(wm.normal).normalize_or_zero();
                 if normal == Vec3::ZERO {
                     continue;
                 }
                 let style = wallmark_style(&wm.texture);
-                let mat_slot = ctx
-                    .assets
-                    .register_material(dynamic_wallmark_material(Some(tex_id), style));
+                let sid = wallmark_style_id(style);
+                let mat_slot = if let Some(&pre) = self.wallmark_materials.get(&(tex_id, sid)) {
+                    pre
+                } else if let Some(&fb) = self.wallmark_materials.get(&(None, sid)) {
+                    fb
+                } else if self.warmed_up {
+                    continue;
+                } else {
+                    let s = ctx
+                        .assets
+                        .register_material(dynamic_wallmark_material(tex_id, style));
+                    self.wallmark_materials.insert((tex_id, sid), s);
+                    s
+                };
                 self.roll_seed = self
                     .roll_seed
                     .wrapping_mul(1_664_525)
@@ -1010,7 +1155,7 @@ impl BulletsState {
             }
         }
 
-        // Dynamic camera-facing bullet tracer ribbons.
+        // Dynamic camera-facing bullet tracer ribbons via fixed deformable pool.
         let segs = self.flights.tracers();
         if segs.is_empty() {
             if let Some(ent) = self.tracer_entity
@@ -1020,11 +1165,10 @@ impl BulletsState {
             }
             return;
         }
-        let mut positions = Vec::with_capacity(segs.len() * 4);
-        let mut normals = Vec::with_capacity(segs.len() * 4);
-        let mut uvs = Vec::with_capacity(segs.len() * 4);
-        let mut indices = Vec::with_capacity(segs.len() * 6);
-        for seg in segs {
+        let pool_verts = MAX_TRACER_QUADS * 4;
+        let mut positions = Vec::with_capacity(pool_verts);
+        let mut normals = Vec::with_capacity(pool_verts);
+        for seg in segs.iter().take(MAX_TRACER_QUADS) {
             let head = space::from_xray_position(seg.head);
             let tail = space::from_xray_position(seg.tail);
             let axis = (head - tail).normalize_or_zero();
@@ -1049,41 +1193,35 @@ impl BulletsState {
             } else {
                 [to_cam.x, to_cam.y, to_cam.z]
             };
-            let base = positions.len() as u32;
             for v in [tail - side, tail + side, head + side, head - side] {
                 positions.push([v.x, v.y, v.z]);
             }
             normals.extend([nrm; 4]);
-            uvs.extend([[0.0, 1.0], [1.0, 1.0], [1.0, 0.0], [0.0, 0.0]]);
-            indices.extend([base, base + 1, base + 2, base, base + 2, base + 3]);
         }
         if positions.is_empty() {
+            if let Some(ent) = self.tracer_entity
+                && let Some(r) = ctx.world.renderables.get_mut_tracked(ent, ctx.world.tick)
+            {
+                r.visible = false;
+            }
             return;
         }
-        let mesh_asset = RuntimeMeshAsset {
-            positions,
-            normals,
-            uvs,
-            indices,
-            deformable: false,
-        };
-        let mesh_id = match self.tracer_mesh_id {
-            Some(id) => {
-                ctx.assets.insert_mesh(id, mesh_asset);
-                id
-            }
-            None => {
-                let id = ctx.assets.register_mesh(mesh_asset);
-                self.tracer_mesh_id = Some(id);
-                id
-            }
-        };
+        positions.resize(pool_verts, [0.0, -10_000.0, 0.0]);
+        normals.resize(pool_verts, [0.0, 1.0, 0.0]);
+        let mesh_id = *self
+            .tracer_mesh_id
+            .get_or_insert_with(|| ctx.assets.register_mesh(build_tracer_pool_mesh()));
+        ctx.assets
+            .update_deformable_mesh(mesh_id, positions, normals);
         let mat_slot = *self.tracer_mat_slot.get_or_insert_with(|| {
-            let tex = Self::load_fx_texture(game_dir, "fx\\fx_tracer_weapons", ctx)
-                .or_else(|| Self::load_fx_texture(game_dir, "fx\\fx_tracer", ctx));
+            let tex =
+                Self::load_fx_texture(game_dir, "fx\\fx_tracer_weapons", WALLMARK_TEXTURE_CAP, ctx)
+                    .or_else(|| {
+                        Self::load_fx_texture(game_dir, "fx\\fx_tracer", WALLMARK_TEXTURE_CAP, ctx)
+                    });
             ctx.assets.register_material(RuntimeMaterialDesc {
                 base_color: [1.0, 0.85, 0.45, 0.85],
-                emissive: [4.5, 3.2, 1.2],
+                emissive: [1.8, 1.3, 0.55],
                 metallic: 0.0,
                 roughness: 1.0,
                 albedo_texture: tex,

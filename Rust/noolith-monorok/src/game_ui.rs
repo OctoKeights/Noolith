@@ -102,6 +102,63 @@ impl UiTextureCache {
         self.entries.clear();
     }
 
+    /// Pre-registers `$white` and core HUD, font, inventory, PDA, and dialog
+    /// `.ntex` atlases during level load so opening UI windows in-game never
+    /// triggers a synchronous `topology_generation` atlas rebuild.
+    pub fn warm_up(&mut self, dir: &Path, ctx: &mut EngineContext) {
+        self.set_game_dir(Some(dir));
+        let _ = self.ensure_white(ctx);
+        let ui_dir = dir.join("textures").join("ui");
+        let Ok(read_dir) = std::fs::read_dir(&ui_dir) else {
+            return;
+        };
+        const PREFIXES: &[&str] = &[
+            "ui_common",
+            "ui_hud",
+            "ui_icon",
+            "ui_ingame",
+            "ui_font",
+            "ui_ani_cursor",
+            "ui_cursor",
+            "ui_old_textures",
+            "ui_grid",
+            "ui_inventory",
+            "ui_pda",
+            "ui_talk",
+            "ui_trade",
+            "ui_carbody",
+            "ui_loot",
+            "ui_numpad",
+            "ui_actor",
+        ];
+        let mut names: Vec<(usize, String)> = read_dir
+            .flatten()
+            .filter_map(|entry| {
+                let path = entry.path();
+                let ext = path.extension()?.to_str()?;
+                if !ext.eq_ignore_ascii_case("ntex") {
+                    return None;
+                }
+                let len = entry.metadata().ok()?.len();
+                if len > 8 * 1024 * 1024 {
+                    return None;
+                }
+                let stem = lower(path.file_stem()?.to_str()?);
+                let prio = PREFIXES.iter().position(|p| stem.starts_with(p))?;
+                Some((prio, format!("ui/{stem}")))
+            })
+            .collect();
+        names.sort();
+        for (_, key) in names {
+            if ctx.assets.texture_count() >= 110 {
+                break;
+            }
+            self.entries
+                .entry(key.clone())
+                .or_insert_with(|| load_ui_texture(dir, &key, 0.0, ctx));
+        }
+    }
+
     fn ensure_white(&mut self, ctx: &mut EngineContext) -> (u32, [f32; 2]) {
         let id = *self.white_id.get_or_insert_with(|| {
             ctx.assets
@@ -121,24 +178,33 @@ impl UiTextureCache {
         if name.is_empty() || name == "$white" {
             return Some(self.ensure_white(ctx));
         }
-        if !self.entries.contains_key(name) {
+        let norm = lower(&name.replace('\\', "/"));
+        let key = norm.trim_start_matches('/');
+        if key.is_empty() {
+            return Some(self.ensure_white(ctx));
+        }
+        if !self.entries.contains_key(key) {
             let loaded = self
                 .game_dir
                 .as_deref()
-                .and_then(|dir| load_ui_texture(dir, name, now_secs, ctx));
-            self.entries.insert(name.to_owned(), loaded);
+                .and_then(|dir| load_ui_texture(dir, key, now_secs, ctx));
+            self.entries.insert(key.to_owned(), loaded);
         }
-        let entry = self.entries.get_mut(name)?.as_mut()?;
+        let entry = self.entries.get_mut(key)?.as_mut()?;
         if let Some(ref mut vid) = entry.video
-            && updated_videos.insert(name.to_owned())
+            && updated_videos.insert(key.to_owned())
         {
             if now_secs - vid.shown_secs > 0.5 {
                 vid.start_secs += now_secs - vid.shown_secs;
             }
             vid.shown_secs = now_secs;
             let time_ms = ((now_secs - vid.start_secs).max(0.0) * 1000.0) as u32;
-            let looped = tutorial_video != Some(name);
-            if vid.video.update(time_ms, looped) {
+            let looped = tutorial_video
+                .is_none_or(|tv| lower(&tv.replace('\\', "/")).trim_start_matches('/') != key);
+            if vid.video.update(time_ms, looped)
+                && ctx.assets.mesh_count() <= 16
+                && ctx.assets.texture_count() < 980
+            {
                 let w = vid.video.surface_width().max(1) as u32;
                 let h = vid.video.surface_height().max(1) as u32;
                 let rgba = bgra_to_rgba(vid.video.bgra());
@@ -181,9 +247,13 @@ fn load_ui_texture(
             }
             let w = video.surface_width().max(1) as u32;
             let h = video.surface_height().max(1) as u32;
-            let id = ctx
-                .assets
-                .register_rgba8_texture(w, h, bgra_to_rgba(video.bgra()));
+            let id = textures::register_texture_capped(
+                &mut ctx.assets,
+                w,
+                h,
+                bgra_to_rgba(video.bgra()),
+                textures::MAX_ATLAS_TEXTURES,
+            )?;
             return Some(CachedUiTexture {
                 id,
                 size: [w as f32, h as f32],
@@ -199,9 +269,13 @@ fn load_ui_texture(
     let ntex_path = base.with_extension("ntex");
     let bytes = std::fs::read(&ntex_path).ok()?;
     let decoded = textures::decode_ntex_to_rgba8(&bytes, 4096)?;
-    let id = ctx
-        .assets
-        .register_rgba8_texture(decoded.width, decoded.height, decoded.rgba8);
+    let id = textures::register_texture_capped(
+        &mut ctx.assets,
+        decoded.width,
+        decoded.height,
+        decoded.rgba8,
+        textures::MAX_ATLAS_TEXTURES,
+    )?;
     Some(CachedUiTexture {
         id,
         size: [decoded.width as f32, decoded.height as f32],
@@ -218,7 +292,7 @@ pub fn quad_to_sprite(
     texture_id: u32,
     tex_size: [f32; 2],
     viewport: (u32, u32),
-    layer: u8,
+    layer: i16,
     z_order: i16,
 ) -> Option<Sprite> {
     let tex_w = tex_size[0].max(1.0);
@@ -298,7 +372,7 @@ pub fn quad_to_sprite(
         uv_min: Vec2::new(u1, v1),
         uv_max: Vec2::new(u2, v2),
         tint,
-        layer: i16::from(layer),
+        layer,
         z_order: i32::from(z_order),
         atlas_texture_id: texture_id,
     })
@@ -479,6 +553,12 @@ impl GameUiManager {
         {
             player_game.take_use_request();
         }
+    }
+
+    /// Pre-loads core HUD, inventory, PDA, dialog, and font `.ntex` atlases
+    /// during level load so opening UI screens in-game never stalls rendering.
+    pub fn warm_up(&mut self, game_dir: &Path, ctx: &mut EngineContext) {
+        self.textures.warm_up(game_dir, ctx);
     }
 
     /// Feeds input, steps `core.ui_frame`, updates menu music & UI sounds, and
@@ -719,8 +799,12 @@ impl GameUiManager {
             ) else {
                 continue;
             };
+            // `SpriteBatcher` sorts by `(layer, atlas_texture_id, z_order)`, so encode
+            // painter's draw index directly into `layer` to preserve exact X-Ray UI order
+            // across `.ogm` videos, HUD bezels, and text glyphs.
+            let layer = 100i16.saturating_add((idx.min(30_000)) as i16);
             let z = (idx.min(i16::MAX as usize)) as i16;
-            if let Some(sp) = quad_to_sprite(quad, tex_id, tex_size, viewport, 4, z) {
+            if let Some(sp) = quad_to_sprite(quad, tex_id, tex_size, viewport, layer, z) {
                 sprites.push(sp);
             }
         }

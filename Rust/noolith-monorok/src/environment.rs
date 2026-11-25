@@ -14,12 +14,14 @@ use noolith_game::environment::{ClockSettings, Environment};
 use crate::shell::Shell;
 use crate::{log_debug, log_info, log_warn, space};
 
-/// Sun illuminance scale matching `NoolithEnvironment.cpp` (`10.0` lux for
-/// weather sun colour `1.0` at `EV100 = -0.67`).
-pub const SUN_LUX: f32 = 10.0;
+/// Calibrated midday sun illuminance (`44_000.0` lux -> `sun_scale = 1.375`
+/// for weather sun colour `1.0`) balanced for X-Ray diffuse albedo ranges and
+/// Monorok's SVGF multi-bounce GI without blowing out sunlit ground or skies.
+pub const SUN_LUX: f32 = 44_000.0;
 
-/// Base camera EV100 matching [`SUN_LUX`] before `noolith.Exposure` stops.
-pub const EV100: f32 = -0.67;
+/// Base manual camera EV100 (`0.45` -> `exposure = 0.732`) before user
+/// `noolith.Exposure` stops.
+pub const EV100: f32 = 0.45;
 
 /// Parses `"HH:MM"` (24-hour clock) into seconds since midnight (`noolith.Time`).
 #[must_use]
@@ -45,15 +47,22 @@ pub fn normalised(colour: WeatherVec3) -> (Vec3, f32) {
 
 /// Maps X-Ray's interpolated rain factor, fog distance, and sun elevation onto
 /// Monorok's procedural [`WeatherMode`] and `[0.0, 1.0]` intensity.
+///
+/// Rainy/stormy X-Ray presets map onto [`WeatherMode::OvercastFog`] so storm
+/// clouds, sun damping, and atmospheric haze match without applying Monorok's
+/// unoccluded global `clearcoat = 0.94` wet plastic sheen indoors and on cloth/weapons.
 #[must_use]
 pub fn weather_mode_for(rain_factor: f32, fog_far: f32, sun_dir_y: f32) -> (WeatherMode, f32) {
-    if rain_factor >= 0.65 {
-        (WeatherMode::Thunderstorm, rain_factor.clamp(0.0, 1.0))
-    } else if rain_factor >= 0.15 {
-        (WeatherMode::HeavyRain, rain_factor.clamp(0.15, 1.0))
-    } else if fog_far > 0.0 && fog_far < 220.0 {
-        let fog_t = ((220.0 - fog_far) / 180.0).clamp(0.15, 1.0);
-        (WeatherMode::OvercastFog, fog_t)
+    let fog_t = if fog_far > 0.0 && fog_far < 220.0 {
+        ((220.0 - fog_far) / 180.0).clamp(0.15, 1.0)
+    } else {
+        0.0
+    };
+    if rain_factor >= 0.15 || fog_t > 0.0 {
+        (
+            WeatherMode::OvercastFog,
+            rain_factor.max(fog_t).clamp(0.15, 1.0),
+        )
     } else if (-0.30..-0.02).contains(&sun_dir_y) {
         (WeatherMode::GoldenHour, 0.65)
     } else {
@@ -209,12 +218,12 @@ impl LevelEnvironment {
         env.sun_illuminance_lux = brightness * SUN_LUX;
 
         let hemi_luma = (mix.hemi_color.x + mix.hemi_color.y + mix.hemi_color.z) / 3.0;
-        env.sky_intensity = (hemi_luma * 2.0).clamp(0.05, 4.0);
+        env.sky_intensity = (hemi_luma * 1.05).clamp(0.08, 1.15);
 
         let fog_scale = shell.settings.get("noolith.FogScale");
         if fog_scale > 0.0 {
-            let span = ((mix.fog_far - mix.fog_near).max(10.0)) / fog_scale;
-            env.volumetric_fog_density = (1.5 / span).clamp(0.0002, 0.05);
+            let span = ((mix.fog_far - mix.fog_near).max(20.0)) / fog_scale;
+            env.volumetric_fog_density = (0.45 / span).clamp(0.0002, 0.014);
         } else {
             env.volumetric_fog_density = 0.0;
         }
@@ -231,11 +240,18 @@ impl LevelEnvironment {
 /// (shared between games with and without weather configs).
 pub fn apply_post_settings(shell: &Shell, env: &mut SceneEnvironment) {
     env.fov_y_degrees = shell.settings.get("noolith.FOV").clamp(45.0, 120.0);
-    env.auto_exposure = shell.settings.is_on("noolith.EyeAdaptation");
+    // Keep manual `EV100` active: Monorok's luminance-histogram auto-exposure
+    // (`targetEv = avgLog + 1.45`) boosts dim S.T.A.L.K.E.R. bunkers/shade by
+    // up to 4x and blows out lamps, windows, and skies.
+    env.auto_exposure = false;
     // In `noolith.Exposure`, positive stops brighten the picture (lower EV100).
     env.exposure_ev100 = EV100 - shell.settings.get("noolith.Exposure");
-    env.bloom_intensity = shell.settings.get("noolith.Bloom");
-    env.tonemap_mode = DisplayTonemap::AcesFitted;
+    env.bloom_intensity = (shell.settings.get("noolith.Bloom") * 0.35).clamp(0.0, 0.25);
+    env.chromatic_aberration = 0.0;
+    env.vignette_intensity = 0.0;
+    env.film_grain = 0.0;
+    env.motion_blur_strength = 0.0;
+    env.tonemap_mode = DisplayTonemap::AgxNeutral;
 }
 
 #[cfg(test)]
@@ -257,9 +273,12 @@ mod tests {
     fn weather_factors_map_to_monorok_modes() {
         assert_eq!(
             weather_mode_for(0.8, 500.0, -0.6).0,
-            WeatherMode::Thunderstorm
+            WeatherMode::OvercastFog
         );
-        assert_eq!(weather_mode_for(0.3, 500.0, -0.6).0, WeatherMode::HeavyRain);
+        assert_eq!(
+            weather_mode_for(0.3, 500.0, -0.6).0,
+            WeatherMode::OvercastFog
+        );
         assert_eq!(
             weather_mode_for(0.0, 120.0, -0.6).0,
             WeatherMode::OvercastFog

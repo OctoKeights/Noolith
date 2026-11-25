@@ -96,22 +96,60 @@ struct ActiveParticleEmitter {
     script_handle: Option<u32>,
 }
 
-struct LookBatch {
-    batch: SpriteBatch,
-    mesh_id: Option<u32>,
-    material_slot: Option<u32>,
-    entity: Option<Entity>,
-    texture_id: Option<Option<u32>>,
+/// Fixed quad capacity per deformable particle pool slot so per-frame
+/// particle motion updates via fast GPU `BLAS` refits (`update_deformable_mesh`)
+/// without incrementing `EngineAssetStore::topology_generation()`.
+const POOL_QUADS: usize = 256;
+
+/// Pre-allocated deformable mesh + material pool slots so newly triggered
+/// anomaly, campfire, and combat particle `SpriteLook`s reuse existing GPU
+/// `BLAS`es and material descriptors at zero `topology_generation` cost.
+const PARTICLE_SLOTS: usize = 8;
+
+/// Atlas tile cap reserved for pre-warmed `textures/pfx/*.ntex` uploads so
+/// `PbrAtlasPacker` leaves generous room for UI atlases and HUD/NPC textures.
+const PARTICLE_TEXTURE_CAP: usize = 430;
+
+fn build_pool_mesh() -> RuntimeMeshAsset {
+    let v_count = POOL_QUADS * 4;
+    let positions = vec![[0.0, -10_000.0, 0.0]; v_count];
+    let normals = vec![[0.0, 1.0, 0.0]; v_count];
+    let mut uvs = Vec::with_capacity(v_count);
+    for _ in 0..POOL_QUADS {
+        uvs.extend_from_slice(&[[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]]);
+    }
+    let indices = quad_indices(POOL_QUADS);
+    RuntimeMeshAsset {
+        positions,
+        normals,
+        uvs,
+        indices,
+        deformable: true,
+    }
 }
 
-impl LookBatch {
-    fn new() -> Self {
+struct ParticlePoolSlot {
+    mesh_id: u32,
+    material_slot: u32,
+    entity: Option<Entity>,
+    assigned_look: Option<SpriteLook>,
+    refit_accum_s: f32,
+}
+
+impl ParticlePoolSlot {
+    fn alloc(ctx: &mut EngineContext) -> Self {
+        let mesh_id = ctx.assets.register_mesh(build_pool_mesh());
+        let material_slot = ctx.assets.register_material(RuntimeMaterialDesc {
+            alpha_cutoff: 0.0,
+            roughness: 1.0,
+            ..RuntimeMaterialDesc::default()
+        });
         Self {
-            batch: SpriteBatch::default(),
-            mesh_id: None,
-            material_slot: None,
+            mesh_id,
+            material_slot,
             entity: None,
-            texture_id: None,
+            assigned_look: None,
+            refit_accum_s: 1.0,
         }
     }
 
@@ -122,15 +160,28 @@ impl LookBatch {
             r.visible = false;
         }
     }
+}
 
-    fn despawn(&mut self, ctx: &mut EngineContext) {
-        if let Some(ent) = self.entity.take() {
-            ctx.world.despawn(ent);
+fn collect_pfx_ntex_files(dir: &Path, out: &mut Vec<PathBuf>) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    let mut subdirs = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            subdirs.push(path);
+        } else if path
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("ntex"))
+        {
+            out.push(path);
         }
-        self.mesh_id = None;
-        self.material_slot = None;
-        self.texture_id = None;
-        self.batch.clear();
+    }
+    subdirs.sort();
+    for sub in subdirs {
+        collect_pfx_ntex_files(&sub, out);
     }
 }
 
@@ -161,10 +212,14 @@ fn load_particle_texture(
             .join(format!("{texture_key}.ntex"))
     };
     let bytes = std::fs::read(path).ok()?;
-    let decoded = textures::decode_ntex_to_rgba8(&bytes, textures::MAX_SCENE_TEXTURE_SIDE)?;
-    Some(
-        ctx.assets
-            .register_rgba8_texture(decoded.width, decoded.height, decoded.rgba8),
+    let decoded =
+        textures::decode_ntex_srgb_to_linear_rgba8(&bytes, textures::MAX_SCENE_TEXTURE_SIDE)?;
+    textures::register_texture_capped(
+        &mut ctx.assets,
+        decoded.width,
+        decoded.height,
+        decoded.rgba8,
+        995,
     )
 }
 
@@ -233,6 +288,30 @@ fn material_for_batch(
     }
 }
 
+fn prewarmed_particle_material(tex_id: Option<u32>, additive: bool) -> RuntimeMaterialDesc {
+    if additive {
+        RuntimeMaterialDesc {
+            base_color: [1.0, 0.92, 0.80, 0.72],
+            emissive: [1.10, 0.95, 0.78],
+            metallic: 0.0,
+            roughness: 1.0,
+            alpha_cutoff: 0.0,
+            albedo_texture: tex_id,
+            ..RuntimeMaterialDesc::default()
+        }
+    } else {
+        RuntimeMaterialDesc {
+            base_color: [0.85, 0.85, 0.85, 0.78],
+            emissive: [0.06, 0.06, 0.06],
+            metallic: 0.0,
+            roughness: 1.0,
+            alpha_cutoff: 0.0,
+            albedo_texture: tex_id,
+            ..RuntimeMaterialDesc::default()
+        }
+    }
+}
+
 /// Manages all active particle emitters (`level.ps_static`, anomalies, scripts,
 /// weapon shots, bullet impacts, physics debris) and their batched sprite draws
 /// on an active level.
@@ -240,7 +319,11 @@ fn material_for_batch(
 pub struct LevelParticles {
     pending: Vec<PlayParticles>,
     emitters: Vec<ActiveParticleEmitter>,
-    batches: HashMap<SpriteLook, LookBatch>,
+    batches: HashMap<SpriteLook, SpriteBatch>,
+    slots: Vec<ParticlePoolSlot>,
+    textures: HashMap<String, Option<u32>>,
+    materials_by_tex: HashMap<(Option<u32>, bool), u32>,
+    warmed_up: bool,
 }
 
 impl LevelParticles {
@@ -251,14 +334,90 @@ impl LevelParticles {
 
     #[must_use]
     pub fn live_quad_count(&self) -> usize {
-        self.batches.values().map(|b| b.batch.quad_count()).sum()
+        self.batches.values().map(SpriteBatch::quad_count).sum()
+    }
+
+    fn ensure_material_pair(&mut self, tex_id: Option<u32>, ctx: &mut EngineContext) {
+        for additive in [false, true] {
+            self.materials_by_tex
+                .entry((tex_id, additive))
+                .or_insert_with(|| {
+                    ctx.assets
+                        .register_material(prewarmed_particle_material(tex_id, additive))
+                });
+        }
+    }
+
+    /// Pre-allocates the fixed deformable sprite pool (`PARTICLE_SLOTS`) and
+    /// pre-uploads `textures/pfx/*.ntex` + immutable `(tex_id, additive)`
+    /// materials during level load so particle rendering never calls
+    /// `update_material` or bumps `EngineAssetStore::topology_generation`.
+    pub fn warm_up(&mut self, game_dir: &Path, ctx: &mut EngineContext) {
+        self.ensure_material_pair(None, ctx);
+        let pfx_root = game_dir.join("textures").join("pfx");
+        let mut pfx_files = Vec::new();
+        collect_pfx_ntex_files(&pfx_root, &mut pfx_files);
+        pfx_files.sort();
+
+        for path in pfx_files {
+            if ctx.assets.texture_count() >= PARTICLE_TEXTURE_CAP {
+                break;
+            }
+            let Ok(rel) = path.strip_prefix(game_dir) else {
+                continue;
+            };
+            let rel_str = rel
+                .to_string_lossy()
+                .replace('\\', "/")
+                .to_ascii_lowercase();
+            let Some(key) = rel_str.strip_suffix(".ntex") else {
+                continue;
+            };
+            if key.contains("distort") || self.textures.contains_key(key) {
+                continue;
+            }
+            let id = std::fs::read(&path)
+                .ok()
+                .and_then(|bytes| {
+                    textures::decode_ntex_srgb_to_linear_rgba8(
+                        &bytes,
+                        textures::MAX_SCENE_TEXTURE_SIDE,
+                    )
+                })
+                .and_then(|decoded| {
+                    textures::register_texture_capped(
+                        &mut ctx.assets,
+                        decoded.width,
+                        decoded.height,
+                        decoded.rgba8,
+                        PARTICLE_TEXTURE_CAP,
+                    )
+                });
+            if id.is_some() {
+                self.ensure_material_pair(id, ctx);
+            }
+            if let Some(short) = key.strip_prefix("textures/") {
+                self.textures.insert(short.to_owned(), id);
+            }
+            self.textures.insert(key.to_owned(), id);
+        }
+
+        while self.slots.len() < PARTICLE_SLOTS {
+            self.slots.push(ParticlePoolSlot::alloc(ctx));
+        }
+        self.warmed_up = true;
     }
 
     pub fn clear(&mut self, ctx: &mut EngineContext) {
         self.pending.clear();
         self.emitters.clear();
-        for (_, mut batch) in self.batches.drain() {
-            batch.despawn(ctx);
+        self.batches.clear();
+        for slot in &mut self.slots {
+            if let Some(ent) = slot.entity.take() {
+                ctx.world.despawn(ent);
+            }
+            slot.assigned_look = None;
+            slot.refit_accum_s = 1.0;
         }
     }
 
@@ -471,14 +630,14 @@ impl LevelParticles {
 
         let show = shell.settings.is_on("noolith.Particles");
         if !show {
-            for batch in self.batches.values() {
-                batch.hide(ctx);
+            for slot in &self.slots {
+                slot.hide(ctx);
             }
             return;
         }
 
         for batch in self.batches.values_mut() {
-            batch.batch.clear();
+            batch.clear();
         }
 
         let max_dist = shell.settings.get("noolith.ParticleDistance").max(5.0);
@@ -494,8 +653,11 @@ impl LevelParticles {
                 continue;
             }
             let started_now = std::mem::replace(&mut em.just_started, false);
-            let near = (em.transform.position - cam_eye).length_sq() <= max_dist_sq;
-            if !near {
+            let to_em = em.transform.position - cam_eye;
+            let dist_sq = to_em.length_sq();
+            let near =
+                dist_sq <= max_dist_sq && (dist_sq <= 64.0 || to_em.dot(cam_tf.forward()) > -2.5);
+            if !near && em.script_handle.is_none() {
                 continue;
             }
 
@@ -548,6 +710,9 @@ impl LevelParticles {
                 }
             }
 
+            if !near {
+                continue;
+            }
             let batches = &mut self.batches;
             em.player.for_each_effect(&mut |effect, _item_idx| {
                 if effect.particles().is_empty() {
@@ -556,10 +721,12 @@ impl LevelParticles {
                 let Some(look) = sprite_look(effect.def()) else {
                     return;
                 };
-                let entry = batches.entry(look).or_insert_with(LookBatch::new);
-                entry
-                    .batch
-                    .append_effect(effect, cam_right_xray, cam_up_xray, cam_fwd_xray);
+                batches.entry(look).or_default().append_effect(
+                    effect,
+                    cam_right_xray,
+                    cam_up_xray,
+                    cam_fwd_xray,
+                );
             });
         }
 
@@ -576,65 +743,121 @@ impl LevelParticles {
             }
         };
 
-        let tick = ctx.world.tick;
-        for (look, lb) in &mut self.batches {
-            if lb.batch.is_empty() {
-                lb.hide(ctx);
-                continue;
+        let mut active_looks: Vec<SpriteLook> = self
+            .batches
+            .iter()
+            .filter(|(_, b)| !b.is_empty())
+            .map(|(look, _)| look.clone())
+            .collect();
+        active_looks.sort_by(|a, b| {
+            let qa = self.batches.get(a).map_or(0, SpriteBatch::quad_count);
+            let qb = self.batches.get(b).map_or(0, SpriteBatch::quad_count);
+            qb.cmp(&qa)
+                .then_with(|| a.texture_key.cmp(&b.texture_key))
+                .then_with(|| a.additive.cmp(&b.additive))
+                .then_with(|| a.use_alpha.cmp(&b.use_alpha))
+        });
+        active_looks.truncate(PARTICLE_SLOTS);
+
+        while !self.warmed_up && self.slots.len() < active_looks.len() {
+            self.slots.push(ParticlePoolSlot::alloc(ctx));
+        }
+
+        let slot_count = self.slots.len();
+        let mut slot_used = vec![false; slot_count];
+        let mut unassigned = Vec::new();
+        let mut assignments: Vec<(usize, SpriteLook)> = Vec::with_capacity(active_looks.len());
+
+        for look in active_looks {
+            if let Some(pos) = (0..slot_count)
+                .find(|&i| !slot_used[i] && self.slots[i].assigned_look.as_ref() == Some(&look))
+            {
+                slot_used[pos] = true;
+                assignments.push((pos, look));
+            } else {
+                unassigned.push(look);
             }
-            let quad_count = lb.batch.quad_count();
-            let positions: Vec<[f32; 3]> = lb
-                .batch
-                .positions
-                .iter()
-                .map(|&p| {
+        }
+        for look in unassigned {
+            if let Some(pos) = (0..slot_count).find(|&i| !slot_used[i]) {
+                slot_used[pos] = true;
+                assignments.push((pos, look));
+            }
+        }
+
+        for (i, used) in slot_used.iter().copied().enumerate() {
+            if !used {
+                self.slots[i].hide(ctx);
+            }
+        }
+
+        let tick = ctx.world.tick;
+        let pool_verts = POOL_QUADS * 4;
+        let mut refits_this_frame = 0usize;
+
+        for (slot_idx, look) in assignments {
+            let Some(batch) = self.batches.get(&look) else {
+                continue;
+            };
+            let norm_key = look.texture_key.replace('\\', "/").to_ascii_lowercase();
+            let tex_id = if self.warmed_up {
+                self.textures.get(&norm_key).copied().flatten()
+            } else if let Some(&cached) = self.textures.get(&norm_key) {
+                cached
+            } else {
+                let loaded = load_particle_texture(game_dir, &norm_key, ctx);
+                self.textures.insert(norm_key, loaded);
+                loaded
+            };
+
+            let mat_slot = if let Some(&pre) = self.materials_by_tex.get(&(tex_id, look.additive)) {
+                pre
+            } else if self.warmed_up {
+                self.materials_by_tex
+                    .get(&(None, look.additive))
+                    .copied()
+                    .unwrap_or(self.slots[slot_idx].material_slot)
+            } else {
+                let mat_desc = material_for_batch(&look, tex_id, &batch.colors);
+                ctx.assets
+                    .update_material(self.slots[slot_idx].material_slot, mat_desc);
+                self.slots[slot_idx].material_slot
+            };
+
+            let slot = &mut self.slots[slot_idx];
+            slot.refit_accum_s += dt;
+            let was_hidden = slot
+                .entity
+                .and_then(|ent| ctx.world.renderables.get(ent))
+                .is_none_or(|r| !r.visible);
+            let look_changed = slot.assigned_look.as_ref() != Some(&look);
+            let need_refit = look_changed
+                || was_hidden
+                || (slot.refit_accum_s >= 0.033 && refits_this_frame < 4);
+
+            if need_refit {
+                let drawn_quads = batch.quad_count().min(POOL_QUADS);
+                let drawn_verts = drawn_quads * 4;
+                let mut positions = Vec::with_capacity(pool_verts);
+                for &p in &batch.positions[..drawn_verts] {
                     let m = space::from_xray_position(p);
-                    [m.x, m.y, m.z]
-                })
-                .collect();
-            let normals = vec![normal; positions.len()];
-            let uvs = lb.batch.uvs.clone();
-            let indices = quad_indices(quad_count);
+                    positions.push([m.x, m.y, m.z]);
+                }
+                positions.resize(pool_verts, [0.0, -10_000.0, 0.0]);
+                let normals = vec![normal; pool_verts];
+                ctx.assets
+                    .update_deformable_mesh(slot.mesh_id, positions, normals);
+                slot.refit_accum_s = 0.0;
+                slot.assigned_look = Some(look.clone());
+                if !look_changed && !was_hidden {
+                    refits_this_frame += 1;
+                }
+            }
 
-            let mesh_asset = RuntimeMeshAsset {
-                positions,
-                normals,
-                uvs,
-                indices,
-                deformable: false,
-            };
-            let mesh_id = match lb.mesh_id {
-                Some(id) => {
-                    ctx.assets.insert_mesh(id, mesh_asset);
-                    id
-                }
-                None => {
-                    let id = ctx.assets.register_mesh(mesh_asset);
-                    lb.mesh_id = Some(id);
-                    id
-                }
-            };
-
-            let tex_id = *lb
-                .texture_id
-                .get_or_insert_with(|| load_particle_texture(game_dir, &look.texture_key, ctx));
-            let mat_desc = material_for_batch(look, tex_id, &lb.batch.colors);
-            let mat_slot = match lb.material_slot {
-                Some(slot) => {
-                    ctx.assets.update_material(slot, mat_desc);
-                    slot
-                }
-                None => {
-                    let slot = ctx.assets.register_material(mat_desc);
-                    lb.material_slot = Some(slot);
-                    slot
-                }
-            };
-
-            match lb.entity {
+            match slot.entity {
                 Some(ent) => {
                     if let Some(r) = ctx.world.renderables.get_mut_tracked(ent, tick) {
-                        r.meshlet_asset_id = mesh_id;
+                        r.meshlet_asset_id = slot.mesh_id;
                         r.material_slot = mat_slot;
                         r.visible = true;
                     }
@@ -647,7 +870,7 @@ impl LevelParticles {
                     ctx.world.renderables.insert_tracked(
                         ent,
                         Renderable {
-                            meshlet_asset_id: mesh_id,
+                            meshlet_asset_id: slot.mesh_id,
                             material_slot: mat_slot,
                             cast_shadows: false,
                             visible: true,
@@ -655,7 +878,7 @@ impl LevelParticles {
                         },
                         tick,
                     );
-                    lb.entity = Some(ent);
+                    slot.entity = Some(ent);
                 }
             }
         }

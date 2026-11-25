@@ -7,7 +7,7 @@ use std::path::Path;
 use std::rc::Rc;
 
 use monorok::EngineContext;
-use monorok::core::Vec3;
+use monorok::core::{Mat4, Vec3};
 use monorok::ecs::{Entity, PointLight, Transform};
 use noolith_data::game::items::DETECTOR_SLOT;
 use noolith_data::game::player_hud::{HudItemDesc, HudMeasures, PlayerHud};
@@ -191,20 +191,77 @@ pub struct HandsState {
     arms: Option<AnimatedInstance>,
     item: Option<AnimatedInstance>,
     anchor_bone: Option<usize>,
-    item_root_world: Transform,
+    item_local_prefix: Mat4,
     secondary_loaded: Option<String>,
     secondary_arms: Option<AnimatedInstance>,
     secondary_item: Option<AnimatedInstance>,
     secondary_anchor: Option<usize>,
-    secondary_root_world: Transform,
+    secondary_local_prefix: Mat4,
     secondary_desc: Option<HudItemDesc>,
     hidden: Vec<usize>,
     random: u32,
+    skin_accum_s: f32,
+    sec_skin_accum_s: f32,
+    last_aim_pos: [f32; 3],
     flash_light: Option<(Entity, f32)>,
     detector_light: Option<(Entity, f32)>,
 }
 
 impl HandsState {
+    /// Pre-loads `[actor_hud]` hands and all HUD models carried in the actor's
+    /// inventory during level load so equipping weapons or detectors in-game
+    /// never triggers mid-play texture/material `topology_generation` stalls.
+    pub fn warm_up(
+        &mut self,
+        game_dir: &Path,
+        shell: &Shell,
+        player_game: &PlayerGame,
+        runtime_models: &mut RuntimeModels,
+        ctx: &mut EngineContext,
+    ) {
+        let settings = draw_settings(shell);
+        let mut hud = player_game.hud().borrow_mut();
+        if !hud.hands_visual().is_empty() {
+            let hands_name = hud.hands_visual().to_owned();
+            if let Some(rm) = runtime_models.get(game_dir, &hands_name, "hands model", ctx) {
+                let _ = rm.materials_for(&settings, ctx);
+            }
+        }
+        let mut sections: Vec<String> = Vec::new();
+        if let Some(cur) = hud.current() {
+            sections.push(cur.visual.clone());
+        }
+        let mut item_sections: Vec<String> = Vec::new();
+        if let Some(actor) = player_game.actor() {
+            let a = actor.borrow();
+            for slot_idx in 0..=12 {
+                if let Some(it) = a.inventory.item_from_slot(slot_idx) {
+                    item_sections.push(it.borrow().section.clone());
+                }
+            }
+            for it in a.inventory.all() {
+                let sec = it.borrow().section.clone();
+                if item_sections.len() < 24 && !item_sections.contains(&sec) {
+                    item_sections.push(sec);
+                }
+            }
+        }
+        for sec in item_sections {
+            if let Some(desc) = hud.describe_item(&sec)
+                && !desc.visual.is_empty()
+                && !sections.contains(&desc.visual)
+            {
+                sections.push(desc.visual.clone());
+            }
+        }
+        drop(hud);
+        for vis in sections {
+            if let Some(rm) = runtime_models.get(game_dir, &vis, "hud model", ctx) {
+                let _ = rm.materials_for(&settings, ctx);
+            }
+        }
+    }
+
     pub fn clear(&mut self, ctx: &mut EngineContext) {
         self.hide(ctx);
         if let Some((ent, _)) = self.flash_light.take() {
@@ -245,7 +302,7 @@ impl HandsState {
         desc: &HudItemDesc,
         gl_barrel: bool,
         item_inst: Option<&AnimatedInstance>,
-        item_root: &Transform,
+        item_local_prefix: &Mat4,
         cam_tf: &Transform,
     ) -> Vec3 {
         let (bone_name, point) = if gl_barrel && !desc.fire_bone2.is_empty() {
@@ -255,8 +312,12 @@ impl HandsState {
         };
         let on_model = item_inst
             .filter(|_| !bone_name.is_empty())
-            .and_then(|inst| inst.bone_world_transform(item_root, bone_name))
-            .map(|btf| space::transform_point(&btf, space::from_xray_position(point)));
+            .and_then(|inst| inst.bone_model_transform(bone_name))
+            .map(|btf| {
+                let p_model = space::transform_point(&btf, space::from_xray_position(point));
+                let p_cam = item_local_prefix.transform_point3(p_model);
+                space::transform_point(cam_tf, p_cam)
+            });
         match on_model {
             Some(drawn) => cam_tf.position + (drawn - cam_tf.position) / HANDS_NEAR,
             None => cam_tf.position + cam_tf.forward() * BARREL_FALLBACK,
@@ -311,11 +372,11 @@ impl HandsState {
         let aspect = (viewport.0.max(1) as f32) / (viewport.1.max(1) as f32);
         let wide = aspect > WIDE_SCREEN;
         let hud_scale = rules::hud_scale(vert_fov_deg.to_radians().max(0.1));
-        let view_root = Transform {
-            position: cam_tf.position,
-            rotation: cam_tf.rotation,
-            scale: Vec3::new(hud_scale, hud_scale, 1.0) * HANDS_NEAR,
-        };
+        let hud_proj_scale = Mat4::from_scale_rotation_translation(
+            Vec3::new(hud_scale, hud_scale, 1.0) * HANDS_NEAR,
+            monorok::core::Quat::IDENTITY,
+            Vec3::ZERO,
+        );
 
         let mut hud = player_game.hud().borrow_mut();
         let current: Option<Rc<HudItemDesc>> = hud.current().filter(|_| hud.visible()).cloned();
@@ -333,8 +394,14 @@ impl HandsState {
         };
 
         let (mut in_view, on_anchor) = placing(&hud.measures(wide), current.monolithic);
+        let mut aim_moving = false;
         if !current.monolithic {
             let (aim_pos, aim_rot) = hud.aim_offset(wide);
+            let da = (aim_pos[0] - self.last_aim_pos[0]).abs()
+                + (aim_pos[1] - self.last_aim_pos[1]).abs()
+                + (aim_pos[2] - self.last_aim_pos[2]).abs();
+            aim_moving = da > 1e-4;
+            self.last_aim_pos = aim_pos;
             in_view = space::xray_aim_offset(aim_pos, aim_rot).mul_transform(&in_view);
         }
         let sway_dt = if paused { 0.0 } else { dt };
@@ -379,7 +446,7 @@ impl HandsState {
             self.hidden =
                 hidden_bones(player_game, &current, &item_rm.scene.skeleton).unwrap_or_default();
 
-            let arms_world = view_root.mul_transform(&in_view);
+            let arms_prefix = hud_proj_scale * in_view.to_matrix();
             match (arms_rm, arms_anim) {
                 (Some(arms_model), Some(arms_animator)) => {
                     let anchor = usize::try_from(current.attach_place)
@@ -402,48 +469,53 @@ impl HandsState {
                             }
                             found
                         });
-                    let arms_inst = spawn_hud_instance(
+                    let mut arms_inst = spawn_hud_instance(
                         &arms_model,
                         arms_animator,
-                        arms_world,
+                        *cam_tf,
                         false,
                         &[],
                         &settings,
                         ctx,
                     );
-                    let holder_world = anchor
+                    arms_inst.refresh_pose_with_prefix(cam_tf, &arms_prefix, ctx);
+                    let holder_local = anchor
                         .and_then(|idx| arms_inst.model_bones.get(idx).copied())
-                        .map_or(arms_world, |b| arms_world.mul_transform(&b));
-                    let item_world = holder_world.mul_transform(&on_anchor);
-                    let item_inst = spawn_hud_instance(
+                        .map_or(in_view, |b| in_view.mul_transform(&b));
+                    let item_local = holder_local.mul_transform(&on_anchor);
+                    let item_prefix = hud_proj_scale * item_local.to_matrix();
+                    let mut item_inst = spawn_hud_instance(
                         &item_rm,
                         item_anim,
-                        item_world,
+                        *cam_tf,
                         true,
                         &self.hidden,
                         &settings,
                         ctx,
                     );
+                    item_inst.refresh_pose_with_prefix(cam_tf, &item_prefix, ctx);
                     self.anchor_bone = anchor;
                     self.arms = Some(arms_inst);
                     self.item = Some(item_inst);
-                    self.item_root_world = item_world;
+                    self.item_local_prefix = item_prefix;
                 }
                 _ => {
-                    let item_inst = spawn_hud_instance(
+                    let mut item_inst = spawn_hud_instance(
                         &item_rm,
                         item_anim,
-                        arms_world,
+                        *cam_tf,
                         false,
                         &self.hidden,
                         &settings,
                         ctx,
                     );
+                    item_inst.refresh_pose_with_prefix(cam_tf, &arms_prefix, ctx);
                     self.item = Some(item_inst);
-                    self.item_root_world = arms_world;
+                    self.item_local_prefix = arms_prefix;
                 }
             }
             self.showing = true;
+            self.skin_accum_s = 0.0;
         } else if !self.showing {
             if self.played != Some(hud.motion_serial()) {
                 self.played = Some(hud.motion_serial());
@@ -451,6 +523,7 @@ impl HandsState {
             }
             return bursts;
         } else {
+            let mut force_skin = self.wide != wide;
             self.wide = wide;
             if let Some(ref mut item_inst) = self.item
                 && let Some(new_hidden) =
@@ -459,6 +532,7 @@ impl HandsState {
             {
                 item_inst.set_hidden(new_hidden.clone());
                 self.hidden = new_hidden;
+                force_skin = true;
             }
             if self.played != Some(hud.motion_serial()) {
                 let serial = hud.motion_serial();
@@ -475,8 +549,14 @@ impl HandsState {
                     _ => {}
                 }
                 self.played = Some(serial);
+                force_skin = true;
+            }
+            if force_skin {
+                self.skin_accum_s = 1.0;
             }
         }
+
+        let active_action = !hud.motion_loops() || aim_moving || weapon_frame.shot;
 
         // Secondary left-hand detector alongside a one-handed weapon/bolt.
         self.sync_secondary_detector(
@@ -486,7 +566,8 @@ impl HandsState {
             &mut hud,
             &current,
             wide,
-            &view_root,
+            cam_tf,
+            &hud_proj_scale,
             paused,
             dt,
             runtime_models,
@@ -494,35 +575,51 @@ impl HandsState {
         );
         drop(hud);
 
-        // Advance primary animations and refresh world poses around `view_root`.
+        // Keep HUD `Transform`s locked to `cam_tf` every frame (`0` GPU stall),
+        // while throttling synchronous CPU skinning + `refit_deformable_blas`.
         let anim_dt = if paused { 0.0 } else { dt };
-        let arms_world = view_root.mul_transform(&in_view);
+        self.skin_accum_s += anim_dt;
+        let skin_interval = if active_action { 0.022 } else { 0.033 };
+        let do_skin = !paused && self.skin_accum_s >= skin_interval;
+        if do_skin {
+            self.skin_accum_s = 0.0;
+        }
+
+        let arms_prefix = hud_proj_scale * in_view.to_matrix();
         if let Some(ref mut arms_inst) = self.arms {
             if anim_dt > 0.0 {
                 arms_inst.animator.update(anim_dt);
             }
-            arms_inst.refresh_pose_at(&arms_world, ctx);
+            if do_skin {
+                arms_inst.refresh_pose_with_prefix(cam_tf, &arms_prefix, ctx);
+            } else {
+                arms_inst.sync_transforms_only(cam_tf, ctx);
+            }
         }
-        let holder_world = match (&self.arms, self.anchor_bone) {
+        let holder_local = match (&self.arms, self.anchor_bone) {
             (Some(arms_inst), Some(bone_idx)) => arms_inst
                 .model_bones
                 .get(bone_idx)
                 .copied()
-                .map_or(arms_world, |b| arms_world.mul_transform(&b)),
-            _ => arms_world,
+                .map_or(in_view, |b| in_view.mul_transform(&b)),
+            _ => in_view,
         };
-        let item_world = if self.arms.is_some() {
-            holder_world.mul_transform(&on_anchor)
+        let item_prefix = if self.arms.is_some() {
+            hud_proj_scale * holder_local.mul_transform(&on_anchor).to_matrix()
         } else {
-            arms_world
+            arms_prefix
         };
         if let Some(ref mut item_inst) = self.item {
             if anim_dt > 0.0 {
                 item_inst.animator.update(anim_dt);
             }
-            item_inst.refresh_pose_at(&item_world, ctx);
+            if do_skin {
+                item_inst.refresh_pose_with_prefix(cam_tf, &item_prefix, ctx);
+            } else {
+                item_inst.sync_transforms_only(cam_tf, ctx);
+            }
         }
-        self.item_root_world = item_world;
+        self.item_local_prefix = item_prefix;
 
         // Detector LED flash & weapon shot particles + muzzle `PointLight`.
         if !paused && weapon_frame.detector_flash > 0.0 {
@@ -530,14 +627,18 @@ impl HandsState {
             let det_pair = hud_ref
                 .current()
                 .filter(|c| c.attach_place == 1)
-                .map(|c| (c.as_ref(), self.item.as_ref(), &self.item_root_world))
+                .map(|c| (c.as_ref(), self.item.as_ref(), &self.item_local_prefix))
                 .or_else(|| {
-                    self.secondary_desc
-                        .as_ref()
-                        .map(|c| (c, self.secondary_item.as_ref(), &self.secondary_root_world))
+                    self.secondary_desc.as_ref().map(|c| {
+                        (
+                            c,
+                            self.secondary_item.as_ref(),
+                            &self.secondary_local_prefix,
+                        )
+                    })
                 });
-            if let Some((det_desc, det_inst, det_root)) = det_pair {
-                let det_at = Self::fire_point_world(det_desc, false, det_inst, det_root, cam_tf);
+            if let Some((det_desc, det_inst, det_prefix)) = det_pair {
+                let det_at = Self::fire_point_world(det_desc, false, det_inst, det_prefix, cam_tf);
                 if let Some((old, _)) = self.detector_light.take() {
                     ctx.world.despawn(old);
                 }
@@ -561,7 +662,7 @@ impl HandsState {
                 &current,
                 weapon_frame.gl_shot,
                 self.item.as_ref(),
-                &self.item_root_world,
+                &self.item_local_prefix,
                 cam_tf,
             );
             let fwd_tf = space::transform_looking_to(muzzle, cam_tf.forward(), cam_tf.up());
@@ -578,11 +679,14 @@ impl HandsState {
                 && let Some(drawn) = self
                     .item
                     .as_ref()
-                    .and_then(|inst| {
-                        inst.bone_world_transform(&self.item_root_world, &current.shell_bone)
-                    })
+                    .and_then(|inst| inst.bone_model_transform(&current.shell_bone))
                     .map(|btf| {
-                        space::transform_point(&btf, space::from_xray_position(current.shell_point))
+                        let p_model = space::transform_point(
+                            &btf,
+                            space::from_xray_position(current.shell_point),
+                        );
+                        let p_cam = self.item_local_prefix.transform_point3(p_model);
+                        space::transform_point(cam_tf, p_cam)
                     })
             {
                 let shell_at = cam_tf.position + (drawn - cam_tf.position) / HANDS_NEAR;
@@ -637,7 +741,8 @@ impl HandsState {
         hud: &mut PlayerHud,
         current: &HudItemDesc,
         wide: bool,
-        view_root: &Transform,
+        cam_tf: &Transform,
+        hud_proj_scale: &Mat4,
         paused: bool,
         dt: f32,
         runtime_models: &mut RuntimeModels,
@@ -668,7 +773,7 @@ impl HandsState {
         };
 
         let (sec_in_view, sec_on_anchor) = placing(&det_desc.measures[usize::from(wide)], false);
-        let sec_arms_world = view_root.mul_transform(&sec_in_view);
+        let sec_arms_prefix = *hud_proj_scale * sec_in_view.to_matrix();
 
         if self.secondary_loaded.as_deref() != Some(det_desc.section.as_str()) {
             self.hide_secondary(ctx);
@@ -712,57 +817,76 @@ impl HandsState {
                         .position(|name| *name == low)
                 });
             let hide_right = arm_bones(&arms_rm.scene.skeleton, false);
-            let sec_arms_inst = spawn_hud_instance(
+            let mut sec_arms_inst = spawn_hud_instance(
                 &arms_rm,
                 arms_anim,
-                sec_arms_world,
+                *cam_tf,
                 false,
                 &hide_right,
                 settings,
                 ctx,
             );
-            let sec_holder = anchor
+            sec_arms_inst.refresh_pose_with_prefix(cam_tf, &sec_arms_prefix, ctx);
+            let sec_holder_local = anchor
                 .and_then(|idx| sec_arms_inst.model_bones.get(idx).copied())
-                .map_or(sec_arms_world, |b| sec_arms_world.mul_transform(&b));
-            let sec_item_world = sec_holder.mul_transform(&sec_on_anchor);
-            let sec_item_inst =
-                spawn_hud_instance(&det_rm, det_anim, sec_item_world, true, &[], settings, ctx);
+                .map_or(sec_in_view, |b| sec_in_view.mul_transform(&b));
+            let sec_item_prefix =
+                *hud_proj_scale * sec_holder_local.mul_transform(&sec_on_anchor).to_matrix();
+            let mut sec_item_inst =
+                spawn_hud_instance(&det_rm, det_anim, *cam_tf, true, &[], settings, ctx);
+            sec_item_inst.refresh_pose_with_prefix(cam_tf, &sec_item_prefix, ctx);
             self.secondary_loaded = Some(det_desc.section.clone());
             self.secondary_anchor = anchor;
             self.secondary_arms = Some(sec_arms_inst);
             self.secondary_item = Some(sec_item_inst);
-            self.secondary_root_world = sec_item_world;
+            self.secondary_local_prefix = sec_item_prefix;
+            self.sec_skin_accum_s = 0.0;
             self.secondary_desc = Some((*det_desc).clone());
         } else {
             let anim_dt = if paused { 0.0 } else { dt };
+            self.sec_skin_accum_s += anim_dt;
+            let do_sec_skin = !paused && self.sec_skin_accum_s >= 0.04;
+            if do_sec_skin {
+                self.sec_skin_accum_s = 0.0;
+            }
             if let Some(ref mut sa) = self.secondary_arms {
                 if anim_dt > 0.0 {
                     sa.animator.update(anim_dt);
                 }
-                sa.refresh_pose_at(&sec_arms_world, ctx);
+                if do_sec_skin {
+                    sa.refresh_pose_with_prefix(cam_tf, &sec_arms_prefix, ctx);
+                } else {
+                    sa.sync_transforms_only(cam_tf, ctx);
+                }
             }
-            let sec_holder = match (&self.secondary_arms, self.secondary_anchor) {
+            let sec_holder_local = match (&self.secondary_arms, self.secondary_anchor) {
                 (Some(sa), Some(idx)) => sa
                     .model_bones
                     .get(idx)
                     .copied()
-                    .map_or(sec_arms_world, |b| sec_arms_world.mul_transform(&b)),
-                _ => sec_arms_world,
+                    .map_or(sec_in_view, |b| sec_in_view.mul_transform(&b)),
+                _ => sec_in_view,
             };
-            let sec_item_world = sec_holder.mul_transform(&sec_on_anchor);
+            let sec_item_prefix =
+                *hud_proj_scale * sec_holder_local.mul_transform(&sec_on_anchor).to_matrix();
             if let Some(ref mut si) = self.secondary_item {
                 if anim_dt > 0.0 {
                     si.animator.update(anim_dt);
                 }
-                si.refresh_pose_at(&sec_item_world, ctx);
+                if do_sec_skin {
+                    si.refresh_pose_with_prefix(cam_tf, &sec_item_prefix, ctx);
+                } else {
+                    si.sync_transforms_only(cam_tf, ctx);
+                }
             }
-            self.secondary_root_world = sec_item_world;
+            self.secondary_local_prefix = sec_item_prefix;
         }
 
         if let Some(ref mut primary_arms) = self.arms {
             let hide_left = arm_bones(primary_arms.animator.skeleton(), true);
             if primary_arms.hidden != hide_left {
                 primary_arms.set_hidden(hide_left);
+                self.skin_accum_s = 1.0;
             }
         }
     }

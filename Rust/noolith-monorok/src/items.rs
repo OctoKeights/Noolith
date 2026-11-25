@@ -64,6 +64,8 @@ impl LyingItemEntry {
 #[derive(Default)]
 pub struct LevelItems {
     pub entries: HashMap<u32, LyingItemEntry>,
+    pending_dropped: Vec<u32>,
+    quiet_frames: u8,
     dropped_physics: Option<Option<Arc<PhysicsLibrary>>>,
     since_sync: f32,
 }
@@ -71,6 +73,8 @@ pub struct LevelItems {
 impl LevelItems {
     pub fn clear(&mut self) {
         self.entries.clear();
+        self.pending_dropped.clear();
+        self.quiet_frames = 0;
         self.dropped_physics = None;
         self.since_sync = 0.0;
     }
@@ -281,6 +285,66 @@ impl LevelItems {
         );
     }
 
+    /// Synchronously spawns any world items dropped by initial script/binder
+    /// setup during level load so they upload into Frame 0's GPU pipeline build.
+    pub fn warm_up_dropped(
+        &mut self,
+        game_dir: &Path,
+        shell: &AppShell,
+        player_game: &Rc<PlayerGame>,
+        physics: &mut LevelPhysics,
+        runtime_models: &mut RuntimeModels,
+        ctx: &mut EngineContext,
+    ) {
+        let mut ids = std::mem::take(&mut self.pending_dropped);
+        ids.extend(player_game.take_dropped());
+        if ids.is_empty() {
+            return;
+        }
+        let ini = player_game.system_ini().clone();
+        let mut to_spawn = Vec::new();
+        for id in ids {
+            if self.entries.contains_key(&id) {
+                continue;
+            }
+            let found = player_game
+                .world()
+                .borrow()
+                .find(id)
+                .map(|it| (it.section.clone(), it.position));
+            let Some((section, pos_xray)) = found else {
+                continue;
+            };
+            let visual = ini
+                .read_string(&section, "visual")
+                .unwrap_or_default()
+                .to_owned();
+            if !visual.is_empty() {
+                let _ = runtime_models.ask(game_dir, &visual, "item model");
+            }
+            to_spawn.push((id, section, visual, space::from_xray_position(pos_xray)));
+        }
+        for (id, section, visual, at) in to_spawn {
+            if self.entries.contains_key(&id) {
+                continue;
+            }
+            self.spawn_world_entry(
+                &ini,
+                id,
+                &section,
+                &visual,
+                at,
+                Vec3::ZERO,
+                game_dir,
+                shell,
+                physics,
+                runtime_models,
+                ctx,
+            );
+        }
+        self.quiet_frames = 0;
+    }
+
     /// Per-frame item update: spawns newly dropped world items, syncs dynamic
     /// positions to `player_game`, evaluates raycast pickup visibility, and
     /// collects items on `kUSE`.
@@ -304,11 +368,43 @@ impl LevelItems {
             return;
         }
 
-        // 1. Spawn any items dropped from the player's inventory or scripts.
+        // 1. Coalesce newly dropped/script-spawned items across multi-frame binder
+        //    waves (`xr_box` / `death_manager` / `alife`) into one GPU upload batch.
         let newly_spawned = player_game.take_dropped();
+        let mut added_unready = false;
         if !newly_spawned.is_empty() {
             let ini = player_game.system_ini().clone();
             for id in newly_spawned {
+                if self.entries.contains_key(&id) || self.pending_dropped.contains(&id) {
+                    continue;
+                }
+                let visual = player_game
+                    .world()
+                    .borrow()
+                    .find(id)
+                    .and_then(|it| ini.read_string(&it.section, "visual"))
+                    .unwrap_or_default()
+                    .to_owned();
+                if !visual.is_empty() && !runtime_models.ask(game_dir, &visual, "item model") {
+                    added_unready = true;
+                }
+                self.pending_dropped.push(id);
+            }
+        }
+
+        if added_unready || runtime_models.has_pending_reads() {
+            self.quiet_frames = 0;
+        } else if !self.pending_dropped.is_empty() {
+            self.quiet_frames = self.quiet_frames.saturating_add(1);
+        }
+
+        if !self.pending_dropped.is_empty()
+            && !runtime_models.has_pending_reads()
+            && self.quiet_frames >= 8
+        {
+            self.quiet_frames = 0;
+            let ini = player_game.system_ini().clone();
+            for id in std::mem::take(&mut self.pending_dropped) {
                 if self.entries.contains_key(&id) {
                     continue;
                 }

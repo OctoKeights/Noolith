@@ -11,6 +11,11 @@ use crate::{AppState, log_info, log_warn};
 /// Seconds a level runs before its frames are timed.
 pub const WARM_UP: f32 = 5.0;
 
+/// Minimum rendered `Playing` frames completed before `WARM_UP` begins so the
+/// one-time GPU `BLAS` / PBR atlas build and initial grass/NPC batch uploads
+/// never consume or skew the timed benchmark window.
+const MIN_WARMUP_FRAMES: u32 = 30;
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Benchmark {
     pub seconds: f32,
@@ -45,7 +50,10 @@ pub fn frame_times(frames: &[f32]) -> Option<FrameTimes> {
 
 #[derive(Debug, Default)]
 pub struct BenchmarkState {
-    since: Option<f32>,
+    warmup_frames: u32,
+    last_gen: u64,
+    stable_frames: u32,
+    settled_elapsed: f32,
     frames: Vec<f32>,
     systems: Vec<f32>,
     reported: bool,
@@ -56,7 +64,7 @@ impl BenchmarkState {
         &mut self,
         benchmark: Benchmark,
         state: AppState,
-        elapsed: f32,
+        _elapsed: f32,
         frame_dt: f32,
         system_secs: f32,
         ctx: &mut EngineContext,
@@ -65,19 +73,34 @@ impl BenchmarkState {
             return;
         }
         if state != AppState::Playing {
-            self.since = None;
+            self.warmup_frames = 0;
+            self.last_gen = 0;
+            self.stable_frames = 0;
+            self.settled_elapsed = 0.0;
             self.frames.clear();
             self.systems.clear();
             return;
         }
-        let since = *self.since.get_or_insert(elapsed);
-        let timed = elapsed - since - WARM_UP;
-        if timed < 0.0 {
+        let cur_gen = ctx.assets.topology_generation();
+        if cur_gen == self.last_gen {
+            self.stable_frames = self.stable_frames.saturating_add(1);
+        } else {
+            self.last_gen = cur_gen;
+            self.stable_frames = 0;
+        }
+        self.warmup_frames = self.warmup_frames.saturating_add(1);
+        if self.warmup_frames <= MIN_WARMUP_FRAMES
+            || (self.settled_elapsed == 0.0 && self.stable_frames < 8)
+        {
+            return;
+        }
+        self.settled_elapsed += frame_dt;
+        if self.settled_elapsed < WARM_UP {
             return;
         }
         self.frames.push(frame_dt);
         self.systems.push(system_secs);
-        if timed < benchmark.seconds {
+        if self.settled_elapsed - WARM_UP < benchmark.seconds {
             return;
         }
         self.reported = true;

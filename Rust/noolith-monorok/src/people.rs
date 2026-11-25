@@ -32,7 +32,7 @@ use crate::scripts::Scripts;
 use crate::shell::Shell as AppShell;
 use crate::{log_debug, log_trace, space};
 
-const MADE_PER_FRAME: usize = 4;
+const MADE_PER_FRAME: usize = 128;
 const FLOOR_ABOVE_M: f32 = 1.0;
 const FLOOR_BELOW_M: f32 = 5.0;
 
@@ -125,6 +125,7 @@ pub struct PeopleState {
     flesh_by_body: HashMap<BodyHandle, Flesh>,
     dying: Vec<Dying>,
     waiting: Vec<ALifeSwitch>,
+    quiet_frames: u32,
     drawn_with: Option<DrawSettings>,
     physics_lib: Option<Option<Arc<PhysicsLibrary>>>,
 }
@@ -246,8 +247,87 @@ impl PeopleState {
         self.flesh_by_body.clear();
         self.dying.clear();
         self.waiting.clear();
+        self.quiet_frames = 0;
         self.drawn_with = None;
         self.physics_lib = None;
+    }
+
+    /// Synchronously spawns all initial online A-Life switches queued during
+    /// level load (`enter_playing`) so NPCs and mutants upload into Frame 0's
+    /// single `VulkanAaaaPipeline` build instead of freezing after fade-in.
+    #[allow(clippy::too_many_arguments)]
+    pub fn warm_up_initial(
+        &mut self,
+        game_dir: &Path,
+        shell: &AppShell,
+        player_game: Option<&PlayerGame>,
+        scripts: &mut Scripts,
+        physics: &mut LevelPhysics,
+        runtime_models: &mut RuntimeModels,
+        ctx: &mut EngineContext,
+    ) {
+        let settings = draw_settings(shell);
+        self.drawn_with = Some(settings);
+        let system_ini = player_game.map(|pg| pg.system_ini().clone());
+
+        let mut initial_switches = Vec::new();
+        while let Some(sw) = scripts.switches.pop_front() {
+            if sw.online {
+                initial_switches.push(sw);
+            }
+        }
+        let eye = ctx.environment.camera_eye;
+        initial_switches.sort_by(|a, b| {
+            let da = (space::from_xray_position(a.position) - eye).length_sq();
+            let db = (space::from_xray_position(b.position) - eye).length_sq();
+            da.total_cmp(&db)
+        });
+        initial_switches.truncate(36);
+        // Kick off worker reads in parallel for the nearest switches only!
+        for sw in &initial_switches {
+            if !sw.visual.is_empty() {
+                let _ = runtime_models.ask(game_dir, &sw.visual, "model");
+            }
+        }
+        let npc_mesh_cap = models::MAX_STORE_MESHES.saturating_sub(models::RESERVED_HUD_MESHES);
+        for sw in initial_switches.into_iter().take(MADE_PER_FRAME) {
+            if self.online.contains_key(&sw.id) {
+                continue;
+            }
+            if ctx.assets.mesh_count() >= npc_mesh_cap {
+                break;
+            }
+            let spawned = self.spawn_creature(
+                &sw,
+                None,
+                game_dir,
+                &settings,
+                system_ini.as_ref(),
+                physics,
+                runtime_models,
+                ctx,
+            );
+            self.online.insert(sw.id, spawned);
+        }
+        if let Some(alife) = scripts.engine.alife() {
+            for pose in alife.online_poses() {
+                if let Some(online) = self.online.get_mut(&pose.id)
+                    && let Some(ref mut inst) = online.walker
+                {
+                    let at = space::from_xray_position([
+                        pose.position.x,
+                        pose.position.y,
+                        pose.position.z,
+                    ]);
+                    let next_tf = placed(at, pose.heading);
+                    online.at = Some(next_tf);
+                    ctx.world
+                        .transforms
+                        .insert_tracked(inst.root_entity, next_tf, ctx.world.tick);
+                    inst.refresh_pose_at(&next_tf, ctx);
+                }
+            }
+        }
     }
 
     #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
@@ -314,6 +394,7 @@ impl PeopleState {
         let place = match dying {
             Some(d) => d.place,
             None => {
+                physics.jolt.rebuild_broadphase();
                 let mut at = space::from_xray_position(switch.position);
                 if let Some(hit) = physics.jolt.cast_ray_filtered(
                     at + Vec3::Y * FLOOR_ABOVE_M,
@@ -335,7 +416,11 @@ impl PeopleState {
             if switch.alive { "" } else { ", dead" }
         );
 
-        if !switch.alive {
+        // Spawn dynamic ragdoll physics shells when a living creature dies right in
+        // front of us (`dying.is_some()`); pre-placed `all.spawn` corpses use their
+        // death animation + static hit sphere below so dozens of distant corpses
+        // don't wake 14-bone compound ragdoll islands across the map.
+        if !switch.alive && dying.is_some() {
             let phys_lib = self
                 .physics_lib
                 .get_or_insert_with(|| PhysicsLibrary::read(game_dir).map(Arc::new))
@@ -430,6 +515,7 @@ impl PeopleState {
             );
             if let Some(b) = physics.jolt.body_mut(handle) {
                 b.layers = CollisionLayers::new(LAYER_SINGLE_PROP, u32::MAX);
+                b.sleeping = true;
             }
             self.flesh_by_body.insert(handle, fl);
             empty.hit_body = Some((handle, y_offset));
@@ -570,37 +656,12 @@ impl PeopleState {
             self.online.insert(dying_entry.id, rebuilt);
         }
 
-        // 3. Process A-Life online/offline switches (up to `MADE_PER_FRAME` per frame).
+        // 3. Process A-Life online/offline switches, kicking off model reads
+        //    only while below `npc_mesh_cap` so distant waves don't churn GPU textures.
         if let Some(sc) = scripts {
-            let mut made = 0usize;
-            let mut idx = 0usize;
-            while idx < self.waiting.len() && made < MADE_PER_FRAME {
-                let ready = self.waiting[idx].visual.is_empty()
-                    || runtime_models.ask(game_dir, &self.waiting[idx].visual, "model");
-                if !ready {
-                    idx += 1;
-                    continue;
-                }
-                let sw = self.waiting.remove(idx);
-                made += 1;
-                let spawned = self.spawn_creature(
-                    &sw,
-                    None,
-                    game_dir,
-                    &settings,
-                    system_ini.as_ref(),
-                    physics,
-                    runtime_models,
-                    ctx,
-                );
-                self.online.insert(sw.id, spawned);
-            }
-
-            while let Some(front) = sc.switches.front() {
-                if front.online && made >= MADE_PER_FRAME {
-                    break;
-                }
-                let sw = sc.switches.pop_front().expect("checked front");
+            let npc_mesh_cap = models::MAX_STORE_MESHES.saturating_sub(models::RESERVED_HUD_MESHES);
+            let mut added_online = false;
+            while let Some(sw) = sc.switches.pop_front() {
                 if !sw.online {
                     self.waiting.retain(|w| w.id != sw.id);
                     if let Some(mut old) = self.online.remove(&sw.id) {
@@ -627,24 +688,63 @@ impl PeopleState {
                 {
                     continue;
                 }
-                let ready =
-                    sw.visual.is_empty() || runtime_models.ask(game_dir, &sw.visual, "model");
-                if !ready {
+                if ctx.assets.mesh_count() < npc_mesh_cap {
+                    if !sw.visual.is_empty() {
+                        let _ = runtime_models.ask(game_dir, &sw.visual, "model");
+                    }
                     self.waiting.push(sw);
-                    continue;
+                    added_online = true;
                 }
-                made += 1;
-                let spawned = self.spawn_creature(
-                    &sw,
-                    None,
-                    game_dir,
-                    &settings,
-                    system_ini.as_ref(),
-                    physics,
-                    runtime_models,
-                    ctx,
-                );
-                self.online.insert(sw.id, spawned);
+            }
+
+            if added_online || runtime_models.has_pending_reads() {
+                self.quiet_frames = 0;
+            } else if !self.waiting.is_empty() {
+                self.quiet_frames = self.quiet_frames.saturating_add(1);
+            }
+
+            // Coalesce multi-frame A-Life online waves (`OBJECTS_PER_UPDATE` per tick)
+            // and parallel model reads so all incoming creatures upload in a single
+            // `topology_generation` GPU pipeline build instead of rebuilding per NPC.
+            if !self.waiting.is_empty()
+                && !runtime_models.has_pending_reads()
+                && (self.quiet_frames >= 12 || self.waiting.len() >= 64)
+            {
+                self.quiet_frames = 0;
+                let eye = ctx.environment.camera_eye;
+                self.waiting.sort_by(|a, b| {
+                    let da = (space::from_xray_position(a.position) - eye).length_sq();
+                    let db = (space::from_xray_position(b.position) - eye).length_sq();
+                    da.total_cmp(&db)
+                });
+                let npc_mesh_cap =
+                    models::MAX_STORE_MESHES.saturating_sub(models::RESERVED_HUD_MESHES);
+                let mut made = 0usize;
+                let mut idx = 0usize;
+                while idx < self.waiting.len()
+                    && made < MADE_PER_FRAME
+                    && ctx.assets.mesh_count() < npc_mesh_cap
+                {
+                    let ready = self.waiting[idx].visual.is_empty()
+                        || runtime_models.ask(game_dir, &self.waiting[idx].visual, "model");
+                    if !ready {
+                        idx += 1;
+                        continue;
+                    }
+                    let sw = self.waiting.remove(idx);
+                    made += 1;
+                    let spawned = self.spawn_creature(
+                        &sw,
+                        None,
+                        game_dir,
+                        &settings,
+                        system_ini.as_ref(),
+                        physics,
+                        runtime_models,
+                        ctx,
+                    );
+                    self.online.insert(sw.id, spawned);
+                }
             }
 
             // 4. Sync online walker poses and motion states from `ALife`.
@@ -705,10 +805,15 @@ impl PeopleState {
                     .or(online.at)
                     .unwrap_or(Transform::IDENTITY);
                 online.at = Some(cur_tf);
-                if let Some((hb, y_off)) = online.hit_body
-                    && let Some(b) = physics.jolt.body_mut(hb)
-                {
-                    b.position = cur_tf.position + Vec3::Y * y_off;
+                if let Some((hb, y_off)) = online.hit_body {
+                    let wanted_pos = cur_tf.position + Vec3::Y * y_off;
+                    let moved = physics
+                        .jolt
+                        .body(hb)
+                        .is_some_and(|b| (b.position - wanted_pos).length_sq() > 1e-4);
+                    if moved && let Some(b) = physics.jolt.body_mut(hb) {
+                        b.position = wanted_pos;
+                    }
                 }
             } else if let Some(&first_body) = online.corpse_bodies.first()
                 && let Some(b) = physics.jolt.body(first_body)

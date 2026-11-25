@@ -171,9 +171,37 @@ pub fn skin_mesh_section(
 pub struct SkinnedPart {
     pub render_entity: Entity,
     pub instance_mesh_id: u32,
+    pub valid_mesh: bool,
     pub bind_positions: Arc<Vec<[f32; 3]>>,
     pub bind_normals: Arc<Vec<[f32; 3]>>,
     pub skin: Option<Arc<Skin>>,
+}
+
+/// Hard ceiling on `EngineAssetStore` meshes leaving headroom above `260`
+/// static world chunks + placed physics props for HUD weapons and online NPCs.
+pub const MAX_STORE_MESHES: usize = 520;
+
+/// Mesh slots reserved at the top of [`MAX_STORE_MESHES`] exclusively for the
+/// player's first-person `[actor_hud]` hands, active weapon, and detector.
+pub const RESERVED_HUD_MESHES: usize = 16;
+
+const MAX_NPC_SKIN_PARTS_PER_FRAME: usize = 4;
+static FRAME_SKIN_PARTS_USED: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(0);
+
+/// Resets the per-frame deformable `BLAS` refit budget across world/NPC models.
+pub fn reset_frame_skin_budget() {
+    FRAME_SKIN_PARTS_USED.store(0, std::sync::atomic::Ordering::Relaxed);
+}
+
+fn try_take_skin_budget(parts: usize) -> bool {
+    let cost = parts.max(1);
+    let prev = FRAME_SKIN_PARTS_USED.load(std::sync::atomic::Ordering::Relaxed);
+    if prev >= MAX_NPC_SKIN_PARTS_PER_FRAME {
+        return false;
+    }
+    FRAME_SKIN_PARTS_USED.fetch_add(cost, std::sync::atomic::Ordering::Relaxed);
+    true
 }
 
 impl SkinnedPart {
@@ -190,9 +218,17 @@ impl SkinnedPart {
     ) -> Self {
         let bind_positions = Arc::new(template.positions.clone());
         let bind_normals = Arc::new(template.normals.clone());
-        let mut mesh_copy = template.clone();
-        mesh_copy.deformable = skin.is_some();
-        let instance_mesh_id = ctx.assets.register_mesh(mesh_copy);
+        let valid_geom = template.positions.len() >= 3
+            && template.indices.len() >= 3
+            && template.indices.len().is_multiple_of(3);
+        let under_cap = valid_geom && ctx.assets.mesh_count() < MAX_STORE_MESHES;
+        let (instance_mesh_id, kept_skin, kept_vis) = if under_cap {
+            let mut mesh_copy = template.clone();
+            mesh_copy.deformable = skin.is_some();
+            (ctx.assets.register_mesh(mesh_copy), skin, visible)
+        } else {
+            (0, None, false)
+        };
         let render_entity = ctx.world.spawn();
         ctx.world
             .transforms
@@ -203,7 +239,7 @@ impl SkinnedPart {
                 meshlet_asset_id: instance_mesh_id,
                 material_slot,
                 cast_shadows,
-                visible,
+                visible: kept_vis,
                 culled: false,
             },
             ctx.world.tick,
@@ -211,10 +247,32 @@ impl SkinnedPart {
         Self {
             render_entity,
             instance_mesh_id,
+            valid_mesh: under_cap,
             bind_positions,
             bind_normals,
-            skin,
+            skin: kept_skin,
         }
+    }
+
+    /// Returns `true` when every weighted influence of this section belongs to
+    /// `hidden` bones (e.g. an unequipped weapon scope, silencer, or launcher),
+    /// allowing the section to be hidden via `Renderable.visible = false` with
+    /// zero GPU `BLAS` refit cost.
+    #[must_use]
+    pub fn is_exclusively_hidden(&self, hidden: &[usize]) -> bool {
+        if hidden.is_empty() {
+            return false;
+        }
+        let Some((joints, weights)) = self.skin.as_deref() else {
+            return false;
+        };
+        if joints.is_empty() {
+            return false;
+        }
+        joints
+            .iter()
+            .zip(weights.iter())
+            .all(|(j, w)| (0..4).all(|k| w[k] <= 1e-5 || hidden.contains(&usize::from(j[k]))))
     }
 
     /// Evaluates CPU skinning for `palette` and updates this section's
@@ -240,6 +298,8 @@ pub struct AnimatedInstance {
     pub hidden: Vec<usize>,
     pub prop: bool,
     pub spawned_character: bool,
+    pub skinned_once: bool,
+    pub skin_accum_s: f32,
 }
 
 impl AnimatedInstance {
@@ -255,7 +315,7 @@ impl AnimatedInstance {
                 .renderables
                 .get_mut_tracked(part.render_entity, tick)
             {
-                r.visible = visible;
+                r.visible = visible && part.valid_mesh;
             }
         }
     }
@@ -307,12 +367,57 @@ impl AnimatedInstance {
             _ => {}
         }
 
-        self.refresh_pose_at(&root_tf, ctx);
+        // Keep entity transforms exact every frame, while throttling synchronous
+        // GPU `refit_deformable_blas` submissions by camera distance & view cone.
+        self.skin_accum_s += dt;
+        let eye = ctx.environment.camera_eye;
+        let cam_fwd = (ctx.environment.camera_target - eye).normalize_or_zero();
+        let to_ent = root_tf.position - eye;
+        let dist_sq = to_ent.length_sq();
+        let in_front = dist_sq <= 64.0 || cam_fwd == Vec3::ZERO || to_ent.dot(cam_fwd) > -2.0;
+        let interval = if !in_front || dist_sq > 55.0 * 55.0 {
+            f32::INFINITY
+        } else if dist_sq > 18.0 * 18.0 {
+            0.10
+        } else {
+            0.033
+        };
+        if !self.skinned_once
+            || (self.skin_accum_s >= interval && try_take_skin_budget(self.parts.len()))
+        {
+            self.skin_accum_s = 0.0;
+            self.refresh_pose_at(&root_tf, ctx);
+        } else {
+            self.sync_transforms_only(&root_tf, ctx);
+        }
+    }
+
+    /// Updates `Transform` on all rendered sections without re-running CPU
+    /// skinning or GPU `refit_deformable_blas`.
+    pub fn sync_transforms_only(&self, entity_tf: &Transform, ctx: &mut EngineContext) {
+        let tick = ctx.world.tick;
+        for part in &self.parts {
+            ctx.world
+                .transforms
+                .insert_tracked(part.render_entity, *entity_tf, tick);
+        }
     }
 
     /// Evaluates the current `animator.pose()` without advancing time and
     /// syncs section transforms + deformable vertices to `root_tf`.
     pub fn refresh_pose_at(&mut self, root_tf: &Transform, ctx: &mut EngineContext) {
+        self.refresh_pose_with_prefix(root_tf, &Mat4::IDENTITY, ctx);
+    }
+
+    /// Evaluates the current `animator.pose()`, pre-multiplies `local_prefix`
+    /// (such as camera-space HUD FOV projection) into the skinning palette, and
+    /// syncs section transforms to `entity_tf`.
+    pub fn refresh_pose_with_prefix(
+        &mut self,
+        entity_tf: &Transform,
+        local_prefix: &Mat4,
+        ctx: &mut EngineContext,
+    ) {
         let pose = self.animator.pose();
         self.model_bones = evaluate_model_bones(
             self.animator.skeleton(),
@@ -320,14 +425,41 @@ impl AnimatedInstance {
             self.hold_root,
             &self.hidden,
         );
-        let palette = build_skinning_palette(&self.model_bones, &self.inverse_bindposes);
+        let mut palette = build_skinning_palette(&self.model_bones, &self.inverse_bindposes);
+        if *local_prefix != Mat4::IDENTITY {
+            for mat in &mut palette {
+                *mat = *local_prefix * *mat;
+            }
+        }
         let tick = ctx.world.tick;
         for part in &self.parts {
+            if !part.valid_mesh {
+                continue;
+            }
             ctx.world
                 .transforms
-                .insert_tracked(part.render_entity, *root_tf, tick);
+                .insert_tracked(part.render_entity, *entity_tf, tick);
+            if part.is_exclusively_hidden(&self.hidden) {
+                if let Some(r) = ctx
+                    .world
+                    .renderables
+                    .get_mut_tracked(part.render_entity, tick)
+                {
+                    r.visible = false;
+                }
+                continue;
+            }
+            if !self.hidden.is_empty()
+                && let Some(r) = ctx
+                    .world
+                    .renderables
+                    .get_mut_tracked(part.render_entity, tick)
+            {
+                r.visible = true;
+            }
             part.apply_palette(&palette, &mut ctx.assets);
         }
+        self.skinned_once = true;
     }
 
     pub fn despawn(self, ctx: &mut EngineContext) {
@@ -396,6 +528,8 @@ pub fn spawn_scene_animated(
         hidden: Vec::new(),
         prop: placed.prop,
         spawned_character: !placed.prop,
+        skinned_once: false,
+        skin_accum_s: (root_entity.index % 7) as f32 * 0.014,
     };
     inst.refresh_pose_at(&placed.transform, ctx);
     inst
@@ -411,6 +545,8 @@ pub struct Placing<'a> {
     pub hidden: &'a [usize],
 }
 
+type CachedModelMaterials = Option<(DrawSettings, Vec<(u32, bool)>)>;
+
 /// Cached runtime skinned model template uploaded once per game/level.
 pub struct RuntimeModel {
     pub scene: ModelScene,
@@ -419,6 +555,68 @@ pub struct RuntimeModel {
     pub texture_ids: Vec<u32>,
     pub looks: Vec<Look>,
     pub inverse_bindposes: Arc<Vec<Mat4>>,
+    cached_materials: Mutex<CachedModelMaterials>,
+    cached_static_meshes: Mutex<Option<Vec<u32>>>,
+}
+
+impl RuntimeModel {
+    /// Returns `(material_slot, cast_shadows)` for each [`Look`], registering
+    /// them in `ctx.assets` only once per unique `(RuntimeModel, DrawSettings)`.
+    pub fn materials_for(
+        &self,
+        settings: &DrawSettings,
+        ctx: &mut EngineContext,
+    ) -> Vec<(u32, bool)> {
+        if let Ok(guard) = self.cached_materials.lock()
+            && let Some((ref prev_settings, ref slots)) = *guard
+            && prev_settings == settings
+        {
+            return slots.clone();
+        }
+        let slots: Vec<(u32, bool)> = self
+            .looks
+            .iter()
+            .map(|look| {
+                let dl = materials::build_material(look, &self.texture_ids, settings);
+                (ctx.assets.register_material(dl.material), dl.cast_shadows)
+            })
+            .collect();
+        if let Ok(mut guard) = self.cached_materials.lock() {
+            *guard = Some((*settings, slots.clone()));
+        }
+        slots
+    }
+
+    /// Returns shared non-deformable `mesh_id`s for rigid single-body instances
+    /// (`items.rs`, `physics.rs`), registering them once per unique [`RuntimeModel`].
+    pub fn static_meshes_for(&self, ctx: &mut EngineContext) -> Vec<u32> {
+        if let Ok(guard) = self.cached_static_meshes.lock()
+            && let Some(ref ids) = *guard
+        {
+            return ids.clone();
+        }
+        let ids: Vec<u32> = self
+            .template_meshes
+            .iter()
+            .map(|m| {
+                if ctx.assets.mesh_count() < MAX_STORE_MESHES
+                    && m.positions.len() >= 3
+                    && m.indices.len() >= 3
+                    && m.indices.len().is_multiple_of(3)
+                {
+                    let mut rigid = m.clone();
+                    rigid.deformable = false;
+                    ctx.assets.register_mesh(rigid)
+                } else {
+                    u32::MAX
+                }
+            })
+            .collect();
+        if let Ok(mut guard) = self.cached_static_meshes.lock() {
+            *guard = Some(ids.clone());
+        }
+        ids
+    }
 }
 
 type PendingModelSlot = Arc<Mutex<Option<Result<scene::LoadedModel, String>>>>;
@@ -435,12 +633,32 @@ struct Reading {
 pub struct RuntimeModels {
     known: HashMap<String, Option<Arc<RuntimeModel>>>,
     reading: HashMap<String, Reading>,
+    uploaded_textures: HashMap<String, u32>,
+    shared_indices: Option<(std::path::PathBuf, Arc<scene::SharedModelIndices>)>,
 }
 
 impl RuntimeModels {
     pub fn clear(&mut self) {
         self.known.clear();
         self.reading.clear();
+        self.uploaded_textures.clear();
+        self.shared_indices = None;
+    }
+
+    #[must_use]
+    pub fn has_pending_reads(&self) -> bool {
+        !self.reading.is_empty()
+    }
+
+    fn indices_for(&mut self, game_dir: &Path) -> Arc<scene::SharedModelIndices> {
+        if let Some((ref dir, ref arc)) = self.shared_indices
+            && dir == game_dir
+        {
+            return Arc::clone(arc);
+        }
+        let built = Arc::new(scene::SharedModelIndices::read(game_dir));
+        self.shared_indices = Some((game_dir.to_path_buf(), Arc::clone(&built)));
+        built
     }
 
     /// Starts reading `name` on a worker thread if not yet cached; returns
@@ -452,10 +670,11 @@ impl RuntimeModels {
         if !self.reading.contains_key(name) {
             let dir = game_dir.to_path_buf();
             let owned = name.to_owned();
+            let indices = self.indices_for(game_dir);
             let slot: PendingModelSlot = Arc::new(Mutex::new(None));
             let out = Arc::clone(&slot);
             std::thread::spawn(move || {
-                let res = scene::load_model(&dir, &owned);
+                let res = scene::load_model_with_indices(&dir, &owned, &indices);
                 if let Ok(mut g) = out.lock() {
                     *g = Some(res);
                 }
@@ -472,19 +691,22 @@ impl RuntimeModels {
         false
     }
 
-    /// Uploads any finished worker-thread model loads into `ctx.assets`.
+    /// Uploads finished worker-thread model loads into `ctx.assets` once all
+    /// currently in-flight reads settle so waves coalesce into a single GPU
+    /// `topology_generation` update.
     pub fn finish_reading(&mut self, ctx: &mut EngineContext) {
         if self.reading.is_empty() {
             return;
         }
-        let ready_keys: Vec<String> = self
+        if self
             .reading
-            .iter()
-            .filter_map(|(k, r)| {
-                let done = r.slot.lock().ok().is_some_and(|g| g.is_some());
-                done.then(|| k.clone())
-            })
-            .collect();
+            .values()
+            .any(|r| r.slot.lock().ok().is_none_or(|g| g.is_none()))
+        {
+            return;
+        }
+        let mut ready_keys: Vec<String> = self.reading.keys().cloned().collect();
+        ready_keys.sort();
         for key in ready_keys {
             let Some(reading) = self.reading.remove(&key) else {
                 continue;
@@ -492,7 +714,13 @@ impl RuntimeModels {
             let Some(loaded) = reading.slot.lock().ok().and_then(|mut g| g.take()) else {
                 continue;
             };
-            let model = upload_loaded_model(loaded, &key, &reading.what, ctx);
+            let model = upload_loaded_model(
+                loaded,
+                &key,
+                &reading.what,
+                &mut self.uploaded_textures,
+                ctx,
+            );
             log_debug!(
                 "Noolith: {} {key} read in {:.0} ms, off the main thread",
                 reading.what,
@@ -522,9 +750,10 @@ impl RuntimeModels {
                 std::thread::yield_now();
             }
         } else {
-            scene::load_model(game_dir, name)
+            let indices = self.indices_for(game_dir);
+            scene::load_model_with_indices(game_dir, name, &indices)
         };
-        let model = upload_loaded_model(loaded, name, what, ctx);
+        let model = upload_loaded_model(loaded, name, what, &mut self.uploaded_textures, ctx);
         log_debug!(
             "Noolith: {what} {name} read in {:.0} ms",
             started.elapsed().as_secs_f32() * 1000.0
@@ -538,6 +767,7 @@ fn upload_loaded_model(
     loaded: Result<scene::LoadedModel, String>,
     name: &str,
     what: &str,
+    uploaded_textures: &mut HashMap<String, u32>,
     ctx: &mut EngineContext,
 ) -> Option<Arc<RuntimeModel>> {
     let loaded = match loaded {
@@ -550,12 +780,38 @@ fn upload_loaded_model(
     for problem in &loaded.problems {
         log_warn!("Noolith: {problem}");
     }
+    let img_count = loaded.images.len();
+    let mut is_albedo = vec![false; img_count];
+    for look in &loaded.looks {
+        if let Some(b) = look.base
+            && let Some(slot) = is_albedo.get_mut(b)
+        {
+            *slot = true;
+        }
+    }
     let texture_ids: Vec<u32> = loaded
         .images
         .into_iter()
-        .map(|t| {
-            ctx.assets
-                .register_rgba8_texture(t.width, t.height, t.rgba8)
+        .zip(loaded.image_keys)
+        .enumerate()
+        .map(|(idx, (t, tex_key))| {
+            if !is_albedo[idx] {
+                return u32::MAX;
+            }
+            if let Some(&existing) = uploaded_textures.get(&tex_key) {
+                existing
+            } else if let Some(id) = crate::textures::register_texture_capped(
+                &mut ctx.assets,
+                t.width,
+                t.height,
+                t.rgba8,
+                496,
+            ) {
+                uploaded_textures.insert(tex_key, id);
+                id
+            } else {
+                u32::MAX
+            }
         })
         .collect();
     let mesh_skins: Vec<Option<Arc<Skin>>> = loaded
@@ -571,6 +827,8 @@ fn upload_loaded_model(
         texture_ids,
         looks: loaded.looks,
         inverse_bindposes: inv_bp,
+        cached_materials: Mutex::new(None),
+        cached_static_meshes: Mutex::new(None),
     }))
 }
 
@@ -582,14 +840,7 @@ pub fn spawn_runtime(
     settings: &DrawSettings,
     ctx: &mut EngineContext,
 ) -> AnimatedInstance {
-    let mat_slots: Vec<(u32, bool)> = model
-        .looks
-        .iter()
-        .map(|look| {
-            let dl = materials::build_material(look, &model.texture_ids, settings);
-            (ctx.assets.register_material(dl.material), dl.cast_shadows)
-        })
-        .collect();
+    let mat_slots = model.materials_for(settings, ctx);
 
     let root_entity = ctx.world.spawn();
     ctx.world
@@ -627,6 +878,8 @@ pub fn spawn_runtime(
         hidden: placing.hidden.to_vec(),
         prop: false,
         spawned_character: false,
+        skinned_once: false,
+        skin_accum_s: (root_entity.index % 7) as f32 * 0.014,
     };
     inst.refresh_pose_at(&placing.place, ctx);
     inst

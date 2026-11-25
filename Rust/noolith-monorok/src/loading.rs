@@ -200,14 +200,6 @@ impl LoadingState {
         shell: &Shell,
         viewport: (u32, u32),
     ) {
-        ui::push_solid_quad(
-            batcher,
-            [0.0, 0.0, viewport.0 as f32, viewport.1 as f32],
-            [0.015, 0.017, 0.014, 1.0],
-            -10,
-            0,
-        );
-
         let title = level_title(&choice.level);
         let subtitle = game_title(&choice.game);
         let tasks = shell.progress.running();

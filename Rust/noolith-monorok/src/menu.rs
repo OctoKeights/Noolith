@@ -14,7 +14,7 @@ use noolith_game::settings::{SETTINGS, Setting};
 use crate::LevelChoice;
 use crate::shell::{Installed, Shell};
 use crate::ui::{
-    self, UiAction, UiDriver, add_button, add_column, add_heading, add_label, add_row, add_slider,
+    UiAction, UiDriver, add_button, add_column, add_heading, add_label, add_row, add_slider,
 };
 
 /// The launcher page on show.
@@ -85,20 +85,12 @@ pub fn format_setting_value(spec: &Setting, value: f32) -> String {
 pub fn build_launcher_ui(
     tree: &mut UiTree,
     driver: &mut UiDriver,
-    batcher: &mut SpriteBatcher,
+    _batcher: &mut SpriteBatcher,
     state: &mut MenuState,
     shell: &Shell,
     installed: &mut Installed,
-    viewport: (u32, u32),
+    _viewport: (u32, u32),
 ) {
-    ui::push_solid_quad(
-        batcher,
-        [0.0, 0.0, viewport.0 as f32, viewport.1 as f32],
-        [0.02, 0.025, 0.02, 1.0],
-        -10,
-        0,
-    );
-
     tree.set_root_style(UiStyle {
         direction: FlexDirection::Row,
         padding: 40.0,

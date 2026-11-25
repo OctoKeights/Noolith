@@ -296,8 +296,20 @@ struct NoolithApp {
     last_escape_down: bool,
 }
 
+fn apply_menu_backdrop_env(env: &mut monorok::SceneEnvironment) {
+    env.sun_illuminance_lux = 0.0;
+    env.sky_intensity = 0.06;
+    env.volumetric_fog_density = 0.0;
+    env.god_ray_intensity = 0.0;
+    env.weather_mode = monorok::WeatherMode::Clear;
+    env.weather_intensity = 0.0;
+    env.auto_exposure = false;
+    env.exposure_ev100 = 0.35;
+}
+
 impl NoolithApp {
     fn teardown_active_level(&mut self, keep_scripts_for_change: bool, ctx: &mut EngineContext) {
+        let had_level = self.active_level.is_some();
         self.hands.clear(ctx);
         if let Some(ref mut gs) = self.game_session {
             gs.leave_level(self.scripts.as_ref());
@@ -309,6 +321,15 @@ impl NoolithApp {
             prev.despawn_all(&mut self.sound_sys, ctx);
         }
         self.game_ui.reset_on_state_exit(&self.sound_sys, ctx);
+        if had_level {
+            if let Some(old_bg) = self.menu_backdrop_entity.take() {
+                ctx.world.despawn(old_bg);
+            }
+            ctx.assets = monorok::EngineAssetStore::default();
+            self.game_ui.textures.clear();
+            self.console.shown_texture = None;
+            self.menu_backdrop_entity = Some(ctx.spawn_lit_mesh(Vec3::new(0.0, -100.0, 50.0), 1));
+        }
         self.player_input_enabled = true;
     }
 
@@ -325,6 +346,12 @@ impl NoolithApp {
         }
         self.pending_loaded_save = loaded_save;
         self.teardown_active_level(keep_level_change, ctx);
+        if let Some(e) = self.menu_backdrop_entity
+            && let Some(r) = ctx.world.renderables.get_mut_tracked(e, ctx.world.tick)
+        {
+            r.visible = true;
+        }
+        apply_menu_backdrop_env(&mut ctx.environment);
         self.loading
             .start(&next_choice, self.character_arg.clone(), &self.shell);
         self.active_choice = Some(next_choice);
@@ -342,6 +369,7 @@ impl NoolithApp {
         {
             r.visible = true;
         }
+        apply_menu_backdrop_env(&mut ctx.environment);
         self.active_choice = None;
         self.state = AppState::Menu;
     }
@@ -1088,8 +1116,11 @@ impl MonorokGame for NoolithApp {
             aim: opts.aim,
         };
 
-        ctx.environment.tonemap_mode = DisplayTonemap::AcesFitted;
-        ctx.environment.enable_rt_reflections = !opts.raster;
+        apply_menu_backdrop_env(&mut ctx.environment);
+        ctx.environment.tonemap_mode = DisplayTonemap::AgxNeutral;
+        // Branch A (`isDielectricGlass`) traces crisp glass/water reflections unconditionally;
+        // keeping `enable_rt_reflections = false` disables Branch B's noisy 1-SPP opaque glossy rays.
+        ctx.environment.enable_rt_reflections = false;
         ctx.environment.enable_volumetric_god_rays = !opts.raster;
         if let Some(cam) = start_camera_arg {
             ctx.environment.camera_eye = cam.position;
@@ -1098,7 +1129,7 @@ impl MonorokGame for NoolithApp {
             ctx.environment.camera_eye = Vec3::new(0.0, 1.7, 4.0);
             ctx.environment.camera_target = Vec3::ZERO;
         }
-        let backdrop = ctx.spawn_lit_mesh(Vec3::new(0.0, 0.5, 0.0), 1);
+        let backdrop = ctx.spawn_lit_mesh(Vec3::new(0.0, -100.0, 50.0), 1);
 
         let mut app = Self {
             shell,
@@ -1150,8 +1181,10 @@ impl MonorokGame for NoolithApp {
     }
 
     #[allow(clippy::too_many_lines)]
-    fn update(&mut self, ctx: &mut EngineContext, frame_dt: f32) {
+    fn update(&mut self, ctx: &mut EngineContext, raw_frame_dt: f32) {
         let sys_start = Instant::now();
+        models::reset_frame_skin_budget();
+        let frame_dt = raw_frame_dt.min(0.1);
         self.elapsed += frame_dt;
         let viewport = ctx.window_size();
         let events = ctx.input_events().to_vec();
@@ -1215,6 +1248,10 @@ impl MonorokGame for NoolithApp {
                     .as_ref()
                     .map(|sv| (sv.feet, sv.yaw, sv.pitch));
 
+                // Pre-warm UI atlases FIRST so `SpriteBatcher` UI textures always
+                // land in low descriptor slots (`< 512`) ahead of 3D scene textures.
+                self.game_ui.warm_up(&cur_choice.game_dir, ctx);
+
                 let mut spawned = ActiveLevel::spawn_from_scene(
                     scene,
                     &cur_choice,
@@ -1274,6 +1311,108 @@ impl MonorokGame for NoolithApp {
                     if !sv.weather.is_empty() {
                         let _ = env.set_weather(&sv.weather);
                     }
+                }
+
+                // Settle ground placement, run initial actor + A-Life switches,
+                // and pre-load HUD inventory models BEFORE Frame 0 so everything
+                // uploads in a single `VulkanAaaaPipeline` build.
+                for _ in 0..8 {
+                    if !spawned.player.rules.waiting {
+                        break;
+                    }
+                    let _ = spawned.player.step_movement(
+                        1.0 / 60.0,
+                        false,
+                        &self.shell,
+                        &mut spawned.physics,
+                        None,
+                        ctx,
+                    );
+                }
+
+                if !spawned.player.rules.waiting
+                    && let (Some(sc), Some(gs)) =
+                        (self.scripts.as_mut(), self.game_session.as_ref())
+                {
+                    let was_actor = sc.actor;
+                    sc.bring_actor(
+                        &spawned.player,
+                        &gs.player,
+                        spawned.environment.as_mut(),
+                        self.pending_loaded_save.as_ref(),
+                        self.kept_level_change_for_actor,
+                    );
+                    if !was_actor && sc.actor {
+                        self.pending_loaded_save = None;
+                        self.kept_level_change_for_actor = false;
+                    }
+                    let warm_cam_tf = spawned.player.sync_camera(
+                        0.0,
+                        &self.shell,
+                        viewport,
+                        (0.0, 0.0),
+                        |_| None,
+                        ctx,
+                    );
+                    let warm_fov = ctx.environment.fov_y_degrees;
+                    for _ in 0..80 {
+                        let _ = sc.step(
+                            0.0005,
+                            false,
+                            &self.shell,
+                            &mut spawned.player,
+                            spawned.environment.as_mut(),
+                            &mut spawned.torch,
+                            &mut self.player_input_enabled,
+                            &warm_cam_tf,
+                            warm_fov,
+                            viewport,
+                            &mut self.sound_sys,
+                            spawned.level_sound.som.as_ref(),
+                            ctx,
+                        );
+                    }
+                    spawned.people.warm_up_initial(
+                        &cur_choice.game_dir,
+                        &self.shell,
+                        Some(&gs.player),
+                        sc,
+                        &mut spawned.physics,
+                        &mut spawned.runtime_models,
+                        ctx,
+                    );
+                }
+
+                if let Some(ref mut gs) = self.game_session {
+                    gs.step_actor_and_weapon(
+                        0.0,
+                        false,
+                        false,
+                        &cur_choice.game_dir,
+                        &self.shell,
+                        &mut spawned.player,
+                        self.scripts.as_ref(),
+                        ctx.environment.fov_y_degrees,
+                        viewport,
+                        &mut self.sound_sys,
+                        spawned.level_sound.som.as_ref(),
+                        ctx,
+                    );
+                    spawned.level_items.warm_up_dropped(
+                        &cur_choice.game_dir,
+                        &self.shell,
+                        &gs.player,
+                        &mut spawned.physics,
+                        &mut spawned.runtime_models,
+                        ctx,
+                    );
+                    self.hands.warm_up(
+                        &cur_choice.game_dir,
+                        &self.shell,
+                        &gs.player,
+                        &mut spawned.runtime_models,
+                        ctx,
+                    );
                 }
 
                 self.active_level = Some(spawned);
@@ -1786,7 +1925,7 @@ impl MonorokGame for NoolithApp {
         let sys_took = sys_start.elapsed().as_secs_f32();
         if let Some(bench) = self.benchmark {
             self.bench_state
-                .step(bench, self.state, self.elapsed, frame_dt, sys_took, ctx);
+                .step(bench, self.state, self.elapsed, raw_frame_dt, sys_took, ctx);
         }
     }
 }

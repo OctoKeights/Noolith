@@ -8,39 +8,46 @@
 //! natively samples `world.point_lights` and `world.spot_lights` in hardware
 //! ReSTIR DI and volumetrics!
 
+use std::collections::HashSet;
 use std::f32::consts::PI;
 
 use monorok::core::Vec3;
-use monorok::ecs::{Entity, PointLight, Transform, World};
+use monorok::ecs::{Entity, PointLight, SpotLight, Transform, World};
 use noolith_game::lamps::Lamp;
 
 use crate::space;
 
-/// Maximum number of lamps casting shadows simultaneously (the nearest to the
-/// camera).
-pub const SHADOWED_LAMPS: usize = 8;
+/// Maximum punctual lights kept active in `world.point_lights` + `world.spot_lights`
+/// so `aaaa_pbr_gi_post.slang` always takes its deterministic `lightCount <= 6`
+/// per-pixel path (even alongside the player's torch) with zero RIS firefly speckles.
+pub const ACTIVE_LIGHT_BUDGET: usize = 6;
 
 /// Custom ECS component attached to spawned static and hanging level lamps.
 #[derive(Clone, Debug)]
 pub struct LevelLamp {
     pub lamp: Lamp,
+    pub is_spot: bool,
+    pub outer_cone_rad: f32,
     pub switched_off: bool,
 }
 
-/// Computes physical lumens matching X-Ray's attenuation `1 - d^2 / range^2`
-/// halfway to `lamp.range`.
+/// Computes Monorok punctual luminous power matching X-Ray's attenuation
+/// halfway to `lamp.range` (`evaluateLightAttenuation`: `P * window^2 / (d^2 + 0.25)`),
+/// scaled by `PI` to account for Disney diffuse `albedo / PI`.
 #[must_use]
 pub fn lumens(lamp: &Lamp) -> f32 {
     lumens_of(lamp.intensity, lamp.range / 100.0)
 }
 
-/// Computes physical lumens for an X-Ray light of `intensity` (lux-scaled) and
-/// `range` (metres).
+/// Computes Monorok punctual luminous power for an X-Ray light of `intensity`
+/// (`raw_brightness * noolith.LampIntensity`, default `5.0`) and `range` (metres),
+/// accounting for Monorok's direct `I / (d^2 + 0.25)` shader attenuation (which
+/// does not divide by `4 * PI` like Bevy).
 #[must_use]
 pub fn lumens_of(intensity: f32, range: f32) -> f32 {
-    let half = range / 2.0;
-    let illuminance = intensity * 0.75;
-    illuminance * 4.0 * PI * half * half / (1.0f32 - 0.0625).powi(2)
+    let half = (range * 0.5).clamp(0.5, 10.0);
+    let illuminance = (intensity / 5.0) * 0.55 * PI;
+    illuminance * (half * half + 0.25) / (1.0f32 - 0.0625).powi(2)
 }
 
 /// Spawns visible static level lamps into `world` and returns their entity IDs.
@@ -53,21 +60,12 @@ pub fn spawn_lamps(world: &mut World, lamps: &[Lamp]) -> Vec<Entity> {
             Transform::from_position(space::position(lamp.position)),
             world.tick,
         );
-        world.point_lights.insert_tracked(
-            ent,
-            PointLight {
-                color: Vec3::new(lamp.colour[0], lamp.colour[1], lamp.colour[2]),
-                intensity_lumens: lumens(lamp),
-                range_m: (lamp.range / 100.0).max(0.1),
-                source_radius_m: 0.05,
-                cast_shadows: false,
-            },
-            world.tick,
-        );
         world.insert_custom(
             ent,
             LevelLamp {
                 lamp: lamp.clone(),
+                is_spot: false,
+                outer_cone_rad: 0.75,
                 switched_off: false,
             },
         );
@@ -76,58 +74,109 @@ pub fn spawn_lamps(world: &mut World, lamps: &[Lamp]) -> Vec<Entity> {
     spawned
 }
 
-/// Fades point and spot lamps by camera distance (`Lamp::fade_at`) and enables
-/// shadows on the [`SHADOWED_LAMPS`] nearest shadow-configured lamps.
+/// Fades point and spot lamps by camera distance (`Lamp::fade_at`) and mounts
+/// `PointLight` / `SpotLight` components ONLY on the nearest active lamps within
+/// [`ACTIVE_LIGHT_BUDGET`] so `VulkanAaaaPipeline` evaluates every room lamp
+/// deterministically on every pixel without RIS noise.
 pub fn fade_lamps(world: &mut World, eye: Vec3) {
     let Some(col) = world.custom_column::<LevelLamp>() else {
         return;
     };
-    let entries: Vec<(Entity, Lamp, bool)> = col
-        .iter()
-        .map(|(ent, ll)| (ent, ll.lamp.clone(), ll.switched_off))
-        .collect();
+    let entries: Vec<(Entity, LevelLamp)> = col.iter().map(|(ent, ll)| (ent, ll.clone())).collect();
+    let lamp_set: HashSet<Entity> = entries.iter().map(|&(e, _)| e).collect();
 
-    let mut nearest: Vec<(f32, Entity)> = Vec::new();
-    let tick = world.tick;
-    for (ent, lamp, switched_off) in &entries {
-        let has_light = world.point_lights.contains(*ent) || world.spot_lights.contains(*ent);
-        if !has_light {
+    let non_lamp_lights = world
+        .point_lights
+        .iter()
+        .filter(|(e, _)| !lamp_set.contains(e))
+        .count()
+        + world
+            .spot_lights
+            .iter()
+            .filter(|(e, _)| !lamp_set.contains(e))
+            .count();
+    let budget = ACTIVE_LIGHT_BUDGET.saturating_sub(non_lamp_lights);
+
+    let mut candidates: Vec<(f32, usize)> = Vec::new();
+    for (idx, (ent, ll)) in entries.iter().enumerate() {
+        if ll.switched_off || !ll.lamp.visible {
             continue;
         }
         let pos = world
             .transforms
             .get(*ent)
             .map_or(Vec3::ZERO, |t| t.position);
-        let distance_cm = (pos - eye).length() * 100.0;
-        let fade = if *switched_off {
-            0.0
-        } else {
-            lamp.fade_at(distance_cm)
-        };
-        let intensity = lumens(lamp) * fade;
-        if let Some(pl) = world.point_lights.get_mut_tracked(*ent, tick) {
-            pl.intensity_lumens = intensity;
+        let dist_m = (pos - eye).length();
+        let fade = ll.lamp.fade_at(dist_m * 100.0);
+        if fade <= 1e-4 {
+            continue;
         }
-        if let Some(sl) = world.spot_lights.get_mut_tracked(*ent, tick) {
-            sl.intensity_lumens = intensity;
+        let range_m = (ll.lamp.range / 100.0).max(0.1);
+        let outside = (dist_m - range_m).max(0.0);
+        if outside > 24.0 {
+            continue;
         }
-        if lamp.shadows && fade > 0.0 {
-            let score = (distance_cm - lamp.range).max(0.0) + distance_cm * 1e-3;
-            nearest.push((score, *ent));
-        }
+        // Rank by effective irradiance at `eye` (with a 4x priority boost when
+        // `eye` lies inside `range_m`) so room lamps right next to the player
+        // always beat distant high-wattage outdoor tower floodlights.
+        let in_range_boost = if outside <= 0.0 { 4.0 } else { 1.0 };
+        let irradiance = lumens(&ll.lamp) * fade * in_range_boost / (dist_m * dist_m + 0.35);
+        candidates.push((-irradiance, idx));
     }
 
-    nearest.sort_by(|a, b| a.0.total_cmp(&b.0));
-    for (ent, _, _) in &entries {
-        let cast = nearest
-            .iter()
-            .take(SHADOWED_LAMPS)
-            .any(|&(_, chosen)| chosen == *ent);
-        if let Some(pl) = world.point_lights.get_mut_tracked(*ent, tick) {
-            pl.cast_shadows = cast;
+    candidates.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let mut chosen = vec![false; entries.len()];
+    for &(_, idx) in candidates.iter().take(budget) {
+        chosen[idx] = true;
+    }
+
+    let tick = world.tick;
+    for (idx, (ent, ll)) in entries.iter().enumerate() {
+        if !chosen[idx] {
+            world.point_lights.remove(*ent);
+            world.spot_lights.remove(*ent);
+            continue;
         }
-        if let Some(sl) = world.spot_lights.get_mut_tracked(*ent, tick) {
-            sl.cast_shadows = cast;
+        let pos = world
+            .transforms
+            .get(*ent)
+            .map_or(Vec3::ZERO, |t| t.position);
+        let fade = ll.lamp.fade_at((pos - eye).length() * 100.0);
+        let intensity_lumens = lumens(&ll.lamp) * fade;
+        let color = Vec3::new(ll.lamp.colour[0], ll.lamp.colour[1], ll.lamp.colour[2]);
+        let range_m = (ll.lamp.range / 100.0 * 0.82).clamp(0.5, 11.0);
+
+        if ll.is_spot {
+            world.point_lights.remove(*ent);
+            let outer = ll.outer_cone_rad.clamp(0.1, 1.45);
+            world.spot_lights.insert_tracked(
+                *ent,
+                SpotLight {
+                    color,
+                    intensity_lumens,
+                    range_m,
+                    inner_cone_rad: outer * 0.72,
+                    outer_cone_rad: outer,
+                    source_radius_m: 0.05,
+                    // Static `level.light`s and `.ogf` bulbs sit inside lantern/cage meshes in
+                    // `gSceneTlas`; keeping `cast_shadows = false` prevents 100% self-occlusion.
+                    cast_shadows: false,
+                },
+                tick,
+            );
+        } else {
+            world.spot_lights.remove(*ent);
+            world.point_lights.insert_tracked(
+                *ent,
+                PointLight {
+                    color,
+                    intensity_lumens,
+                    range_m,
+                    source_radius_m: 0.05,
+                    cast_shadows: false,
+                },
+                tick,
+            );
         }
     }
 }
@@ -135,7 +184,6 @@ pub fn fade_lamps(world: &mut World, eye: Vec3) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use monorok::ecs::SpotLight;
     use noolith_data::level::LevelLight;
     use noolith_game::lamps::LampSettings;
 
@@ -146,13 +194,13 @@ mod tests {
             ..LevelLight::default()
         };
         let lamp = Lamp::new(0, &light, LampSettings::default(), 1.0, true);
-        let mono = lumens(&lamp) / (4.0 * PI * 25.0) * (1.0f32 - 0.0625).powi(2);
-        let unreal = 5.0 * 0.75;
-        assert!((mono / unreal - 1.0).abs() < 1e-4);
+        let mono = lumens(&lamp) / (25.0 + 0.25) * (1.0f32 - 0.0625).powi(2);
+        let target = 0.55 * PI;
+        assert!((mono / target - 1.0).abs() < 1e-4);
     }
 
     #[test]
-    fn fade_lamps_fades_far_lights_and_caps_shadows_across_points_and_spots() {
+    fn fade_lamps_culls_distant_lights_to_deterministic_six_light_budget() {
         let mut world = World::new();
         let make = || {
             let light = LevelLight {
@@ -162,25 +210,20 @@ mod tests {
             };
             Lamp::new(0, &light, LampSettings::default(), 1.0, true)
         };
-        let mut spawned = Vec::new();
-        for i in 0..(SHADOWED_LAMPS + 3) {
+        for i in 0..(ACTIVE_LIGHT_BUDGET + 4) {
             let ent = world.spawn();
             world
                 .transforms
-                .insert(ent, Transform::from_xyz((i as f32 + 1.0) * 5.0, 0.0, 0.0));
-            if i % 2 == 0 {
-                world.point_lights.insert(ent, PointLight::default());
-            } else {
-                world.spot_lights.insert(ent, SpotLight::default());
-            }
+                .insert(ent, Transform::from_xyz((i as f32 + 1.0) * 3.0, 0.0, 0.0));
             world.insert_custom(
                 ent,
                 LevelLamp {
                     lamp: make(),
+                    is_spot: i % 2 == 1,
+                    outer_cone_rad: 0.6,
                     switched_off: false,
                 },
             );
-            spawned.push(ent);
         }
 
         let far = world.spawn();
@@ -192,20 +235,17 @@ mod tests {
             far,
             LevelLamp {
                 lamp: make(),
+                is_spot: false,
+                outer_cone_rad: 0.6,
                 switched_off: false,
             },
         );
 
         fade_lamps(&mut world, Vec3::ZERO);
-        assert_eq!(world.point_lights.get(far).unwrap().intensity_lumens, 0.0);
-
-        let shadowed = spawned
-            .iter()
-            .filter(|&&e| {
-                world.point_lights.get(e).is_some_and(|p| p.cast_shadows)
-                    || world.spot_lights.get(e).is_some_and(|s| s.cast_shadows)
-            })
-            .count();
-        assert_eq!(shadowed, SHADOWED_LAMPS);
+        assert!(world.point_lights.get(far).is_none());
+        assert_eq!(
+            world.point_lights.len() + world.spot_lights.len(),
+            ACTIVE_LIGHT_BUDGET
+        );
     }
 }

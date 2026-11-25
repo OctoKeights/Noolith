@@ -2,10 +2,11 @@
 //! (on `unreal-last`) and `grass.rs` (on `bevy-last`), with the block
 //! placement and surface queries in `noolith_game::grass`.
 //!
-//! Detail objects sharing a texture inside a 16 m block are merged into one
-//! [`RuntimeMeshAsset`] on a worker thread (`grass::BUILD_BUDGET` per slice)
-//! and drawn with a masked (`alpha_cutoff = 0.5`) translucent-foliage
-//! [`RuntimeMaterialDesc`].
+//! To prevent `EngineAssetStore::register_mesh` / `insert_mesh` from bumping
+//! `topology_generation` while keeping total mesh allocations tiny (`1` to `4`
+//! meshes for the entire level), detail objects sharing a texture group share a
+//! single partitioned `deformable: true` [`RuntimeMeshAsset`] pre-registered at
+//! level load (`warm_up`) and updated via worker-thread `16 m` block streaming.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
@@ -21,6 +22,15 @@ use noolith_game::surfaces::Surfaces;
 use crate::shell::Shell;
 use crate::space;
 
+/// Maximum texture-group deformable pools per level (`level/build_details` uses 1).
+const MAX_GRASS_GROUPS: usize = 2;
+
+/// Total vertex budget across all detail-object slices in one texture-group pool.
+const GROUP_VERTEX_BUDGET: usize = 36_000;
+
+/// Maximum instance slots per individual detail-object slice.
+const MAX_SLICE_INSTANCES: usize = 1_800;
+
 /// A level's grass as read on the loading thread: placement, ground surfaces,
 /// and each detail object's mesh paired with its scene texture index.
 pub struct GrassScene {
@@ -32,11 +42,24 @@ pub struct GrassScene {
 struct GrassWork {
     grass: Grass,
     surfaces: Surfaces,
-    objects: Vec<Option<(Nmesh, Option<usize>)>>,
-    groups: Vec<Vec<usize>>,
 }
 
-type MadeBlocks = Vec<(BlockKey, Vec<(usize, RuntimeMeshAsset)>)>;
+type MadeBlockInstances = Vec<(BlockKey, Vec<Vec<GrassInstance>>)>;
+
+struct ObjectSlice {
+    object_idx: usize,
+    max_instances: usize,
+    local_vertices: Vec<[f32; 3]>,
+}
+
+struct GroupPool {
+    mesh_id: u32,
+    entity: Entity,
+    total_verts: usize,
+    slices: Vec<ObjectSlice>,
+    dirty: bool,
+    has_active: bool,
+}
 
 /// Live grass block streamer and renderer for the active level.
 pub struct LevelGrass {
@@ -44,8 +67,9 @@ pub struct LevelGrass {
     forget: bool,
     textures: Vec<Option<usize>>,
     materials: Vec<u32>,
-    blocks: HashMap<BlockKey, Vec<Entity>>,
-    making: Option<(Arc<Mutex<Option<MadeBlocks>>>, u32)>,
+    pools: Vec<GroupPool>,
+    blocks: HashMap<BlockKey, Vec<Vec<GrassInstance>>>,
+    making: Option<(Arc<Mutex<Option<MadeBlockInstances>>>, u32)>,
     pending: HashSet<BlockKey>,
     generation: u32,
     density: f32,
@@ -55,10 +79,12 @@ impl LevelGrass {
     #[must_use]
     pub fn new(scene: GrassScene, texture_ids: &[u32], ctx: &mut EngineContext) -> Self {
         let (textures, groups) = texture_groups(&scene.objects);
-        let materials = textures
+        let materials: Vec<u32> = textures
             .iter()
             .map(|tex_idx| {
-                let albedo = tex_idx.and_then(|i| texture_ids.get(i).copied());
+                let albedo = tex_idx
+                    .and_then(|i| texture_ids.get(i).copied())
+                    .filter(|&id| id != u32::MAX);
                 ctx.assets.register_material(RuntimeMaterialDesc {
                     base_color: if albedo.is_some() {
                         [1.0, 1.0, 1.0, 1.0]
@@ -68,23 +94,106 @@ impl LevelGrass {
                     metallic: 0.0,
                     roughness: 1.0,
                     alpha_cutoff: 0.5,
-                    subsurface: 0.32,
+                    subsurface: 0.22,
                     albedo_texture: albedo,
                     ..RuntimeMaterialDesc::default()
                 })
             })
             .collect();
 
+        let mut pools = Vec::new();
+        for (group_idx, members) in groups.iter().enumerate().take(MAX_GRASS_GROUPS) {
+            if ctx.assets.mesh_count()
+                >= crate::models::MAX_STORE_MESHES
+                    .saturating_sub(crate::models::RESERVED_HUD_MESHES + 32)
+            {
+                break;
+            }
+            let Some(&mat_slot) = materials.get(group_idx) else {
+                continue;
+            };
+            let valid_members: Vec<(usize, &Nmesh)> = members
+                .iter()
+                .filter_map(|&idx| {
+                    let (nmesh, _) = scene.objects.get(idx)?.as_ref()?;
+                    (nmesh.vertices.len() >= 3
+                        && nmesh.indices.len() >= 3
+                        && nmesh.indices.len().is_multiple_of(3))
+                    .then_some((idx, nmesh))
+                })
+                .collect();
+            if valid_members.is_empty() {
+                continue;
+            }
+            let budget_per_member = (GROUP_VERTEX_BUDGET / valid_members.len()).max(256);
+            let mut uvs = Vec::new();
+            let mut indices = Vec::new();
+            let mut slices = Vec::with_capacity(valid_members.len());
+            for (obj_idx, nmesh) in valid_members {
+                let v_len = nmesh.vertices.len();
+                let max_instances = (budget_per_member / v_len).clamp(24, MAX_SLICE_INSTANCES);
+                let (tris, _) = nmesh.indices.as_chunks::<3>();
+                for _ in 0..max_instances {
+                    let base = uvs.len() as u32;
+                    for v in &nmesh.vertices {
+                        uvs.push(v.uv0);
+                    }
+                    for &[a, b, c] in tris {
+                        indices.extend([base + a, base + c, base + b]);
+                    }
+                }
+                slices.push(ObjectSlice {
+                    object_idx: obj_idx,
+                    max_instances,
+                    local_vertices: nmesh.vertices.iter().map(|v| v.position).collect(),
+                });
+            }
+            let total_verts = uvs.len();
+            if total_verts < 3 || indices.is_empty() {
+                continue;
+            }
+            let template = RuntimeMeshAsset {
+                positions: vec![[0.0, -500.0, 0.0]; total_verts],
+                normals: vec![[0.0, 1.0, 0.0]; total_verts],
+                uvs,
+                indices,
+                deformable: true,
+            };
+            let mesh_id = ctx.assets.register_mesh(template);
+            let entity = ctx.world.spawn();
+            ctx.world
+                .transforms
+                .insert_tracked(entity, Transform::IDENTITY, ctx.world.tick);
+            ctx.world.renderables.insert_tracked(
+                entity,
+                Renderable {
+                    meshlet_asset_id: mesh_id,
+                    material_slot: mat_slot,
+                    cast_shadows: false,
+                    visible: false,
+                    culled: false,
+                },
+                ctx.world.tick,
+            );
+            pools.push(GroupPool {
+                mesh_id,
+                entity,
+                total_verts,
+                slices,
+                dirty: false,
+                has_active: false,
+            });
+        }
+
         Self {
             textures,
             work: Arc::new(Mutex::new(GrassWork {
                 grass: scene.grass,
                 surfaces: scene.surfaces,
-                objects: scene.objects,
-                groups,
             })),
             forget: false,
             materials,
+            pools,
             blocks: HashMap::new(),
             making: None,
             pending: HashSet::new(),
@@ -93,18 +202,52 @@ impl LevelGrass {
         }
     }
 
+    /// Populates all grass blocks around `eye` synchronously during level load
+    /// so Frame 0 already contains full detail foliage without post-load stalls.
+    pub fn warm_up(&mut self, shell: &Shell, eye: Vec3, ctx: &mut EngineContext) {
+        let Some(settings) = grass_settings(shell) else {
+            return;
+        };
+        if self.pools.is_empty() {
+            return;
+        }
+        self.density = settings.density;
+        let unreal_eye = space::unreal_position(eye);
+        if let Ok(mut work) = self.work.lock() {
+            let changes = work.grass.update(unreal_eye, settings);
+            let GrassWork { grass, surfaces } = &mut *work;
+            for key in changes.wanted {
+                let per_object = grass.build_block(key, settings.density, surfaces);
+                self.blocks.insert(key, per_object);
+            }
+        }
+        for pool in &mut self.pools {
+            pool.dirty = true;
+        }
+        self.flush_dirty_pools(usize::MAX, unreal_eye, ctx);
+    }
+
     pub fn clear(&mut self, ctx: &mut EngineContext) {
-        for entity in self.blocks.drain().flat_map(|(_, ents)| ents) {
-            ctx.world.despawn(entity);
+        self.blocks.clear();
+        let tick = ctx.world.tick;
+        for pool in &mut self.pools {
+            pool.dirty = false;
+            pool.has_active = false;
+            if let Some(r) = ctx.world.renderables.get_mut_tracked(pool.entity, tick) {
+                r.visible = false;
+            }
         }
         self.forget = true;
+        self.making = None;
         self.pending.clear();
         self.generation = self.generation.wrapping_add(1);
     }
 
     pub fn rebuild_materials(&mut self, texture_ids: &[u32], ctx: &mut EngineContext) {
         for (&slot, tex_idx) in self.materials.iter().zip(self.textures.iter()) {
-            let albedo = tex_idx.and_then(|i| texture_ids.get(i).copied());
+            let albedo = tex_idx
+                .and_then(|i| texture_ids.get(i).copied())
+                .filter(|&id| id != u32::MAX);
             ctx.assets.update_material(
                 slot,
                 RuntimeMaterialDesc {
@@ -116,7 +259,7 @@ impl LevelGrass {
                     metallic: 0.0,
                     roughness: 1.0,
                     alpha_cutoff: 0.5,
-                    subsurface: 0.32,
+                    subsurface: 0.22,
                     albedo_texture: albedo,
                     ..RuntimeMaterialDesc::default()
                 },
@@ -126,7 +269,7 @@ impl LevelGrass {
 
     pub fn step(&mut self, shell: &Shell, eye: Vec3, ctx: &mut EngineContext) {
         let Some(settings) = grass_settings(shell) else {
-            if !self.blocks.is_empty() {
+            if !self.blocks.is_empty() || self.pools.iter().any(|p| p.has_active) {
                 self.clear(ctx);
             }
             return;
@@ -135,9 +278,11 @@ impl LevelGrass {
             self.clear(ctx);
             self.density = settings.density;
         }
-        if self.materials.is_empty() {
+        if self.pools.is_empty() {
             return;
         }
+
+        let unreal_eye = space::unreal_position(eye);
 
         if let Some((slot, generation)) = self.making.as_ref() {
             let ready = slot.lock().ok().and_then(|mut g| g.take());
@@ -145,112 +290,178 @@ impl LevelGrass {
                 let stale = *generation != self.generation;
                 self.making = None;
                 self.forget |= stale;
-                for (key, block) in made {
-                    if stale || !self.pending.contains(&key) {
+                for (key, per_object) in made {
+                    if stale || !self.pending.remove(&key) {
                         continue;
                     }
-                    let entities = block
-                        .into_iter()
-                        .filter_map(|(group, mesh)| {
-                            let &mat_slot = self.materials.get(group)?;
-                            let mesh_id = ctx.assets.register_mesh(mesh);
-                            let ent = ctx.world.spawn();
-                            ctx.world.transforms.insert_tracked(
-                                ent,
-                                Transform::IDENTITY,
-                                ctx.world.tick,
-                            );
-                            ctx.world.renderables.insert_tracked(
-                                ent,
-                                Renderable {
-                                    meshlet_asset_id: mesh_id,
-                                    material_slot: mat_slot,
-                                    cast_shadows: false,
-                                    visible: true,
-                                    culled: false,
-                                },
-                                ctx.world.tick,
-                            );
-                            Some(ent)
-                        })
-                        .collect();
-                    self.blocks.insert(key, entities);
+                    for pool in &mut self.pools {
+                        if pool
+                            .slices
+                            .iter()
+                            .any(|sl| per_object.get(sl.object_idx).is_some_and(|v| !v.is_empty()))
+                        {
+                            pool.dirty = true;
+                        }
+                    }
+                    self.blocks.insert(key, per_object);
                 }
                 self.pending.clear();
             }
         }
 
-        let unreal_eye = space::unreal_position(eye);
-        let Ok(mut work) = self.work.try_lock() else {
-            return;
-        };
-        if self.forget {
-            work.grass.clear();
-            self.forget = false;
-        }
-        let changes = work.grass.update(unreal_eye, settings);
-        drop(work);
-
-        for key in &changes.dropped {
-            self.pending.remove(key);
-            for ent in self.blocks.remove(key).unwrap_or_default() {
-                ctx.world.despawn(ent);
+        if let Ok(mut work) = self.work.try_lock() {
+            if self.forget {
+                work.grass.clear();
+                self.forget = false;
             }
-        }
-        for (key, shadows) in &changes.shadows {
-            for &ent in self.blocks.get(key).into_iter().flatten() {
-                if let Some(r) = ctx.world.renderables.get_mut_tracked(ent, ctx.world.tick) {
-                    r.cast_shadows = *shadows;
-                }
-            }
-        }
+            let changes = work.grass.update(unreal_eye, settings);
+            drop(work);
 
-        let wanted = changes.wanted;
-        if self.making.is_some() || wanted.is_empty() {
-            return;
-        }
-        self.pending.extend(wanted.iter().copied());
-        let work_arc = Arc::clone(&self.work);
-        let density = settings.density;
-        let out_slot: Arc<Mutex<Option<MadeBlocks>>> = Arc::new(Mutex::new(None));
-        let worker_slot = Arc::clone(&out_slot);
-        std::thread::spawn(move || {
-            let start = Instant::now();
-            let mut made = Vec::new();
-            if let Ok(mut work) = work_arc.lock() {
-                let GrassWork {
-                    grass,
-                    surfaces,
-                    objects,
-                    groups,
-                } = &mut *work;
-                for key in wanted {
-                    let per_object = grass.build_block(key, density, surfaces);
-                    let block = groups
-                        .iter()
-                        .enumerate()
-                        .filter_map(|(group, members)| {
-                            let parts: Vec<(&Nmesh, &[GrassInstance])> = members
-                                .iter()
-                                .filter_map(|&index| {
-                                    let (object, _) = objects.get(index)?.as_ref()?;
-                                    Some((object, per_object.get(index)?.as_slice()))
-                                })
-                                .collect();
-                            Some((group, block_mesh(&parts)?))
-                        })
-                        .collect();
-                    made.push((key, block));
-                    if start.elapsed().as_secs_f64() > grass::BUILD_BUDGET {
-                        break;
+            for key in &changes.dropped {
+                self.pending.remove(key);
+                if let Some(removed) = self.blocks.remove(key) {
+                    for pool in &mut self.pools {
+                        if pool
+                            .slices
+                            .iter()
+                            .any(|sl| removed.get(sl.object_idx).is_some_and(|v| !v.is_empty()))
+                        {
+                            pool.dirty = true;
+                        }
                     }
                 }
             }
-            if let Ok(mut guard) = worker_slot.lock() {
-                *guard = Some(made);
+
+            let wanted = changes.wanted;
+            if self.making.is_none() && !wanted.is_empty() {
+                self.pending.extend(wanted.iter().copied());
+                let work_arc = Arc::clone(&self.work);
+                let density = settings.density;
+                let out_slot: Arc<Mutex<Option<MadeBlockInstances>>> = Arc::new(Mutex::new(None));
+                let worker_slot = Arc::clone(&out_slot);
+                std::thread::spawn(move || {
+                    let start = Instant::now();
+                    let mut made = Vec::new();
+                    if let Ok(mut work) = work_arc.lock() {
+                        let GrassWork { grass, surfaces } = &mut *work;
+                        for key in wanted {
+                            let per_object = grass.build_block(key, density, surfaces);
+                            made.push((key, per_object));
+                            if start.elapsed().as_secs_f64() > grass::BUILD_BUDGET {
+                                break;
+                            }
+                        }
+                    }
+                    if let Ok(mut guard) = worker_slot.lock() {
+                        *guard = Some(made);
+                    }
+                });
+                self.making = Some((out_slot, self.generation));
             }
-        });
-        self.making = Some((out_slot, self.generation));
+        }
+
+        self.flush_dirty_pools(1, unreal_eye, ctx);
+    }
+
+    fn flush_dirty_pools(
+        &mut self,
+        max_flushes: usize,
+        unreal_eye: [f32; 3],
+        ctx: &mut EngineContext,
+    ) {
+        if !self.pools.iter().any(|p| p.dirty) {
+            return;
+        }
+        let mut sorted_keys: Vec<(f32, BlockKey)> = self
+            .blocks
+            .keys()
+            .map(|&key| {
+                let cx = (key.0 as f32 + 0.5) * grass::BLOCK_SIZE;
+                let cy = (key.1 as f32 + 0.5) * grass::BLOCK_SIZE;
+                let dx = cx - unreal_eye[0];
+                let dy = cy - unreal_eye[1];
+                (dx * dx + dy * dy, key)
+            })
+            .collect();
+        sorted_keys.sort_by(|a, b| a.0.total_cmp(&b.0));
+
+        let tick = ctx.world.tick;
+        let mut flushed = 0usize;
+        for pool in &mut self.pools {
+            if !pool.dirty {
+                continue;
+            }
+            if flushed >= max_flushes {
+                break;
+            }
+            pool.dirty = false;
+
+            let any_active = pool.slices.iter().any(|sl| {
+                sorted_keys.iter().any(|&(_, key)| {
+                    self.blocks
+                        .get(&key)
+                        .and_then(|b| b.get(sl.object_idx))
+                        .is_some_and(|v| !v.is_empty())
+                })
+            });
+            if !any_active {
+                pool.has_active = false;
+                if let Some(r) = ctx.world.renderables.get_mut_tracked(pool.entity, tick) {
+                    r.visible = false;
+                }
+                continue;
+            }
+
+            let mut first_anchor: Option<[f32; 3]> = None;
+            'find_anchor: for sl in &pool.slices {
+                for &(_, key) in &sorted_keys {
+                    if let Some(inst) = self
+                        .blocks
+                        .get(&key)
+                        .and_then(|b| b.get(sl.object_idx))
+                        .and_then(|v| v.first())
+                        && let Some(&lv) = sl.local_vertices.first()
+                    {
+                        let p = space::position(grass::place(inst, lv));
+                        first_anchor = Some([p.x, p.y, p.z]);
+                        break 'find_anchor;
+                    }
+                }
+            }
+            let anchor = first_anchor.unwrap_or([0.0, -500.0, 0.0]);
+            let mut positions = Vec::with_capacity(pool.total_verts);
+
+            for sl in &pool.slices {
+                let slice_verts = sl.max_instances * sl.local_vertices.len();
+                let slice_start = positions.len();
+                let mut placed = 0usize;
+                'slice_loop: for &(_, key) in &sorted_keys {
+                    let Some(list) = self.blocks.get(&key).and_then(|b| b.get(sl.object_idx))
+                    else {
+                        continue;
+                    };
+                    for inst in list {
+                        if placed >= sl.max_instances {
+                            break 'slice_loop;
+                        }
+                        for &lv in &sl.local_vertices {
+                            let p = space::position(grass::place(inst, lv));
+                            positions.push([p.x, p.y, p.z]);
+                        }
+                        placed += 1;
+                    }
+                }
+                positions.resize(slice_start + slice_verts, anchor);
+            }
+            let normals = vec![[0.0, 1.0, 0.0]; pool.total_verts];
+            ctx.assets
+                .update_deformable_mesh(pool.mesh_id, positions, normals);
+            pool.has_active = true;
+            if let Some(r) = ctx.world.renderables.get_mut_tracked(pool.entity, tick) {
+                r.visible = true;
+            }
+            flushed += 1;
+        }
     }
 }
 

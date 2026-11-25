@@ -5,6 +5,7 @@
 //! culling (`HomRasterizer`), and rebuilds materials/lamps/props live when
 //! settings change. Port of `level.rs` (on `bevy-last`).
 
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::Arc;
 
@@ -122,28 +123,54 @@ pub fn transform_aabb(min: Vec3, max: Vec3, transform: Transform) -> HomBounds {
     }
 }
 
+/// Maximum static world-space chunks produced per level so simultaneous old +
+/// new `VulkanAaaaPipeline` BLAS allocations (`2 * (5 * meshes + 70) < 4,096`)
+/// never hit `VK_ERROR_TOO_MANY_OBJECTS` while leaving generous mesh slots for
+/// grass, particles, HUD weapons, and online A-Life NPCs.
+const MAX_STATIC_CHUNKS: usize = 260;
+
+/// Starting XZ sector width (metres) for static piece chunking; doubled
+/// automatically on large maps until chunk count fits [`MAX_STATIC_CHUNKS`].
+const MIN_CHUNK_SECTOR_M: f32 = 128.0;
+
+/// Camera-relative cull distance (metres), slightly beyond Monorok's `300 m`
+/// `primaryRay.TMax` in `aaaa_pbr_gi_post.slang`.
+const CULL_DISTANCE_M: f32 = 315.0;
+
+#[must_use]
+fn aabb_distance_sq(bounds: &HomBounds, p: Vec3) -> f32 {
+    let cx = p.x.clamp(bounds.min[0], bounds.max[0]);
+    let cy = p.y.clamp(bounds.min[1], bounds.max[1]);
+    let cz = p.z.clamp(bounds.min[2], bounds.max[2]);
+    Vec3::new(p.x - cx, p.y - cy, p.z - cz).length_sq()
+}
+
+#[must_use]
+fn flatten_mat4(m: &Mat4) -> [f32; 16] {
+    [
+        m.cols[0][0],
+        m.cols[0][1],
+        m.cols[0][2],
+        m.cols[0][3],
+        m.cols[1][0],
+        m.cols[1][1],
+        m.cols[1][2],
+        m.cols[1][3],
+        m.cols[2][0],
+        m.cols[2][1],
+        m.cols[2][2],
+        m.cols[2][3],
+        m.cols[3][0],
+        m.cols[3][1],
+        m.cols[3][2],
+        m.cols[3][3],
+    ]
+}
+
 /// Rasterizes `hom` against `view_proj` and marks occluded [`Renderable`]s
-/// with `culled = true` (leaving them in the ray-tracing `TLAS` for accurate
-/// indirect bounce and shadows, while skipping primary draw work).
+/// with `culled = true`.
 pub fn update_hom_occlusion(world: &mut World, hom: &mut LevelHom, view_proj: &Mat4) {
-    let vp_flat: [f32; 16] = [
-        view_proj.cols[0][0],
-        view_proj.cols[0][1],
-        view_proj.cols[0][2],
-        view_proj.cols[0][3],
-        view_proj.cols[1][0],
-        view_proj.cols[1][1],
-        view_proj.cols[1][2],
-        view_proj.cols[1][3],
-        view_proj.cols[2][0],
-        view_proj.cols[2][1],
-        view_proj.cols[2][2],
-        view_proj.cols[2][3],
-        view_proj.cols[3][0],
-        view_proj.cols[3][1],
-        view_proj.cols[3][2],
-        view_proj.cols[3][3],
-    ];
+    let vp_flat = flatten_mat4(view_proj);
     hom.rasterizer.prepare(&hom.triangles, &vp_flat);
     let Some(bounds_col) = world.custom_column::<HomBounds>() else {
         return;
@@ -166,6 +193,296 @@ pub fn update_hom_occlusion(world: &mut World, hom: &mut LevelHom, view_proj: &M
             r.culled = !visible;
         }
     }
+}
+
+/// Overrides Monorok's origin-centric `RenderCullAndSortSystem` (`150 m` from
+/// `(0, 0, 0)`) with camera-relative `315 m` distance culling and optional
+/// `level.hom` view-occlusion culling.
+pub fn update_camera_culling(world: &mut World, eye: Vec3, hom: Option<(&mut LevelHom, &Mat4)>) {
+    let max_dist_sq = CULL_DISTANCE_M * CULL_DISTANCE_M;
+    let tick = world.tick;
+
+    let render_ents: Vec<Entity> = world.renderables.iter().map(|(e, _)| e).collect();
+    for ent in render_ents {
+        let culled = world.transforms.get(ent).is_some_and(|tr| {
+            *tr != Transform::IDENTITY && (tr.position - eye).length_sq() > max_dist_sq
+        });
+        if let Some(r) = world.renderables.get_mut_tracked(ent, tick) {
+            r.culled = culled;
+        }
+    }
+
+    let pairs: Vec<(Entity, HomBounds)> = world
+        .custom_column::<HomBounds>()
+        .map(|col| col.iter().map(|(e, &b)| (e, b)).collect())
+        .unwrap_or_default();
+    if pairs.is_empty() {
+        return;
+    }
+
+    if let Some((hom, view_proj)) = hom {
+        let vp_flat = flatten_mat4(view_proj);
+        hom.rasterizer.prepare(&hom.triangles, &vp_flat);
+        let hom_active = hom.rasterizer.is_active();
+        for (ent, bounds) in pairs {
+            let far = aabb_distance_sq(&bounds, eye) > max_dist_sq;
+            let occluded = hom_active
+                && !far
+                && !hom
+                    .rasterizer
+                    .is_aabb_visible(&vp_flat, bounds.min, bounds.max);
+            if let Some(r) = world.renderables.get_mut_tracked(ent, tick) {
+                r.culled = far || occluded;
+            }
+        }
+    } else {
+        for (ent, bounds) in pairs {
+            let far = aabb_distance_sq(&bounds, eye) > max_dist_sq;
+            if let Some(r) = world.renderables.get_mut_tracked(ent, tick) {
+                r.culled = far;
+            }
+        }
+    }
+}
+
+/// World-space merged static mesh chunk sharing one `(look, prop, sector)` key.
+pub struct MergedStaticChunk {
+    pub look: usize,
+    pub prop: bool,
+    pub mesh: RuntimeMeshAsset,
+    pub bounds: HomBounds,
+}
+
+#[derive(Default)]
+struct ChunkAccumulator {
+    positions: Vec<[f32; 3]>,
+    normals: Vec<[f32; 3]>,
+    uvs: Vec<[f32; 2]>,
+    indices: Vec<u32>,
+    min: Vec3,
+    max: Vec3,
+}
+
+impl ChunkAccumulator {
+    fn new() -> Self {
+        Self {
+            positions: Vec::new(),
+            normals: Vec::new(),
+            uvs: Vec::new(),
+            indices: Vec::new(),
+            min: Vec3::splat(f32::INFINITY),
+            max: Vec3::splat(f32::NEG_INFINITY),
+        }
+    }
+}
+
+/// Merges static `pieces` into world-space [`MergedStaticChunk`]s grouped by
+/// `(look, prop, sector_x, sector_z)` with adaptive sector sizing so the total
+/// chunk count never exceeds [`MAX_STATIC_CHUNKS`].
+#[must_use]
+pub fn merge_static_pieces(
+    pieces: &[Piece],
+    template_meshes: &[RuntimeMeshAsset],
+    mesh_bounds: &[Option<(Vec3, Vec3)>],
+) -> Vec<MergedStaticChunk> {
+    if pieces.is_empty() {
+        return Vec::new();
+    }
+
+    let centers: Vec<Vec3> = pieces
+        .iter()
+        .map(|piece| {
+            if let Some(&(lo, hi)) = mesh_bounds.get(piece.mesh).and_then(Option::as_ref) {
+                space::transform_point(&piece.transform, (lo + hi) * 0.5)
+            } else {
+                piece.transform.position
+            }
+        })
+        .collect();
+
+    let mut sector_m = MIN_CHUNK_SECTOR_M;
+    let mut seen_keys: HashSet<(usize, bool, i32, i32)> = HashSet::new();
+    while sector_m < 8_192.0 {
+        seen_keys.clear();
+        let inv = 1.0 / sector_m;
+        for (piece, center) in pieces.iter().zip(centers.iter()) {
+            let Some(src) = template_meshes.get(piece.mesh) else {
+                continue;
+            };
+            if src.indices.len() < 3 || src.positions.len() < 3 {
+                continue;
+            }
+            let sx = (center.x * inv).floor() as i32;
+            let sz = (center.z * inv).floor() as i32;
+            seen_keys.insert((piece.look, piece.prop, sx, sz));
+            if seen_keys.len() > MAX_STATIC_CHUNKS {
+                break;
+            }
+        }
+        if seen_keys.len() <= MAX_STATIC_CHUNKS {
+            break;
+        }
+        sector_m *= 2.0;
+    }
+
+    let single_sector = seen_keys.len() > MAX_STATIC_CHUNKS;
+    let fold_prop = if single_sector {
+        let mut exact_pairs: HashSet<(usize, bool)> = HashSet::new();
+        for piece in pieces {
+            if let Some(src) = template_meshes.get(piece.mesh)
+                && src.indices.len() >= 3
+                && src.positions.len() >= 3
+            {
+                exact_pairs.insert((piece.look, piece.prop));
+            }
+        }
+        exact_pairs.len() > MAX_STATIC_CHUNKS
+    } else {
+        false
+    };
+    let inv_sector = 1.0 / sector_m;
+    let mut chunk_order: Vec<(usize, bool, i32, i32)> = Vec::with_capacity(seen_keys.len().max(16));
+    let mut chunk_map: HashMap<(usize, bool, i32, i32), usize> =
+        HashMap::with_capacity(seen_keys.len().max(16));
+    let mut accumulators: Vec<ChunkAccumulator> = Vec::with_capacity(seen_keys.len().max(16));
+
+    for (piece, center) in pieces.iter().zip(centers.iter()) {
+        let Some(src) = template_meshes.get(piece.mesh) else {
+            continue;
+        };
+        if src.indices.len() < 3 || src.positions.len() < 3 {
+            continue;
+        }
+        let (sx, sz) = if single_sector {
+            (0, 0)
+        } else {
+            (
+                (center.x * inv_sector).floor() as i32,
+                (center.z * inv_sector).floor() as i32,
+            )
+        };
+        let key = (piece.look, !fold_prop && piece.prop, sx, sz);
+        let acc_idx = match chunk_map.get(&key) {
+            Some(&idx) => idx,
+            None => {
+                let idx = accumulators.len();
+                chunk_map.insert(key, idx);
+                chunk_order.push(key);
+                accumulators.push(ChunkAccumulator::new());
+                idx
+            }
+        };
+        let acc = &mut accumulators[acc_idx];
+        let Ok(base) = u32::try_from(acc.positions.len()) else {
+            continue;
+        };
+        let Ok(vtx_count) = u32::try_from(src.positions.len()) else {
+            continue;
+        };
+        if base.checked_add(vtx_count).is_none() {
+            continue;
+        }
+
+        let tf = &piece.transform;
+        let is_identity = *tf == Transform::IDENTITY;
+        let s = tf.scale;
+        let flip_winding = (s.x * s.y * s.z) < 0.0;
+        let inv_scale = Vec3::new(
+            if s.x.abs() > 1e-6 { 1.0 / s.x } else { 1.0 },
+            if s.y.abs() > 1e-6 { 1.0 / s.y } else { 1.0 },
+            if s.z.abs() > 1e-6 { 1.0 / s.z } else { 1.0 },
+        );
+
+        acc.positions.reserve(src.positions.len());
+        acc.normals.reserve(src.positions.len());
+        acc.uvs.reserve(src.positions.len());
+        for (vi, &raw_p) in src.positions.iter().enumerate() {
+            let p = Vec3::new(raw_p[0], raw_p[1], raw_p[2]);
+            let wp = if is_identity {
+                p
+            } else {
+                space::transform_point(tf, p)
+            };
+            acc.min = acc.min.min(wp);
+            acc.max = acc.max.max(wp);
+            acc.positions.push([wp.x, wp.y, wp.z]);
+
+            let raw_n = src.normals.get(vi).copied().unwrap_or([0.0, 1.0, 0.0]);
+            if is_identity {
+                acc.normals.push(raw_n);
+            } else {
+                let n = Vec3::new(raw_n[0], raw_n[1], raw_n[2]);
+                let wn = (tf.rotation * n.component_mul(inv_scale)).normalize_or_zero();
+                let wn = if wn == Vec3::ZERO { Vec3::Y } else { wn };
+                acc.normals.push([wn.x, wn.y, wn.z]);
+            }
+
+            acc.uvs.push(src.uvs.get(vi).copied().unwrap_or([0.0, 0.0]));
+        }
+
+        let (tris, _) = src.indices.as_chunks::<3>();
+        acc.indices.reserve(tris.len() * 3);
+        if flip_winding {
+            for &[a, b, c] in tris {
+                acc.indices.extend([base + a, base + c, base + b]);
+            }
+        } else {
+            for &[a, b, c] in tris {
+                acc.indices.extend([base + a, base + b, base + c]);
+            }
+        }
+    }
+
+    let mut out: Vec<MergedStaticChunk> = chunk_order
+        .into_iter()
+        .zip(accumulators)
+        .filter_map(|((look, prop, _, _), acc)| {
+            if acc.indices.is_empty() {
+                return None;
+            }
+            Some(MergedStaticChunk {
+                look,
+                prop,
+                mesh: RuntimeMeshAsset {
+                    positions: acc.positions,
+                    normals: acc.normals,
+                    uvs: acc.uvs,
+                    indices: acc.indices,
+                    deformable: false,
+                },
+                bounds: HomBounds {
+                    min: [acc.min.x, acc.min.y, acc.min.z],
+                    max: [acc.max.x, acc.max.y, acc.max.z],
+                },
+            })
+        })
+        .collect();
+    if out.len() > MAX_STATIC_CHUNKS {
+        out.sort_by_key(|c| std::cmp::Reverse(c.mesh.indices.len()));
+        let tail = out.split_off(MAX_STATIC_CHUNKS);
+        if let Some(dst) = out.last_mut() {
+            for extra in tail {
+                if let Ok(base) = u32::try_from(dst.mesh.positions.len())
+                    && u32::try_from(extra.mesh.positions.len())
+                        .ok()
+                        .and_then(|n| base.checked_add(n))
+                        .is_some()
+                {
+                    dst.mesh.positions.extend(extra.mesh.positions);
+                    dst.mesh.normals.extend(extra.mesh.normals);
+                    dst.mesh.uvs.extend(extra.mesh.uvs);
+                    for idx in extra.mesh.indices {
+                        dst.mesh.indices.push(base + idx);
+                    }
+                    for k in 0..3 {
+                        dst.bounds.min[k] = dst.bounds.min[k].min(extra.bounds.min[k]);
+                        dst.bounds.max[k] = dst.bounds.max[k].max(extra.bounds.max[k]);
+                    }
+                }
+            }
+        }
+    }
+    out
 }
 
 /// Spawned lying inventory item awaiting registration with `items.rs`.
@@ -243,22 +560,96 @@ impl ActiveLevel {
             log_warn!("Noolith: {problem}");
         }
 
-        let texture_ids: Vec<u32> = scene
-            .images
-            .into_iter()
-            .map(|tex| {
-                ctx.assets
-                    .register_rgba8_texture(tex.width, tex.height, tex.rgba8)
-            })
-            .collect();
+        // Upload only referenced diffuse/albedo & grass textures (`<= 440`),
+        // skipping unused `lmap#*` lightmaps and `_bump` maps so total textures
+        // + meshes stay strictly under Vulkan's `4,096` allocation limit.
+        let img_count = scene.images.len();
+        let mut albedo_uses = vec![0usize; img_count];
+        for piece in &scene.pieces {
+            if let Some(look) = scene.looks.get(piece.look)
+                && let Some(b) = look.base
+                && let Some(slot) = albedo_uses.get_mut(b)
+            {
+                *slot += 4;
+            }
+        }
+        for look in &scene.looks {
+            if let Some(b) = look.base
+                && let Some(slot) = albedo_uses.get_mut(b)
+            {
+                *slot = (*slot).max(1);
+            }
+        }
+        if let Some(ref g) = scene.grass {
+            for (_, tex_idx) in g.objects.iter().flatten() {
+                if let Some(ti) = *tex_idx
+                    && let Some(slot) = albedo_uses.get_mut(ti)
+                {
+                    *slot += 100;
+                }
+            }
+        }
+        let mut ranked_imgs: Vec<usize> = (0..img_count).filter(|&i| albedo_uses[i] > 0).collect();
+        ranked_imgs.sort_by_key(|&i| std::cmp::Reverse(albedo_uses[i]));
+        let mut staged_images: Vec<Option<monorok::RuntimeTextureAsset>> =
+            scene.images.into_iter().map(Some).collect();
+        let mut texture_ids = vec![u32::MAX; img_count];
+        for idx in ranked_imgs {
+            if let Some(tex) = staged_images[idx].take() {
+                texture_ids[idx] = crate::textures::register_texture_capped(
+                    &mut ctx.assets,
+                    tex.width,
+                    tex.height,
+                    tex.rgba8,
+                    385,
+                )
+                .unwrap_or(u32::MAX);
+            }
+        }
 
         let template_meshes = scene.meshes;
+        let mut physic_mesh_use_counts = vec![0usize; template_meshes.len()];
+        for placed in &scene.physic {
+            if let Some(pm) = scene.physic_models.get(placed.model) {
+                for &(m_idx, _) in &pm.parts {
+                    if let Some(c) = physic_mesh_use_counts.get_mut(m_idx) {
+                        *c += 1;
+                    }
+                }
+            }
+        }
+        for item in &scene.items {
+            if let Some(pm) = scene.physic_models.get(item.physic.model) {
+                for &(m_idx, _) in &pm.parts {
+                    if let Some(c) = physic_mesh_use_counts.get_mut(m_idx) {
+                        *c += 1;
+                    }
+                }
+            }
+        }
+        let mut ranked_physic: Vec<usize> = (0..template_meshes.len())
+            .filter(|&i| physic_mesh_use_counts[i] > 0)
+            .collect();
+        ranked_physic.sort_by_key(|&i| std::cmp::Reverse(physic_mesh_use_counts[i]));
+        let mut used_by_physic = vec![false; template_meshes.len()];
+        for idx in ranked_physic {
+            used_by_physic[idx] = true;
+        }
         let mesh_ids: Vec<u32> = template_meshes
             .iter()
-            .map(|mesh| {
-                let mut static_copy = mesh.clone();
-                static_copy.deformable = false;
-                ctx.assets.register_mesh(static_copy)
+            .enumerate()
+            .map(|(idx, mesh)| {
+                if used_by_physic[idx]
+                    && mesh.positions.len() >= 3
+                    && mesh.indices.len() >= 3
+                    && mesh.indices.len().is_multiple_of(3)
+                {
+                    let mut static_copy = mesh.clone();
+                    static_copy.deformable = false;
+                    ctx.assets.register_mesh(static_copy)
+                } else {
+                    u32::MAX
+                }
             })
             .collect();
         let mesh_skins: Vec<Option<Arc<Skin>>> = scene
@@ -278,35 +669,51 @@ impl ActiveLevel {
             .map(|dl| ctx.assets.register_material(dl.material))
             .collect();
 
-        let mut piece_entities = Vec::with_capacity(scene.pieces.len());
-        for piece in &scene.pieces {
-            let Some(&mesh_id) = mesh_ids.get(piece.mesh) else {
+        let raw_piece_count = scene.pieces.len();
+        let mut canonical_look: Vec<usize> = Vec::with_capacity(drawn_looks.len());
+        for (i, dl) in drawn_looks.iter().enumerate() {
+            let first = drawn_looks[..i]
+                .iter()
+                .position(|prev| prev == dl)
+                .unwrap_or(i);
+            canonical_look.push(first);
+        }
+        let dedup_pieces: Vec<Piece> = scene
+            .pieces
+            .iter()
+            .map(|p| Piece {
+                mesh: p.mesh,
+                look: canonical_look.get(p.look).copied().unwrap_or(p.look),
+                transform: p.transform,
+                prop: p.prop,
+            })
+            .collect();
+        let merged_chunks =
+            merge_static_pieces(&dedup_pieces, &template_meshes, &scene.mesh_bounds);
+        let mut piece_entities = Vec::with_capacity(merged_chunks.len());
+        for chunk in merged_chunks {
+            let Some(&mat_slot) = material_slots.get(chunk.look) else {
                 continue;
             };
-            let Some(&mat_slot) = material_slots.get(piece.look) else {
-                continue;
-            };
-            let cast_shadows = drawn_looks.get(piece.look).is_none_or(|dl| dl.cast_shadows);
+            let cast_shadows = drawn_looks.get(chunk.look).is_none_or(|dl| dl.cast_shadows);
+            let mesh_id = ctx.assets.register_mesh(chunk.mesh);
             let ent = ctx.world.spawn();
             ctx.world
                 .transforms
-                .insert_tracked(ent, piece.transform, ctx.world.tick);
+                .insert_tracked(ent, Transform::IDENTITY, ctx.world.tick);
             ctx.world.renderables.insert_tracked(
                 ent,
                 Renderable {
                     meshlet_asset_id: mesh_id,
                     material_slot: mat_slot,
                     cast_shadows,
-                    visible: settings.props || !piece.prop,
+                    visible: settings.props || !chunk.prop,
                     culled: false,
                 },
                 ctx.world.tick,
             );
-            if let Some(&(lo, hi)) = scene.mesh_bounds.get(piece.mesh).and_then(Option::as_ref) {
-                ctx.world
-                    .insert_custom(ent, transform_aabb(lo, hi, piece.transform));
-            }
-            piece_entities.push((ent, piece.prop));
+            ctx.world.insert_custom(ent, chunk.bounds);
+            piece_entities.push((ent, chunk.prop));
         }
 
         let mut animated_instances = Vec::with_capacity(scene.animated.len());
@@ -380,6 +787,8 @@ impl ActiveLevel {
             }
         }
 
+        physics.jolt.rebuild_broadphase();
+
         let lamp_entities = if let Some(lamp_settings) = settings.lamps {
             lamps::spawn_lamps(
                 &mut ctx.world,
@@ -389,7 +798,7 @@ impl ActiveLevel {
             Vec::new()
         };
 
-        let grass = scene.grass.map(|g| LevelGrass::new(g, &texture_ids, ctx));
+        let mut grass = scene.grass.map(|g| LevelGrass::new(g, &texture_ids, ctx));
 
         let hom = scene.hom.map(|h| {
             let triangles = h.transformed(
@@ -432,12 +841,19 @@ impl ActiveLevel {
         );
         let mut particles = LevelParticles::default();
         particles.spawn_static_particles(&scene.static_particles);
+        particles.warm_up(&choice.game_dir, ctx);
+        let mut bullets = BulletsState::default();
+        bullets.warm_up(&choice.game_dir, ctx);
 
         let _ = player.sync_camera(0.0, shell, ctx.window_size(), (0.0, 0.0), |_| None, ctx);
+        if let Some(ref mut g) = grass {
+            g.warm_up(shell, player.eye(), ctx);
+        }
 
         log_info!(
-            "Noolith: spawned {} ({} pieces, {} animated, {} physics props, {} lamps, {} colliders)",
+            "Noolith: spawned {} ({} pieces in {} chunks, {} animated, {} physics props, {} lamps, {} colliders)",
             choice.level,
+            raw_piece_count,
             piece_entities.len(),
             animated_instances.len(),
             scene.physic.len() + spawned_items.len(),
@@ -447,7 +863,7 @@ impl ActiveLevel {
 
         Self {
             name: scene.name,
-            cell_or_piece_count: piece_entities.len(),
+            cell_or_piece_count: raw_piece_count,
             texture_ids,
             template_meshes,
             mesh_ids,
@@ -480,7 +896,7 @@ impl ActiveLevel {
             level_sound,
             level_items: LevelItems::default(),
             people: PeopleState::default(),
-            bullets: BulletsState::default(),
+            bullets,
             anomalies: AnomaliesState::default(),
             particles,
             zones: scene.zones,
@@ -521,8 +937,14 @@ impl ActiveLevel {
             .images
             .into_iter()
             .map(|t| {
-                ctx.assets
-                    .register_rgba8_texture(t.width, t.height, t.rgba8)
+                crate::textures::register_texture_capped(
+                    &mut ctx.assets,
+                    t.width,
+                    t.height,
+                    t.rgba8,
+                    990,
+                )
+                .unwrap_or(u32::MAX)
             })
             .collect();
         let m_ids: Vec<u32> = loaded
@@ -696,14 +1118,8 @@ impl ActiveLevel {
             grass.step(shell, eye, ctx);
         }
 
-        if let Some(ref mut hom) = self.hom {
-            let aspect = (viewport.0.max(1) as f32) / (viewport.1.max(1) as f32);
-            let fov_rad = ctx.environment.fov_y_degrees.to_radians();
-            let proj = Mat4::perspective_infinite_reverse_z_rh(fov_rad, aspect, 0.05);
-            let view = Mat4::look_at_rh(eye, ctx.environment.camera_target, Vec3::Y);
-            let vp = proj * view;
-            update_hom_occlusion(&mut ctx.world, hom, &vp);
-        }
+        let _ = viewport;
+        update_camera_culling(&mut ctx.world, eye, None);
     }
 
     /// Despawns all entities belonging to this level when returning to the menu
@@ -814,5 +1230,91 @@ mod tests {
             );
         update_hom_occlusion(&mut world, &mut hom, &vp_past);
         assert!(!world.renderables.get(rear).unwrap().culled);
+    }
+
+    #[test]
+    fn merge_static_pieces_combines_same_look_and_flips_mirrored_winding() {
+        let tri = RuntimeMeshAsset {
+            positions: vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
+            normals: vec![[1.0, 0.0, 0.0]; 3],
+            uvs: vec![[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]],
+            indices: vec![0, 1, 2],
+            deformable: false,
+        };
+        let pieces = vec![
+            Piece {
+                mesh: 0,
+                look: 2,
+                transform: Transform::from_xyz(10.0, 0.0, -5.0),
+                prop: false,
+            },
+            Piece {
+                mesh: 0,
+                look: 2,
+                transform: Transform {
+                    position: Vec3::new(12.0, 0.0, -5.0),
+                    rotation: monorok::core::Quat::IDENTITY,
+                    scale: Vec3::new(-1.0, 1.0, 1.0),
+                },
+                prop: false,
+            },
+        ];
+        let bounds = vec![Some((Vec3::ZERO, Vec3::new(1.0, 1.0, 0.0)))];
+        let chunks = merge_static_pieces(&pieces, &[tri], &bounds);
+        assert_eq!(chunks.len(), 1);
+        assert_eq!(chunks[0].look, 2);
+        assert!(!chunks[0].prop);
+        assert_eq!(chunks[0].mesh.positions.len(), 6);
+        // First triangle keeps [0, 1, 2]; mirrored second triangle flips to [3, 5, 4].
+        assert_eq!(chunks[0].mesh.indices, vec![0, 1, 2, 3, 5, 4]);
+        // Mirrored +X normal flips to -X.
+        assert_eq!(chunks[0].mesh.normals[0], [1.0, 0.0, 0.0]);
+        assert_eq!(chunks[0].mesh.normals[3], [-1.0, 0.0, 0.0]);
+        assert_eq!(chunks[0].bounds.min, [10.0, 0.0, -5.0]);
+        assert_eq!(chunks[0].bounds.max, [12.0, 1.0, -5.0]);
+    }
+
+    #[test]
+    fn camera_culling_rescues_entities_far_from_origin_near_camera() {
+        let mut world = World::new();
+        let eye = Vec3::new(280.0, 14.0, -340.0);
+
+        // First-person weapon >400m from (0,0,0), previously culled by origin check.
+        let hands = world.spawn();
+        world.transforms.insert(
+            hands,
+            Transform::from_position(eye + Vec3::new(0.0, -0.1, -0.3)),
+        );
+        world.renderables.insert(
+            hands,
+            Renderable {
+                meshlet_asset_id: 0,
+                material_slot: 0,
+                cast_shadows: false,
+                visible: true,
+                culled: true,
+            },
+        );
+
+        // Distant NPC 500m away from camera eye -> should be culled.
+        let far_npc = world.spawn();
+        world.transforms.insert(
+            far_npc,
+            Transform::from_position(eye + Vec3::new(500.0, 0.0, 0.0)),
+        );
+        world.renderables.insert(
+            far_npc,
+            Renderable {
+                meshlet_asset_id: 0,
+                material_slot: 0,
+                cast_shadows: true,
+                visible: true,
+                culled: false,
+            },
+        );
+
+        update_camera_culling(&mut world, eye, None);
+        assert!(!world.renderables.get(hands).unwrap().culled);
+        assert!(world.renderables.get(far_npc).unwrap().culled);
     }
 }

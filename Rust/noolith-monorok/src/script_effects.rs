@@ -229,7 +229,7 @@ pub fn apply_post_effectors(
         (info.color_base[0] * 2.0 + info.color_base[1] * 2.0 + info.color_base[2] * 2.0) / 3.0;
     let add_luma = (info.color_add[0] + info.color_add[1] + info.color_add[2]) / 3.0;
     let gain = (base_luma + add_luma).max(0.05);
-    env.exposure_ev100 += gain.log2();
+    env.exposure_ev100 -= gain.log2();
     env.bloom_intensity =
         (env.bloom_intensity + add_luma.max(0.0) * 0.75 + info.blur * 0.35).clamp(0.0, 1.8);
     let duality = info.duality_h.hypot(info.duality_v);
@@ -367,7 +367,7 @@ mod tests {
             ..PostProcessInfo::default()
         };
         apply_post_effectors(Some(&nv), None, &shell, &mut tested);
-        assert!(tested.exposure_ev100 > baseline.exposure_ev100);
+        assert!(tested.exposure_ev100 < baseline.exposure_ev100);
         assert!(tested.film_grain > baseline.film_grain);
         assert!(tested.chromatic_aberration > baseline.chromatic_aberration);
     }

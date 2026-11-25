@@ -54,7 +54,7 @@ const PLAYER_NO_GRAVITY: f32 = 0.1;
 const NEAR_MARGIN: f32 = 1.0;
 const LARGEST_RADIUS: f32 = 1.5;
 const CELL_SIZE_M: f32 = 16.0;
-const LIGHTS_SHOWN_M: f32 = 80.0;
+const LIGHTS_SHOWN_M: f32 = 18.0;
 
 /// Particle command emitted by an anomalous zone (`particles.rs`).
 #[derive(Clone, Debug)]

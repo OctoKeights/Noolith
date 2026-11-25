@@ -13,7 +13,7 @@ use std::sync::Arc;
 
 use monorok::EngineContext;
 use monorok::core::{Mat4, Quat, Vec3};
-use monorok::ecs::{Entity, PointLight, Renderable, SpotLight, Transform};
+use monorok::ecs::{Entity, Renderable, Transform};
 use monorok::physics::{
     BodyHandle, ColliderShape, CollisionEvent, CollisionLayers, CompoundSubShape, JointConstraint,
     JoltWorld, RayHit, RigidBodyDesc, SpatialQueryFilter,
@@ -30,8 +30,8 @@ use noolith_game::physics::{
 };
 use noolith_game::spawn::BreakableSpawn;
 
-use crate::lamps::{self, LevelLamp};
-use crate::materials::{self, DrawSettings};
+use crate::lamps::LevelLamp;
+use crate::materials::DrawSettings;
 use crate::models::{self, RuntimeModel, RuntimeModels, SkinnedPart, bone_transform};
 use crate::scene::{Look, PhysicModel, PlacedPhysic, Skin, StaticColliderShape};
 use crate::space;
@@ -138,6 +138,7 @@ struct RigidVisual {
 
 struct SkinnedShellVisual {
     bodies: Vec<BodyHandle>,
+    last_poses: Vec<(Vec3, Quat)>,
     body_of_bone: Vec<Option<usize>>,
     bone_local_in_body: Vec<Transform>,
     stay_world: Vec<Transform>,
@@ -356,6 +357,7 @@ impl LevelPhysics {
             b.orientation = transform.rotation;
             b.prev_orientation = transform.rotation;
             b.layers = CollisionLayers::new(LAYER_WORLD, u32::MAX);
+            b.sleeping = true;
         }
         self.body_materials.insert(handle, props.material);
         handle
@@ -379,20 +381,67 @@ impl LevelPhysics {
     }
 
     fn build_shell_body_collider(&mut self, shapes: &[BodyShape]) -> ColliderShape {
+        let clamp_pos = |v: Vec3| -> Vec3 {
+            Vec3::new(
+                if v.x.is_finite() {
+                    v.x.clamp(-3.0, 3.0)
+                } else {
+                    0.0
+                },
+                if v.y.is_finite() {
+                    v.y.clamp(-3.0, 3.0)
+                } else {
+                    0.0
+                },
+                if v.z.is_finite() {
+                    v.z.clamp(-3.0, 3.0)
+                } else {
+                    0.0
+                },
+            )
+        };
+        let clamp_ext = |v: Vec3| -> Vec3 {
+            Vec3::new(
+                if v.x.is_finite() {
+                    v.x.abs().clamp(0.02, 2.5)
+                } else {
+                    0.1
+                },
+                if v.y.is_finite() {
+                    v.y.abs().clamp(0.02, 2.5)
+                } else {
+                    0.1
+                },
+                if v.z.is_finite() {
+                    v.z.abs().clamp(0.02, 2.5)
+                } else {
+                    0.1
+                },
+            )
+        };
+        let clamp_dim = |cm: f32| -> f32 {
+            let m = cm / 100.0;
+            if m.is_finite() {
+                m.clamp(0.02, 2.5)
+            } else {
+                0.1
+            }
+        };
+
         if shapes.len() == 1 {
             match shapes[0] {
                 BodyShape::Sphere { centre, radius }
-                    if space::position(centre).length_sq() < 1e-6 =>
+                    if clamp_pos(space::position(centre)).length_sq() < 1e-6 =>
                 {
                     return ColliderShape::Sphere {
-                        radius: (radius / 100.0).max(0.02),
+                        radius: clamp_dim(radius),
                     };
                 }
                 BodyShape::Box { at, half } => {
                     let tf = bone_transform(&at);
-                    if tf.position.length_sq() < 1e-6 && (tf.rotation.w.abs() > 0.9999) {
+                    if clamp_pos(tf.position).length_sq() < 1e-6 && (tf.rotation.w.abs() > 0.9999) {
                         return ColliderShape::Box {
-                            half_extents: space::position(half).abs().max(Vec3::splat(0.02)),
+                            half_extents: clamp_ext(space::position(half)),
                         };
                     }
                 }
@@ -405,18 +454,18 @@ impl LevelPhysics {
                 BodyShape::Box { at, half } => {
                     let tf = bone_transform(&at);
                     CompoundSubShape {
-                        local_position: tf.position,
+                        local_position: clamp_pos(tf.position),
                         local_rotation: tf.rotation,
                         shape: ColliderShape::Box {
-                            half_extents: space::position(half).abs().max(Vec3::splat(0.02)),
+                            half_extents: clamp_ext(space::position(half)),
                         },
                     }
                 }
                 BodyShape::Sphere { centre, radius } => CompoundSubShape {
-                    local_position: space::position(centre),
+                    local_position: clamp_pos(space::position(centre)),
                     local_rotation: Quat::IDENTITY,
                     shape: ColliderShape::Sphere {
-                        radius: (radius / 100.0).max(0.02),
+                        radius: clamp_dim(radius),
                     },
                 },
                 BodyShape::Cylinder {
@@ -425,14 +474,14 @@ impl LevelPhysics {
                     half_height,
                     radius,
                 } => CompoundSubShape {
-                    local_position: space::position(centre),
+                    local_position: clamp_pos(space::position(centre)),
                     local_rotation: quat_from_rotation_arc(
                         Vec3::Y,
                         space::direction(direction).normalize_or_zero(),
                     ),
                     shape: ColliderShape::Cylinder {
-                        half_height: (half_height / 100.0).max(0.02),
-                        radius: (radius / 100.0).max(0.02),
+                        half_height: clamp_dim(half_height),
+                        radius: clamp_dim(radius),
                     },
                 },
             })
@@ -552,6 +601,7 @@ impl LevelPhysics {
                 object,
                 shell,
                 skeleton,
+                static_mesh_ids,
                 template_meshes,
                 mesh_skins,
                 material_slots,
@@ -581,6 +631,7 @@ impl LevelPhysics {
         object: &PlacedPhysic,
         shell: &Shell,
         skeleton: &Skeleton,
+        static_mesh_ids: &[u32],
         template_meshes: &[monorok::RuntimeMeshAsset],
         mesh_skins: &[Option<Arc<Skin>>],
         material_slots: &[u32],
@@ -613,7 +664,7 @@ impl LevelPhysics {
                 .transform
                 .mul_transform(&bone_transform(&bind[body_def.bone]));
             let inv_mass = if is_dynamic {
-                1.0 / body_def.mass.max(0.1)
+                1.0 / body_def.mass.max(1.5)
             } else {
                 0.0
             };
@@ -636,7 +687,7 @@ impl LevelPhysics {
                 b.orientation = world_tf.rotation;
                 b.prev_orientation = world_tf.rotation;
                 b.layers = layers;
-                if is_dynamic && !object.awake && object.velocity == Vec3::ZERO {
+                if !is_dynamic || (!object.awake && object.velocity == Vec3::ZERO) {
                     b.sleeping = true;
                 }
             }
@@ -691,28 +742,76 @@ impl LevelPhysics {
                     rotation: b.orientation,
                     scale: Vec3::ONE,
                 });
-        let mut parts = Vec::with_capacity(model.parts.len());
+        let rigid_single_body =
+            shell.bodies.len() == 1 && object.pose.is_none() && shell.joints.is_empty();
+        let mut parts = Vec::with_capacity(if rigid_single_body {
+            0
+        } else {
+            model.parts.len()
+        });
         let mut render_entities = Vec::with_capacity(model.parts.len());
-        for &(m_idx, l_idx) in &model.parts {
-            let Some(template) = template_meshes.get(m_idx) else {
-                continue;
-            };
-            let Some(&mat_slot) = material_slots.get(l_idx) else {
-                continue;
-            };
-            let cast_shadows = looks.get(l_idx).is_none_or(Look::traced);
-            let skin = mesh_skins.get(m_idx).cloned().flatten();
-            let sp = SkinnedPart::spawn(
-                template,
-                skin,
-                mat_slot,
-                cast_shadows,
-                visible,
-                first_tf,
-                ctx,
-            );
-            render_entities.push(sp.render_entity);
-            parts.push(sp);
+        if rigid_single_body {
+            let local_offset =
+                space::invert_transform(&bone_transform(&bind[shell.bodies[0].bone]));
+            let world_render_tf = first_tf.mul_transform(&local_offset);
+            let is_dyn = !shell.bodies[0].fixed && object.simulate;
+            for &(m_idx, l_idx) in &model.parts {
+                let Some(&mesh_id) = static_mesh_ids.get(m_idx).filter(|&&id| id != u32::MAX)
+                else {
+                    continue;
+                };
+                let Some(&mat_slot) = material_slots.get(l_idx) else {
+                    continue;
+                };
+                let cast_shadows =
+                    object.lamp.is_none() && looks.get(l_idx).is_none_or(Look::traced);
+                let ent = ctx.world.spawn();
+                ctx.world
+                    .transforms
+                    .insert_tracked(ent, world_render_tf, ctx.world.tick);
+                ctx.world.renderables.insert_tracked(
+                    ent,
+                    Renderable {
+                        meshlet_asset_id: mesh_id,
+                        material_slot: mat_slot,
+                        cast_shadows,
+                        visible,
+                        culled: false,
+                    },
+                    ctx.world.tick,
+                );
+                if is_dyn {
+                    self.rigid_visuals.push(RigidVisual {
+                        render_entity: ent,
+                        body: bodies[0],
+                        local_offset,
+                    });
+                }
+                render_entities.push(ent);
+            }
+        } else {
+            for &(m_idx, l_idx) in &model.parts {
+                let Some(template) = template_meshes.get(m_idx) else {
+                    continue;
+                };
+                let Some(&mat_slot) = material_slots.get(l_idx) else {
+                    continue;
+                };
+                let cast_shadows =
+                    object.lamp.is_none() && looks.get(l_idx).is_none_or(Look::traced);
+                let skin = mesh_skins.get(m_idx).cloned().flatten();
+                let sp = SkinnedPart::spawn(
+                    template,
+                    skin,
+                    mat_slot,
+                    cast_shadows,
+                    visible,
+                    first_tf,
+                    ctx,
+                );
+                render_entities.push(sp.render_entity);
+                parts.push(sp);
+            }
         }
 
         let mut attached_lamps = Vec::new();
@@ -778,18 +877,24 @@ impl LevelPhysics {
             }
         }
 
-        let skinned_index = self.skinned_shells.len();
-        self.skinned_shells.push(SkinnedShellVisual {
-            bodies: bodies.clone(),
-            body_of_bone: shell.body_of_bone.clone(),
-            bone_local_in_body,
-            stay_world,
-            removed_bones: vec![false; skeleton.len()],
-            inverse_bindposes: inv_bp,
-            parts,
-            attached_lamps,
-            force_dirty: true,
-        });
+        let skinned_index = if !parts.is_empty() || !attached_lamps.is_empty() {
+            let idx = self.skinned_shells.len();
+            self.skinned_shells.push(SkinnedShellVisual {
+                last_poses: vec![(Vec3::ZERO, Quat::IDENTITY); bodies.len()],
+                bodies: bodies.clone(),
+                body_of_bone: shell.body_of_bone.clone(),
+                bone_local_in_body,
+                stay_world,
+                removed_bones: vec![false; skeleton.len()],
+                inverse_bindposes: inv_bp,
+                parts,
+                attached_lamps,
+                force_dirty: true,
+            });
+            Some(idx)
+        } else {
+            None
+        };
 
         let lamp_damageable = object.lamp.as_deref().is_some_and(|l| l.health > 0.0);
         let init_health = object
@@ -809,7 +914,7 @@ impl LevelPhysics {
             bodies: bodies.clone(),
             render_entities: render_entities.clone(),
             light_entities: light_entities.clone(),
-            skinned_index: Some(skinned_index),
+            skinned_index,
             breakable: object.breakable,
             destroyable: model.destroyable.clone(),
             lamp_damageable,
@@ -876,7 +981,7 @@ impl LevelPhysics {
                 },
                 u32::MAX,
             );
-            if is_dynamic && !object.awake && object.velocity == Vec3::ZERO {
+            if !is_dynamic || (!object.awake && object.velocity == Vec3::ZERO) {
                 b.sleeping = true;
             }
         }
@@ -887,7 +992,7 @@ impl LevelPhysics {
         let local_mesh_offset = Transform::from_position(-local_centre);
         let mut render_entities = Vec::with_capacity(model.parts.len());
         for &(m_idx, l_idx) in &model.parts {
-            let Some(&mesh_id) = static_mesh_ids.get(m_idx) else {
+            let Some(&mesh_id) = static_mesh_ids.get(m_idx).filter(|&&id| id != u32::MAX) else {
                 continue;
             };
             let Some(&mat_slot) = material_slots.get(l_idx) else {
@@ -920,18 +1025,44 @@ impl LevelPhysics {
         }
 
         let mut light_entities = Vec::new();
-        if let (Some(lamp_state), Some(ls)) = (object.lamp.as_deref(), lamp_settings)
-            && let Some(built) = build_hanging_lamp(lamp_state, false, ls)
-            && built.visible
-        {
-            let l_ent = spawn_hanging_light_entity(
-                &mut ctx.world,
-                &built,
-                lamp_state.flags & lamp_flags::TYPE_SPOT != 0,
-                lamp_state.spot_cone_angle,
-                object.transform,
-            );
-            light_entities.push(l_ent);
+        if let (Some(lamp_state), Some(ls)) = (object.lamp.as_deref(), lamp_settings) {
+            let skel_bind = model.skeleton.as_ref().map(|sk| (sk, bind_pose(sk)));
+            for (is_ambient, built_lamp, bone_name) in [
+                (
+                    false,
+                    build_hanging_lamp(lamp_state, false, ls),
+                    lamp_state.light_main_bone.as_str(),
+                ),
+                (
+                    true,
+                    build_hanging_lamp(lamp_state, true, ls),
+                    lamp_state.light_ambient_bone.as_str(),
+                ),
+            ] {
+                let Some(built) = built_lamp.filter(|l| l.visible) else {
+                    continue;
+                };
+                let bone_tf = skel_bind
+                    .as_ref()
+                    .and_then(|(sk, bind)| {
+                        let lower = bone_name.to_ascii_lowercase();
+                        (!lower.is_empty())
+                            .then(|| sk.names.iter().position(|n| *n == lower))
+                            .flatten()
+                            .and_then(|idx| bind.get(idx))
+                            .map(bone_transform)
+                    })
+                    .unwrap_or(Transform::IDENTITY);
+                let world_light_tf = object.transform.mul_transform(&bone_tf);
+                let l_ent = spawn_hanging_light_entity(
+                    &mut ctx.world,
+                    &built,
+                    (lamp_state.flags & lamp_flags::TYPE_SPOT != 0) && !is_ambient,
+                    lamp_state.spot_cone_angle,
+                    world_light_tf,
+                );
+                light_entities.push(l_ent);
+            }
         }
 
         let lamp_damageable = object.lamp.as_deref().is_some_and(|l| l.health > 0.0);
@@ -980,11 +1111,11 @@ impl LevelPhysics {
         draw_settings: &DrawSettings,
         ctx: &mut EngineContext,
     ) -> SpawnedPhysicProp {
-        let mut mat_slots = Vec::with_capacity(model.looks.len());
-        for look in &model.looks {
-            let dl = materials::build_material(look, &model.texture_ids, draw_settings);
-            mat_slots.push(ctx.assets.register_material(dl.material));
-        }
+        let mat_slots: Vec<u32> = model
+            .materials_for(draw_settings, ctx)
+            .into_iter()
+            .map(|(s, _)| s)
+            .collect();
         let default_material = shell
             .as_ref()
             .and_then(|s| {
@@ -1002,16 +1133,11 @@ impl LevelPhysics {
             default_material,
             destroyable: None,
         };
-        let static_ids: Vec<u32> = if shell.is_none() {
-            model
-                .template_meshes
-                .iter()
-                .map(|m| {
-                    let mut rigid = m.clone();
-                    rigid.deformable = false;
-                    ctx.assets.register_mesh(rigid)
-                })
-                .collect()
+        let use_rigid_meshes = shell
+            .as_ref()
+            .is_none_or(|s| s.bodies.len() == 1 && pose.is_none() && s.joints.is_empty());
+        let static_ids: Vec<u32> = if use_rigid_meshes {
+            model.static_meshes_for(ctx)
         } else {
             Vec::new()
         };
@@ -1361,13 +1487,23 @@ impl LevelPhysics {
                 .insert_tracked(rv.render_entity, world_tf, tick);
         }
 
+        let eye = ctx.environment.camera_eye;
+        let cam_fwd = (ctx.environment.camera_target - eye).normalize_or_zero();
+        let mut shell_refits_this_frame = 0usize;
+
         for sk in &mut self.skinned_shells {
-            let any_awake = sk.force_dirty
-                || sk
-                    .bodies
-                    .iter()
-                    .any(|&h| self.jolt.body(h).is_some_and(|b| !b.sleeping));
-            if !any_awake {
+            let forced = sk.force_dirty;
+            let any_moved = forced
+                || sk.bodies.iter().enumerate().any(|(idx, &h)| {
+                    self.jolt.body(h).is_some_and(|b| {
+                        !b.sleeping && {
+                            let (lp, lr) = sk.last_poses[idx];
+                            (b.position - lp).length_sq() > 1e-5
+                                || b.orientation.dot(lr).abs() < 0.99995
+                        }
+                    })
+                });
+            if !any_moved {
                 continue;
             }
             sk.force_dirty = false;
@@ -1385,35 +1521,56 @@ impl LevelPhysics {
             };
             let inv_first = space::invert_transform(&first_tf);
 
-            let mut model_bones = Vec::with_capacity(sk.body_of_bone.len());
-            for bone_idx in 0..sk.body_of_bone.len() {
-                if sk.removed_bones[bone_idx] {
-                    model_bones.push(Transform {
-                        position: Vec3::ZERO,
-                        rotation: Quat::IDENTITY,
-                        scale: Vec3::ZERO,
-                    });
-                    continue;
-                }
-                let world_bone = match sk.body_of_bone[bone_idx] {
-                    Some(b_idx) => {
-                        let b_tf = sk
-                            .bodies
-                            .get(b_idx)
-                            .and_then(|&h| self.jolt.body(h))
-                            .map_or(first_tf, |b| Transform {
-                                position: b.position,
-                                rotation: b.orientation,
-                                scale: Vec3::ONE,
-                            });
-                        b_tf.mul_transform(&sk.bone_local_in_body[bone_idx])
-                    }
-                    None => sk.stay_world[bone_idx],
-                };
-                model_bones.push(inv_first.mul_transform(&world_bone));
-            }
+            let to_shell = first_tf.position - eye;
+            let dist_sq = to_shell.length_sq();
+            let in_view =
+                dist_sq <= 35.0 * 35.0 && (dist_sq <= 16.0 || to_shell.dot(cam_fwd) > -1.5);
+            let do_refit = forced || (in_view && shell_refits_this_frame < 4);
 
-            let palette = models::build_skinning_palette(&model_bones, &sk.inverse_bindposes);
+            let palette = if do_refit && !sk.parts.is_empty() {
+                for (idx, &h) in sk.bodies.iter().enumerate() {
+                    if let Some(b) = self.jolt.body(h) {
+                        sk.last_poses[idx] = (b.position, b.orientation);
+                    }
+                }
+                if !forced {
+                    shell_refits_this_frame += sk.parts.len().max(1);
+                }
+                let mut model_bones = Vec::with_capacity(sk.body_of_bone.len());
+                for bone_idx in 0..sk.body_of_bone.len() {
+                    if sk.removed_bones[bone_idx] {
+                        model_bones.push(Transform {
+                            position: Vec3::ZERO,
+                            rotation: Quat::IDENTITY,
+                            scale: Vec3::ZERO,
+                        });
+                        continue;
+                    }
+                    let world_bone = match sk.body_of_bone[bone_idx] {
+                        Some(b_idx) => {
+                            let b_tf = sk
+                                .bodies
+                                .get(b_idx)
+                                .and_then(|&h| self.jolt.body(h))
+                                .map_or(first_tf, |b| Transform {
+                                    position: b.position,
+                                    rotation: b.orientation,
+                                    scale: Vec3::ONE,
+                                });
+                            b_tf.mul_transform(&sk.bone_local_in_body[bone_idx])
+                        }
+                        None => sk.stay_world[bone_idx],
+                    };
+                    model_bones.push(inv_first.mul_transform(&world_bone));
+                }
+                Some(models::build_skinning_palette(
+                    &model_bones,
+                    &sk.inverse_bindposes,
+                ))
+            } else {
+                None
+            };
+
             for part in &sk.parts {
                 ctx.world
                     .transforms
@@ -1425,7 +1582,9 @@ impl LevelPhysics {
                 {
                     r.visible = props_visible;
                 }
-                part.apply_palette(&palette, &mut ctx.assets);
+                if let Some(ref pal) = palette {
+                    part.apply_palette(pal, &mut ctx.assets);
+                }
             }
 
             for lamp in &sk.attached_lamps {
@@ -1481,6 +1640,9 @@ fn build_hanging_lamp(
     ambient: bool,
     settings: LampSettings,
 ) -> Option<Lamp> {
+    if state.health <= 0.0 {
+        return None;
+    }
     if ambient {
         if state.flags & lamp_flags::POINT_AMBIENT == 0
             || state.ambient_radius <= 0.0
@@ -1494,13 +1656,26 @@ fn build_hanging_lamp(
             range: state.ambient_radius * 100.0,
             ..LevelLight::default()
         };
-        Some(Lamp::new(0, &light, settings, 1.0, false))
+        Some(Lamp::new(
+            0,
+            &light,
+            LampSettings {
+                shadows: false,
+                ..settings
+            },
+            1.0,
+            true,
+        ))
     } else {
         if state.range <= 0.0 {
             return None;
         }
         let is_spot = state.flags & lamp_flags::TYPE_SPOT != 0;
-        let shadows = state.flags & lamp_flags::CAST_SHADOW != 0;
+        // Monorok a98aaa8's TLAS shadow ray does not yet mask out `Renderable::cast_shadows = false`,
+        // so keeping `shadows = false` on `.ogf` hanging fixtures prevents bulb/cage self-occlusion
+        // while static `level.light`s (`lamps.rs`) cast full ray-traced room shadows.
+        let _ = settings.shadows;
+        let shadows = false;
         let light = LevelLight {
             light_type: if is_spot { 2 } else { 1 },
             color: state.light_colour(),
@@ -1508,7 +1683,16 @@ fn build_hanging_lamp(
             theta: state.spot_cone_angle * 0.5,
             ..LevelLight::default()
         };
-        Some(Lamp::new(0, &light, settings, 1.0, shadows))
+        Some(Lamp::new(
+            0,
+            &light,
+            LampSettings {
+                shadows,
+                ..settings
+            },
+            1.0,
+            true,
+        ))
     }
 }
 
@@ -1521,41 +1705,13 @@ fn spawn_hanging_light_entity(
 ) -> Entity {
     let ent = world.spawn();
     world.transforms.insert_tracked(ent, place, world.tick);
-    let color = Vec3::new(lamp.colour[0], lamp.colour[1], lamp.colour[2]);
-    let intensity_lumens = lamps::lumens(lamp);
-    let range_m = (lamp.range / 100.0).max(0.1);
-    if is_spot {
-        let outer = (cone_angle_rad * 0.5).clamp(0.1, 1.45);
-        world.spot_lights.insert_tracked(
-            ent,
-            SpotLight {
-                color,
-                intensity_lumens,
-                range_m,
-                inner_cone_rad: outer * 0.75,
-                outer_cone_rad: outer,
-                source_radius_m: 0.05,
-                cast_shadows: false,
-            },
-            world.tick,
-        );
-    } else {
-        world.point_lights.insert_tracked(
-            ent,
-            PointLight {
-                color,
-                intensity_lumens,
-                range_m,
-                source_radius_m: 0.05,
-                cast_shadows: false,
-            },
-            world.tick,
-        );
-    }
+    let outer = (cone_angle_rad.to_degrees().clamp(1.0, 120.0) * 0.5).to_radians();
     world.insert_custom(
         ent,
         LevelLamp {
             lamp: lamp.clone(),
+            is_spot,
+            outer_cone_rad: outer,
             switched_off: false,
         },
     );
