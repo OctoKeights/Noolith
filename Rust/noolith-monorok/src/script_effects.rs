@@ -237,6 +237,7 @@ pub fn apply_post_effectors(
         (env.chromatic_aberration + duality * 0.18 + info.gray * 0.004).clamp(0.0, 0.06);
     env.film_grain = (env.film_grain + info.noise_intensity * 0.08).clamp(0.0, 0.15);
     env.vignette_intensity = (env.vignette_intensity + info.gray * 0.25).clamp(0.0, 0.75);
+    env.saturation = (env.saturation * (1.0 - info.gray.clamp(0.0, 1.0))).clamp(0.0, 2.5);
 }
 
 /// Active script sound ownership bridge mapping `SoundBoard` handles to

@@ -1244,6 +1244,15 @@ impl ActiveLevel {
         } else {
             ctx.environment.sun_direction = self.sun;
             ctx.environment.sun_illuminance_lux = SUN_LUX;
+            ctx.environment.volumetric_fog_density = 0.0;
+            ctx.environment.fog_color = None;
+            if shell.settings.get("noolith.FogScale") > 0.0 {
+                ctx.environment.fog_start_m = 25.0;
+                ctx.environment.fog_end_m = 320.0;
+            } else {
+                ctx.environment.fog_start_m = 0.0;
+                ctx.environment.fog_end_m = 0.0;
+            }
             environment::apply_post_settings(shell, &mut ctx.environment);
         }
 

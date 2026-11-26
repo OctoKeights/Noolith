@@ -14,14 +14,14 @@ use noolith_game::environment::{ClockSettings, Environment};
 use crate::shell::Shell;
 use crate::{log_debug, log_info, log_warn, space};
 
-/// Calibrated midday sun illuminance (`44_000.0` lux -> `sun_scale = 1.375`
-/// for weather sun colour `1.0`) balanced for X-Ray diffuse albedo ranges and
-/// Monorok's SVGF multi-bounce GI without blowing out sunlit ground or skies.
-pub const SUN_LUX: f32 = 44_000.0;
+/// Calibrated midday sun illuminance (`56_000.0` lux -> `sun_scale = 1.75`
+/// for weather sun colour `1.0`) balanced for X-Ray diffuse albedo ranges,
+/// Frostbite energy-conserving Disney diffuse, and `AgxPunchy` tonemapping.
+pub const SUN_LUX: f32 = 56_000.0;
 
-/// Base manual camera EV100 (`0.45` -> `exposure = 0.732`) before user
+/// Base manual camera EV100 (`0.10` -> `exposure = 0.933`) before user
 /// `noolith.Exposure` stops.
-pub const EV100: f32 = 0.45;
+pub const EV100: f32 = 0.10;
 
 /// Parses `"HH:MM"` (24-hour clock) into seconds since midnight (`noolith.Time`).
 #[must_use]
@@ -214,18 +214,40 @@ impl LevelEnvironment {
             dir = -dir;
         }
         env.sun_direction = dir;
-        env.sun_color = tint;
+        env.sun_color = Vec3::new(tint.x.powf(1.35), tint.y.powf(1.35), tint.z.powf(1.35));
         env.sun_illuminance_lux = brightness * SUN_LUX;
 
-        let hemi_luma = (mix.hemi_color.x + mix.hemi_color.y + mix.hemi_color.z) / 3.0;
-        env.sky_intensity = (hemi_luma * 1.05).clamp(0.08, 1.15);
+        let hemi_luma =
+            mix.hemi_color.x * 0.2126 + mix.hemi_color.y * 0.7152 + mix.hemi_color.z * 0.0722;
+        let amb_luma = mix.ambient_color.x * 0.2126
+            + mix.ambient_color.y * 0.7152
+            + mix.ambient_color.z * 0.0722;
+        env.sky_intensity = (hemi_luma * 1.25).clamp(0.18, 1.25);
+        env.ambient_gi_boost = ((hemi_luma * 1.15 + amb_luma * 2.2) * 1.25).clamp(0.22, 1.65);
 
         let fog_scale = shell.settings.get("noolith.FogScale");
+        env.volumetric_fog_density = 0.0;
         if fog_scale > 0.0 {
-            let span = ((mix.fog_far - mix.fog_near).max(20.0)) / fog_scale;
-            env.volumetric_fog_density = (0.45 / span).clamp(0.0002, 0.014);
+            let density_scale = (fog_scale / 0.25).sqrt().clamp(0.35, 2.0);
+            let raw_far = mix.fog_far.max(45.0);
+            let raw_near = mix.fog_near.clamp(0.0, raw_far * 0.80);
+            let min_clear = if raw_far < 120.0 { 8.0 } else { 18.0 };
+            let start = (raw_near / density_scale).max(min_clear);
+            let span = (raw_far - raw_near).max(35.0) / density_scale;
+            let end = (start + span).clamp(start + 25.0, 400.0);
+            let rad_scale = (SUN_LUX / 32_000.0) * 0.62;
+            let fog_lin = Vec3::new(
+                mix.fog_color.x.max(0.0).powf(2.2),
+                mix.fog_color.y.max(0.0).powf(2.2),
+                mix.fog_color.z.max(0.0).powf(2.2),
+            ) * rad_scale;
+            env.fog_color = Some(fog_lin);
+            env.fog_start_m = start;
+            env.fog_end_m = end;
         } else {
-            env.volumetric_fog_density = 0.0;
+            env.fog_color = None;
+            env.fog_start_m = 0.0;
+            env.fog_end_m = 0.0;
         }
 
         let (w_mode, w_int) = weather_mode_for(rain, mix.fog_far, dir.y);
@@ -236,8 +258,8 @@ impl LevelEnvironment {
     }
 }
 
-/// Applies Noolith camera, exposure, bloom, and tonemap settings to `env`
-/// (shared between games with and without weather configs).
+/// Applies Noolith camera, exposure, bloom, contrast, saturation, and tonemap
+/// settings to `env` (shared between games with and without weather configs).
 pub fn apply_post_settings(shell: &Shell, env: &mut SceneEnvironment) {
     env.fov_y_degrees = shell.settings.get("noolith.FOV").clamp(45.0, 120.0);
     // Keep manual `EV100` active: Monorok's luminance-histogram auto-exposure
@@ -247,13 +269,15 @@ pub fn apply_post_settings(shell: &Shell, env: &mut SceneEnvironment) {
     // In `noolith.Exposure`, positive stops brighten the picture (lower EV100).
     env.exposure_ev100 = EV100 - shell.settings.get("noolith.Exposure");
     env.bloom_intensity = (shell.settings.get("noolith.Bloom") * 0.35).clamp(0.0, 0.25);
+    env.contrast = (shell.settings.get("noolith.Contrast") * 1.06).clamp(0.5, 2.0);
+    env.saturation = (shell.settings.get("noolith.Saturation") * 1.20).clamp(0.0, 2.5);
     env.enable_volumetric_god_rays = false;
     env.god_ray_intensity = 0.0;
     env.chromatic_aberration = 0.0;
     env.vignette_intensity = 0.0;
     env.film_grain = 0.0;
     env.motion_blur_strength = 0.0;
-    env.tonemap_mode = DisplayTonemap::AgxNeutral;
+    env.tonemap_mode = DisplayTonemap::AgxPunchy;
 }
 
 #[cfg(test)]
@@ -290,5 +314,16 @@ mod tests {
             WeatherMode::GoldenHour
         );
         assert_eq!(weather_mode_for(0.0, 600.0, -0.7).0, WeatherMode::Clear);
+    }
+
+    #[test]
+    fn post_settings_apply_punchy_tonemap_contrast_and_vibrance() {
+        let shell = Shell::new(None, std::path::PathBuf::from("/tmp/noolith_env"));
+        let mut env = SceneEnvironment::default();
+        apply_post_settings(&shell, &mut env);
+        assert_eq!(env.tonemap_mode, DisplayTonemap::AgxPunchy);
+        assert!(env.contrast > 1.0 && env.contrast <= 2.0);
+        assert!(env.saturation > 1.0 && env.saturation <= 2.5);
+        assert!(!env.auto_exposure);
     }
 }
