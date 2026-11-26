@@ -10,6 +10,7 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use monorok::core::Vec3;
 use monorok::ecs::Transform;
@@ -393,63 +394,241 @@ struct Builder<'a> {
     texture_index: &'a TextureIndex,
     terrain_shaders: &'a TerrainShaders,
     scene: LevelScene,
-    images: HashMap<String, Option<usize>>,
+    images: HashMap<String, usize>,
+    image_jobs: Vec<(String, bool)>,
     image_keys: Vec<String>,
-    bump_normals: HashMap<String, Option<usize>>,
     looks: HashMap<String, usize>,
     missing_textures: Vec<String>,
     index: &'a ModelIndex,
+    shared_indices: Option<&'a SharedModelIndices>,
     sets: AnimSets,
     models: HashMap<String, Option<usize>>,
 }
 
+struct ParsedStaticSection {
+    mesh: RuntimeMeshAsset,
+    bounds: Option<(Vec3, Vec3)>,
+    material: MeshMaterial,
+    terrain_uv_per_cm: Option<f32>,
+}
+
+struct ParsedStaticNmesh {
+    bounds: Option<([f32; 3], [f32; 3])>,
+    sections: Vec<ParsedStaticSection>,
+}
+
+fn parse_static_nmesh_file(path: &Path) -> Result<ParsedStaticNmesh, String> {
+    let bytes = fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let mesh = read_nmesh(&bytes).map_err(|e| format!("{}: {e}", path.display()))?;
+    let bounds = collision::bounds(&mesh);
+    let mut sections = Vec::with_capacity(mesh.sections.len());
+    for section in &mesh.sections {
+        let Some(geometry) = Geometry::of_section(&mesh, section) else {
+            continue;
+        };
+        let Some(material) = mesh.materials.get(section.material_index as usize).cloned() else {
+            continue;
+        };
+        let section_bounds = (!geometry.positions.is_empty()).then(|| {
+            let mut lo = Vec3::splat(f32::INFINITY);
+            let mut hi = Vec3::splat(f32::NEG_INFINITY);
+            for &p in &geometry.positions {
+                let v = Vec3::new(p[0], p[1], p[2]);
+                lo = lo.min(v);
+                hi = hi.max(v);
+            }
+            (lo, hi)
+        });
+        let terrain_uv_per_cm = materials::terrain_uv_per_cm(&mesh, section);
+        let (rt_mesh, _) = geometry.into_runtime_mesh();
+        sections.push(ParsedStaticSection {
+            mesh: rt_mesh,
+            bounds: section_bounds,
+            material,
+            terrain_uv_per_cm,
+        });
+    }
+    Ok(ParsedStaticNmesh { bounds, sections })
+}
+
+pub(crate) fn parallel_decode_ui_textures(
+    game_dir: &Path,
+    keys: &[String],
+) -> Vec<Option<(RuntimeTextureAsset, [u32; 2])>> {
+    parallel_map(keys, |key, _| {
+        let path = game_dir.join("textures").join(key).with_extension("ntex");
+        textures::decode_ntex_file_with_orig_size(&path, MAX_SCENE_TEXTURE_SIDE)
+    })
+}
+
+pub(crate) fn parallel_decode_srgb_files(
+    paths: &[PathBuf],
+    max_side: u32,
+) -> Vec<Option<RuntimeTextureAsset>> {
+    parallel_map(paths, |path, _| {
+        textures::decode_ntex_file_srgb_to_linear_rgba8(path, max_side)
+    })
+}
+
+fn parallel_map<T, R, F>(items: &[T], func: F) -> Vec<R>
+where
+    T: Sync,
+    R: Send,
+    F: Fn(&T, usize) -> R + Sync,
+{
+    parallel_map_progress(items, "", &|_, _, _| {}, func)
+}
+
+fn parallel_map_progress<T, R, F>(
+    items: &[T],
+    stage: &str,
+    progress: &dyn Fn(&str, usize, usize),
+    func: F,
+) -> Vec<R>
+where
+    T: Sync,
+    R: Send,
+    F: Fn(&T, usize) -> R + Sync,
+{
+    let len = items.len();
+    if len == 0 {
+        return Vec::new();
+    }
+    if len <= 2 {
+        return items
+            .iter()
+            .enumerate()
+            .map(|(i, it)| {
+                progress(stage, i, len);
+                func(it, i)
+            })
+            .collect();
+    }
+    let workers = std::thread::available_parallelism()
+        .map_or(4, std::num::NonZeroUsize::get)
+        .clamp(2, 12)
+        .min(len);
+    let cursor = AtomicUsize::new(0);
+    let completed = AtomicUsize::new(0);
+    let slots: Vec<std::sync::Mutex<Option<R>>> =
+        (0..len).map(|_| std::sync::Mutex::new(None)).collect();
+    std::thread::scope(|scope| {
+        for _ in 1..workers {
+            scope.spawn(|| {
+                loop {
+                    let idx = cursor.fetch_add(1, Ordering::Relaxed);
+                    if idx >= len {
+                        break;
+                    }
+                    let val = func(&items[idx], idx);
+                    if let Ok(mut guard) = slots[idx].lock() {
+                        *guard = Some(val);
+                    }
+                    completed.fetch_add(1, Ordering::Relaxed);
+                }
+            });
+        }
+        loop {
+            let idx = cursor.fetch_add(1, Ordering::Relaxed);
+            if idx >= len {
+                break;
+            }
+            let val = func(&items[idx], idx);
+            if let Ok(mut guard) = slots[idx].lock() {
+                *guard = Some(val);
+            }
+            let done = completed.fetch_add(1, Ordering::Relaxed) + 1;
+            progress(stage, done.min(len), len);
+        }
+    });
+    slots
+        .into_iter()
+        .map(|m| {
+            m.into_inner()
+                .ok()
+                .flatten()
+                .expect("worker completed slot")
+        })
+        .collect()
+}
+
 impl Builder<'_> {
     fn image(&mut self, key: &str, report: bool) -> Option<usize> {
-        if let Some(&index) = self.images.get(key) {
-            if index.is_none() && report && !self.missing_textures.iter().any(|k| k == key) {
-                self.missing_textures.push(key.to_owned());
+        if let Some(&job_idx) = self.images.get(key) {
+            if report {
+                self.image_jobs[job_idx].1 = true;
             }
-            return index;
+            return Some(job_idx);
         }
-        let path = self.root.join(format!("{key}.ntex"));
-        let decoded = match fs::read(&path) {
-            Ok(bytes) => textures::decode_ntex_srgb_to_linear_rgba8(&bytes, MAX_SCENE_TEXTURE_SIDE),
-            Err(_) => {
-                if report {
-                    self.missing_textures.push(key.to_owned());
-                }
-                None
-            }
-        };
-        let index = decoded.map(|tex| {
-            self.scene.images.push(tex);
-            self.image_keys.push(key.to_owned());
-            self.scene.images.len() - 1
-        });
-        self.images.insert(key.to_owned(), index);
-        index
+        let job_idx = self.image_jobs.len();
+        self.image_jobs.push((key.to_owned(), report));
+        self.images.insert(key.to_owned(), job_idx);
+        Some(job_idx)
     }
 
-    fn bump_normal_map(&mut self, bump_key: &str) -> Option<usize> {
-        if let Some(&cached) = self.bump_normals.get(bump_key) {
-            return cached;
+    fn finish_images(&mut self) {
+        if self.image_jobs.is_empty() {
+            return;
         }
-        let bump_path = self.root.join(format!("{bump_key}.ntex"));
-        let err_path = self.root.join(format!("{bump_key}#.ntex"));
-        let bump_tex = fs::read(&bump_path)
-            .ok()
-            .and_then(|b| textures::decode_ntex_to_rgba8(&b, MAX_SCENE_TEXTURE_SIDE));
-        let idx = bump_tex.map(|bt| {
-            let err_tex = fs::read(&err_path)
-                .ok()
-                .and_then(|b| textures::decode_ntex_to_rgba8(&b, MAX_SCENE_TEXTURE_SIDE));
-            let normal_tex = textures::reconstruct_xray_normal_map(&bt, err_tex.as_ref());
-            self.scene.images.push(normal_tex);
-            self.image_keys.push(format!("$normal:{bump_key}"));
-            self.scene.images.len() - 1
+        let root = self.root;
+        let jobs = std::mem::take(&mut self.image_jobs);
+        let decoded: Vec<Option<RuntimeTextureAsset>> = parallel_map(&jobs, |(key, _), _| {
+            let path = root.join(format!("{key}.ntex"));
+            textures::decode_ntex_file_srgb_to_linear_rgba8(&path, MAX_SCENE_TEXTURE_SIDE)
         });
-        self.bump_normals.insert(bump_key.to_owned(), idx);
-        idx
+        let mut remap: Vec<Option<usize>> = Vec::with_capacity(jobs.len());
+        for ((key, report), maybe_tex) in jobs.into_iter().zip(decoded) {
+            match maybe_tex {
+                Some(tex) => {
+                    let final_idx = self.scene.images.len();
+                    self.scene.images.push(tex);
+                    self.image_keys.push(key);
+                    remap.push(Some(final_idx));
+                }
+                None => {
+                    if report && !self.missing_textures.iter().any(|k| k == &key) {
+                        self.missing_textures.push(key);
+                    }
+                    remap.push(None);
+                }
+            }
+        }
+        for look in &mut self.scene.looks {
+            look.base = look.base.and_then(|i| remap.get(i).copied().flatten());
+        }
+        if let Some(ref mut grass) = self.scene.grass {
+            for (_, tex_slot) in grass.objects.iter_mut().flatten() {
+                *tex_slot = tex_slot.and_then(|i| remap.get(i).copied().flatten());
+            }
+        }
+    }
+
+    fn ingest_parsed_static(&mut self, parsed: Result<ParsedStaticNmesh, String>) -> Parts {
+        let parsed = match parsed {
+            Ok(p) => p,
+            Err(problem) => {
+                self.scene.problems.push(problem);
+                return Parts::default();
+            }
+        };
+        let mut parts = Parts {
+            bounds: parsed.bounds,
+            bones: Vec::new(),
+            pieces: Vec::with_capacity(parsed.sections.len()),
+        };
+        for sec in parsed.sections {
+            let look = self.look(&sec.material);
+            if let LookKind::Terrain(terrain) = &mut self.scene.looks[look].kind
+                && let Some(per_cm) = sec.terrain_uv_per_cm
+            {
+                terrain.uv_per_metre = per_cm * 100.0;
+            }
+            self.scene.meshes.push(sec.mesh);
+            self.scene.mesh_skins.push(None);
+            self.scene.mesh_bounds.push(sec.bounds);
+            parts.pieces.push((self.scene.meshes.len() - 1, look));
+        }
+        parts
     }
 
     fn look(&mut self, material: &MeshMaterial) -> usize {
@@ -480,7 +659,7 @@ impl Builder<'_> {
             }
             surface => {
                 let base = plan.base.as_deref().and_then(|k| self.image(k, true));
-                let bump_normal = plan.bump.as_deref().and_then(|b| self.bump_normal_map(b));
+                let bump_normal = None;
                 let kind = match surface {
                     Surface::Water => LookKind::Water,
                     Surface::Glass => LookKind::Glass,
@@ -625,9 +804,12 @@ impl Builder<'_> {
     }
 
     fn skinned(&mut self, key: &str) -> Option<ModelScene> {
-        let sets = self
-            .sets
-            .load(self.root, self.index, key, &mut self.scene.problems);
+        let sets = match self.shared_indices {
+            Some(shared) => shared.load_sets(self.root, key, &mut self.scene.problems),
+            None => self
+                .sets
+                .load(self.root, self.index, key, &mut self.scene.problems),
+        };
         let mut parts = self.nmesh_as(self.root, &format!("{key}.nmesh"), true);
         if parts.pieces.is_empty() && !key.starts_with("meshes/") {
             parts = self.nmesh_as(self.root, &format!("meshes/{key}.nmesh"), true);
@@ -642,12 +824,16 @@ impl Builder<'_> {
     }
 }
 
-/// Shared per-game index metadata cached across runtime model loads so worker
-/// threads do not re-parse `textures.json` and `models.json` for every stalker.
+type CachedAnimSlot = Arc<std::sync::OnceLock<Result<Arc<AnimSet>, String>>>;
+
+/// Shared per-game index metadata and `.nanim` animation sets cached across
+/// runtime model loads so worker threads never re-parse `textures.json`,
+/// `models.json`, or `stalker_animation.nanim` (`20+ MB`) per stalker.
 pub struct SharedModelIndices {
     pub texture_index: TextureIndex,
     pub terrain_shaders: TerrainShaders,
     pub model_index: ModelIndex,
+    anim_cache: std::sync::Mutex<HashMap<String, CachedAnimSlot>>,
 }
 
 impl SharedModelIndices {
@@ -657,7 +843,42 @@ impl SharedModelIndices {
             texture_index: TextureIndex::read(root).unwrap_or_default(),
             terrain_shaders: TerrainShaders::read(root),
             model_index: ModelIndex::read(root),
+            anim_cache: std::sync::Mutex::new(HashMap::new()),
         }
+    }
+
+    pub fn load_sets(
+        &self,
+        root: &Path,
+        key: &str,
+        problems: &mut Vec<String>,
+    ) -> Vec<Arc<AnimSet>> {
+        let set_keys = self.model_index.set_keys(key);
+        let mut out = Vec::with_capacity(set_keys.len());
+        for sk in set_keys {
+            let cell = {
+                let Ok(mut guard) = self.anim_cache.lock() else {
+                    continue;
+                };
+                Arc::clone(
+                    guard
+                        .entry(sk.clone())
+                        .or_insert_with(|| Arc::new(std::sync::OnceLock::new())),
+                )
+            };
+            let res = cell.get_or_init(|| {
+                let path = root.join(format!("{sk}.nanim"));
+                let bytes = fs::read(&path).map_err(|err| format!("{}: {err}", path.display()))?;
+                AnimSet::read(&bytes)
+                    .map(Arc::new)
+                    .map_err(|err| format!("{}: {err}", path.display()))
+            });
+            match res {
+                Ok(arc) => out.push(Arc::clone(arc)),
+                Err(err) => problems.push(err.clone()),
+            }
+        }
+        out
     }
 }
 
@@ -674,11 +895,12 @@ pub fn load_model_with_indices(
         terrain_shaders: &indices.terrain_shaders,
         scene: LevelScene::empty(),
         images: HashMap::new(),
+        image_jobs: Vec::new(),
         image_keys: Vec::new(),
-        bump_normals: HashMap::new(),
         looks: HashMap::new(),
         missing_textures: Vec::new(),
         index: &indices.model_index,
+        shared_indices: Some(indices),
         sets: AnimSets::default(),
         models: HashMap::new(),
     };
@@ -687,6 +909,7 @@ pub fn load_model_with_indices(
         problems.push(format!("{key} isn't a skinned model"));
         return Err(problems.join("; "));
     };
+    builder.finish_images();
     let mut scene = builder.scene;
     if !builder.missing_textures.is_empty() {
         scene.problems.push(format!(
@@ -730,11 +953,12 @@ pub fn load_static_model(root: &Path, model: &str) -> Result<LoadedStaticModel, 
             ..LevelScene::empty()
         },
         images: HashMap::new(),
+        image_jobs: Vec::new(),
         image_keys: Vec::new(),
-        bump_normals: HashMap::new(),
         looks: HashMap::new(),
         missing_textures: Vec::new(),
         index: &model_index,
+        shared_indices: None,
         sets: AnimSets::default(),
         models: HashMap::new(),
     };
@@ -747,6 +971,7 @@ pub fn load_static_model(root: &Path, model: &str) -> Result<LoadedStaticModel, 
         problems.push(format!("model {key} not found in {}", root.display()));
         return Err(problems.join("; "));
     }
+    builder.finish_images();
     let triangles: usize = builder
         .scene
         .meshes
@@ -868,19 +1093,23 @@ pub fn load(
             ..LevelScene::empty()
         },
         images: HashMap::new(),
+        image_jobs: Vec::new(),
         image_keys: Vec::new(),
-        bump_normals: HashMap::new(),
         looks: HashMap::new(),
         missing_textures: Vec::new(),
         index: &model_index,
+        shared_indices: None,
         sets: AnimSets::default(),
         models: HashMap::new(),
     };
 
     let cells = manifest.cells.len();
-    for (done, cell) in manifest.cells.iter().enumerate() {
-        progress("cells", done, cells);
-        for (mesh, look) in builder.nmesh(&folder, &cell.mesh).pieces {
+    progress("cells", 0, cells);
+    let parsed_cells = parallel_map_progress(&manifest.cells, "cells", progress, |cell, _| {
+        parse_static_nmesh_file(&folder.join(&cell.mesh))
+    });
+    for parsed in parsed_cells {
+        for (mesh, look) in builder.ingest_parsed_static(parsed).pieces {
             builder.scene.pieces.push(Piece {
                 mesh,
                 look,
@@ -895,12 +1124,17 @@ pub fn load(
     progress("cells", cells, cells);
 
     let kinds = manifest.trees.len();
-    for (done, trees) in manifest.trees.iter().enumerate() {
-        progress("trees", done, kinds);
-        if trees.instances.is_empty() {
+    progress("trees", 0, kinds);
+    let parsed_trees: Vec<Option<Result<ParsedStaticNmesh, String>>> =
+        parallel_map_progress(&manifest.trees, "trees", progress, |trees, _| {
+            (!trees.instances.is_empty())
+                .then(|| parse_static_nmesh_file(&folder.join(&trees.mesh)))
+        });
+    for (trees, maybe_parsed) in manifest.trees.iter().zip(parsed_trees) {
+        let Some(parsed) = maybe_parsed else {
             continue;
-        }
-        let parts = builder.nmesh(&folder, &trees.mesh).pieces;
+        };
+        let parts = builder.ingest_parsed_static(parsed).pieces;
         for instance in &trees.instances {
             let transform = space::instance(instance);
             for &(mesh, look) in &parts {
@@ -1093,28 +1327,87 @@ pub fn load(
         }
     }
 
+    type ParsedCellColliders = Vec<(Option<usize>, StaticColliderShape)>;
+    type SectorColKey = (Option<usize>, i32, i32);
+    type TriMeshAccum = (Vec<Vec3>, Vec<[u32; 3]>);
+
     let library = read_library(root, &mut builder.scene.problems).map(Arc::new);
     let cells = manifest.collision.len();
-    for (done, file) in manifest.collision.iter().enumerate() {
-        progress("collision", done, cells);
-        match CollisionCell::read_by_material(&folder.join(file), library.as_deref()) {
-            Ok(groups) => {
-                for (material, cell) in groups {
-                    if let Some(collider) = cell_collider(cell) {
-                        builder
-                            .scene
-                            .colliders
-                            .push((Transform::IDENTITY, collider, material));
+    progress("collision", 0, cells);
+    let lib_ref = library.as_deref();
+    let parsed_cols: Vec<Result<ParsedCellColliders, String>> =
+        parallel_map_progress(&manifest.collision, "collision", progress, |file, _| {
+            CollisionCell::read_by_material(&folder.join(file), lib_ref).map(|groups| {
+                groups
+                    .into_iter()
+                    .filter_map(|(material, cell)| cell_collider(cell).map(|col| (material, col)))
+                    .collect()
+            })
+        });
+    let mut merged_col_order: Vec<SectorColKey> = Vec::new();
+    let mut merged_col_map: HashMap<SectorColKey, TriMeshAccum> = HashMap::new();
+    for res in parsed_cols {
+        match res {
+            Ok(colliders) => {
+                for (material, collider) in colliders {
+                    match collider {
+                        StaticColliderShape::TriMesh { vertices, indices } => {
+                            let Some(&v0) = vertices.first() else {
+                                continue;
+                            };
+                            let sx = (v0.x * (1.0 / 256.0)).floor() as i32;
+                            let sz = (v0.z * (1.0 / 256.0)).floor() as i32;
+                            let key = (material, sx, sz);
+                            if !merged_col_map.contains_key(&key) {
+                                merged_col_order.push(key);
+                            }
+                            let (dst_v, dst_i) = merged_col_map.entry(key).or_default();
+                            let Ok(base) = u32::try_from(dst_v.len()) else {
+                                continue;
+                            };
+                            let Ok(add) = u32::try_from(vertices.len()) else {
+                                continue;
+                            };
+                            if base.checked_add(add).is_none() {
+                                continue;
+                            }
+                            dst_v.extend(vertices);
+                            dst_i.reserve(indices.len());
+                            for [a, b, c] in indices {
+                                dst_i.push([base + a, base + b, base + c]);
+                            }
+                        }
+                        other => {
+                            builder
+                                .scene
+                                .colliders
+                                .push((Transform::IDENTITY, other, material));
+                        }
                     }
                 }
             }
             Err(problem) => builder.scene.problems.push(problem),
         }
     }
+    for key in merged_col_order {
+        if let Some((vertices, indices)) = merged_col_map.remove(&key)
+            && !indices.is_empty()
+        {
+            builder.scene.colliders.push((
+                Transform::IDENTITY,
+                StaticColliderShape::TriMesh { vertices, indices },
+                key.0,
+            ));
+        }
+    }
     builder.scene.material_library = library;
     progress("collision", cells, cells);
 
     builder.scene.grass = builder.grass(&folder, level);
+    let tex_count = builder.image_jobs.len();
+    progress("textures", 0, tex_count);
+    builder.finish_images();
+    progress("textures", tex_count, tex_count);
     if let Ok(bytes) = fs::read(folder.join("level.ps_static")) {
         builder.scene.static_particles = read_static_particles(&bytes);
     }

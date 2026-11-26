@@ -137,6 +137,11 @@ const MIN_CHUNK_SECTOR_M: f32 = 128.0;
 /// `primaryRay.TMax` in `aaaa_pbr_gi_post.slang`.
 const CULL_DISTANCE_M: f32 = 315.0;
 
+/// Distance ceiling for small dynamic rigid-body props, lying items, and
+/// un-chunked point-placed entities so sub-pixel clutter across a `1 km` map
+/// does not bloat `gSceneTlas`.
+const PROP_CULL_DISTANCE_M: f32 = 135.0;
+
 #[must_use]
 fn aabb_distance_sq(bounds: &HomBounds, p: Vec3) -> f32 {
     let cx = p.x.clamp(bounds.min[0], bounds.max[0]);
@@ -200,12 +205,13 @@ pub fn update_hom_occlusion(world: &mut World, hom: &mut LevelHom, view_proj: &M
 /// `level.hom` view-occlusion culling.
 pub fn update_camera_culling(world: &mut World, eye: Vec3, hom: Option<(&mut LevelHom, &Mat4)>) {
     let max_dist_sq = CULL_DISTANCE_M * CULL_DISTANCE_M;
+    let prop_dist_sq = PROP_CULL_DISTANCE_M * PROP_CULL_DISTANCE_M;
     let tick = world.tick;
 
     let render_ents: Vec<Entity> = world.renderables.iter().map(|(e, _)| e).collect();
     for ent in render_ents {
         let culled = world.transforms.get(ent).is_some_and(|tr| {
-            *tr != Transform::IDENTITY && (tr.position - eye).length_sq() > max_dist_sq
+            *tr != Transform::IDENTITY && (tr.position - eye).length_sq() > prop_dist_sq
         });
         if let Some(r) = world.renderables.get_mut_tracked(ent, tick) {
             r.culled = culled;
@@ -220,12 +226,27 @@ pub fn update_camera_culling(world: &mut World, eye: Vec3, hom: Option<(&mut Lev
         return;
     }
 
+    let far_for_bounds = |bounds: &HomBounds| {
+        let dx = bounds.max[0] - bounds.min[0];
+        let dy = bounds.max[1] - bounds.min[1];
+        let dz = bounds.max[2] - bounds.min[2];
+        let diag_sq = dx * dx + dy * dy + dz * dz;
+        let limit_sq = if diag_sq < 16.0 * 16.0 {
+            prop_dist_sq
+        } else if diag_sq < 80.0 * 80.0 {
+            255.0 * 255.0
+        } else {
+            max_dist_sq
+        };
+        aabb_distance_sq(bounds, eye) > limit_sq
+    };
+
     if let Some((hom, view_proj)) = hom {
         let vp_flat = flatten_mat4(view_proj);
         hom.rasterizer.prepare(&hom.triangles, &vp_flat);
         let hom_active = hom.rasterizer.is_active();
         for (ent, bounds) in pairs {
-            let far = aabb_distance_sq(&bounds, eye) > max_dist_sq;
+            let far = far_for_bounds(&bounds);
             let occluded = hom_active
                 && !far
                 && !hom
@@ -237,7 +258,7 @@ pub fn update_camera_culling(world: &mut World, eye: Vec3, hom: Option<(&mut Lev
         }
     } else {
         for (ent, bounds) in pairs {
-            let far = aabb_distance_sq(&bounds, eye) > max_dist_sq;
+            let far = far_for_bounds(&bounds);
             if let Some(r) = world.renderables.get_mut_tracked(ent, tick) {
                 r.culled = far;
             }
@@ -276,159 +297,237 @@ impl ChunkAccumulator {
     }
 }
 
-/// Merges static `pieces` into world-space [`MergedStaticChunk`]s grouped by
-/// `(look, prop, sector_x, sector_z)` with adaptive sector sizing so the total
-/// chunk count never exceeds [`MAX_STATIC_CHUNKS`].
+/// Merges static `pieces` into world-space [`MergedStaticChunk`]s, keeping
+/// localized materials in tight single-AABB chunks and splitting widespread
+/// map-spanning materials (terrain, foliage, roads, walls) into `2x2` or `3x3`
+/// spatial sub-sectors up to [`MAX_STATIC_CHUNKS`] so hardware RT `TLAS`
+/// traversal never tests 260 overlapping `1 km x 1 km` world-wide BLASes.
 #[must_use]
+#[allow(clippy::too_many_lines)]
 pub fn merge_static_pieces(
     pieces: &[Piece],
     template_meshes: &[RuntimeMeshAsset],
     mesh_bounds: &[Option<(Vec3, Vec3)>],
 ) -> Vec<MergedStaticChunk> {
+    let _ = MIN_CHUNK_SECTOR_M;
     if pieces.is_empty() {
         return Vec::new();
     }
 
-    let centers: Vec<Vec3> = pieces
-        .iter()
-        .map(|piece| {
-            if let Some(&(lo, hi)) = mesh_bounds.get(piece.mesh).and_then(Option::as_ref) {
-                space::transform_point(&piece.transform, (lo + hi) * 0.5)
-            } else {
-                piece.transform.position
-            }
-        })
-        .collect();
+    let mut exact_pairs: HashSet<(usize, bool)> = HashSet::new();
+    for piece in pieces {
+        if let Some(src) = template_meshes.get(piece.mesh)
+            && src.indices.len() >= 3
+            && src.positions.len() >= 3
+        {
+            exact_pairs.insert((piece.look, piece.prop));
+        }
+    }
+    if exact_pairs.is_empty() {
+        return Vec::new();
+    }
+    let fold_prop = exact_pairs.len() > MAX_STATIC_CHUNKS;
 
-    let mut sector_m = MIN_CHUNK_SECTOR_M;
-    let mut seen_keys: HashSet<(usize, bool, i32, i32)> = HashSet::new();
-    while sector_m < 8_192.0 {
-        seen_keys.clear();
-        let inv = 1.0 / sector_m;
-        for (piece, center) in pieces.iter().zip(centers.iter()) {
-            let Some(src) = template_meshes.get(piece.mesh) else {
-                continue;
-            };
-            if src.indices.len() < 3 || src.positions.len() < 3 {
-                continue;
-            }
-            let sx = (center.x * inv).floor() as i32;
-            let sz = (center.z * inv).floor() as i32;
-            seen_keys.insert((piece.look, piece.prop, sx, sz));
-            if seen_keys.len() > MAX_STATIC_CHUNKS {
-                break;
-            }
-        }
-        if seen_keys.len() <= MAX_STATIC_CHUNKS {
-            break;
-        }
-        sector_m *= 2.0;
+    struct BaseGroup {
+        look: usize,
+        prop: bool,
+        members: Vec<(usize, Vec3)>,
+        min_x: f32,
+        max_x: f32,
+        min_z: f32,
+        max_z: f32,
+        tris: usize,
+        grid_n: usize,
     }
 
-    let single_sector = seen_keys.len() > MAX_STATIC_CHUNKS;
-    let fold_prop = if single_sector {
-        let mut exact_pairs: HashSet<(usize, bool)> = HashSet::new();
-        for piece in pieces {
-            if let Some(src) = template_meshes.get(piece.mesh)
-                && src.indices.len() >= 3
-                && src.positions.len() >= 3
-            {
-                exact_pairs.insert((piece.look, piece.prop));
-            }
-        }
-        exact_pairs.len() > MAX_STATIC_CHUNKS
-    } else {
-        false
-    };
-    let inv_sector = 1.0 / sector_m;
-    let mut chunk_order: Vec<(usize, bool, i32, i32)> = Vec::with_capacity(seen_keys.len().max(16));
-    let mut chunk_map: HashMap<(usize, bool, i32, i32), usize> =
-        HashMap::with_capacity(seen_keys.len().max(16));
-    let mut accumulators: Vec<ChunkAccumulator> = Vec::with_capacity(seen_keys.len().max(16));
-
-    for (piece, center) in pieces.iter().zip(centers.iter()) {
+    let mut group_map: HashMap<(usize, bool), usize> = HashMap::with_capacity(exact_pairs.len());
+    let mut groups: Vec<BaseGroup> = Vec::with_capacity(exact_pairs.len());
+    for (p_idx, piece) in pieces.iter().enumerate() {
         let Some(src) = template_meshes.get(piece.mesh) else {
             continue;
         };
         if src.indices.len() < 3 || src.positions.len() < 3 {
             continue;
         }
-        let (sx, sz) = if single_sector {
-            (0, 0)
+        let center = if let Some(&(lo, hi)) = mesh_bounds.get(piece.mesh).and_then(Option::as_ref) {
+            space::transform_point(&piece.transform, (lo + hi) * 0.5)
         } else {
-            (
-                (center.x * inv_sector).floor() as i32,
-                (center.z * inv_sector).floor() as i32,
-            )
+            piece.transform.position
         };
-        let key = (piece.look, !fold_prop && piece.prop, sx, sz);
-        let acc_idx = match chunk_map.get(&key) {
-            Some(&idx) => idx,
+        let prop_key = !fold_prop && piece.prop;
+        let g_idx = match group_map.get(&(piece.look, prop_key)) {
+            Some(&i) => i,
             None => {
-                let idx = accumulators.len();
-                chunk_map.insert(key, idx);
-                chunk_order.push(key);
-                accumulators.push(ChunkAccumulator::new());
-                idx
+                let i = groups.len();
+                group_map.insert((piece.look, prop_key), i);
+                groups.push(BaseGroup {
+                    look: piece.look,
+                    prop: prop_key,
+                    members: Vec::new(),
+                    min_x: f32::INFINITY,
+                    max_x: f32::NEG_INFINITY,
+                    min_z: f32::INFINITY,
+                    max_z: f32::NEG_INFINITY,
+                    tris: 0,
+                    grid_n: 1,
+                });
+                i
             }
         };
-        let acc = &mut accumulators[acc_idx];
-        let Ok(base) = u32::try_from(acc.positions.len()) else {
-            continue;
-        };
-        let Ok(vtx_count) = u32::try_from(src.positions.len()) else {
-            continue;
-        };
-        if base.checked_add(vtx_count).is_none() {
-            continue;
+        let g = &mut groups[g_idx];
+        g.min_x = g.min_x.min(center.x);
+        g.max_x = g.max_x.max(center.x);
+        g.min_z = g.min_z.min(center.z);
+        g.max_z = g.max_z.max(center.z);
+        g.tris += src.indices.len() / 3;
+        g.members.push((p_idx, center));
+    }
+
+    let cell_index = |center: Vec3, g: &BaseGroup, n: usize| -> (i32, i32) {
+        if n <= 1 {
+            return (0, 0);
         }
+        let span_x = (g.max_x - g.min_x).max(1.0);
+        let span_z = (g.max_z - g.min_z).max(1.0);
+        let nf = n as f32;
+        let max_c = (n - 1) as i32;
+        let qx = (((center.x - g.min_x) / span_x) * nf).floor() as i32;
+        let qz = (((center.z - g.min_z) / span_z) * nf).floor() as i32;
+        (qx.clamp(0, max_c), qz.clamp(0, max_c))
+    };
 
-        let tf = &piece.transform;
-        let is_identity = *tf == Transform::IDENTITY;
-        let s = tf.scale;
-        let flip_winding = (s.x * s.y * s.z) < 0.0;
-        let inv_scale = Vec3::new(
-            if s.x.abs() > 1e-6 { 1.0 / s.x } else { 1.0 },
-            if s.y.abs() > 1e-6 { 1.0 / s.y } else { 1.0 },
-            if s.z.abs() > 1e-6 { 1.0 / s.z } else { 1.0 },
-        );
+    let count_occupied = |g: &BaseGroup, n: usize| -> usize {
+        let mut mask = 0u16;
+        for &(_, c) in &g.members {
+            let (qx, qz) = cell_index(c, g, n);
+            let bit = (qx as usize) * n + (qz as usize);
+            mask |= 1u16 << bit;
+        }
+        mask.count_ones() as usize
+    };
 
-        acc.positions.reserve(src.positions.len());
-        acc.normals.reserve(src.positions.len());
-        acc.uvs.reserve(src.positions.len());
-        for (vi, &raw_p) in src.positions.iter().enumerate() {
-            let p = Vec3::new(raw_p[0], raw_p[1], raw_p[2]);
-            let wp = if is_identity {
-                p
-            } else {
-                space::transform_point(tf, p)
+    let mut used_chunks = groups.len();
+    if used_chunks < MAX_STATIC_CHUNKS {
+        let mut ranked: Vec<(f32, usize)> = groups
+            .iter()
+            .enumerate()
+            .filter_map(|(gi, g)| {
+                let span = (g.max_x - g.min_x).max(g.max_z - g.min_z);
+                (span > 130.0 && g.members.len() >= 4)
+                    .then_some((span * (g.tris.max(1) as f32).sqrt(), gi))
+            })
+            .collect();
+        ranked.sort_by(|a, b| b.0.total_cmp(&a.0));
+        for (_, gi) in ranked {
+            if used_chunks >= MAX_STATIC_CHUNKS {
+                break;
+            }
+            let g = &groups[gi];
+            let span = (g.max_x - g.min_x).max(g.max_z - g.min_z);
+            let mut chosen_n = 1usize;
+            let mut chosen_occ = 1usize;
+            if span > 300.0 && g.members.len() >= 12 {
+                let occ3 = count_occupied(g, 3);
+                if occ3 > 1 && used_chunks + (occ3 - 1) <= MAX_STATIC_CHUNKS {
+                    chosen_n = 3;
+                    chosen_occ = occ3;
+                }
+            }
+            if chosen_n == 1 && span > 130.0 && g.members.len() >= 4 {
+                let occ2 = count_occupied(g, 2);
+                if occ2 > 1 && used_chunks + (occ2 - 1) <= MAX_STATIC_CHUNKS {
+                    chosen_n = 2;
+                    chosen_occ = occ2;
+                }
+            }
+            if chosen_n > 1 {
+                groups[gi].grid_n = chosen_n;
+                used_chunks += chosen_occ - 1;
+            }
+        }
+    }
+
+    let mut chunk_order: Vec<(usize, bool, i32, i32)> = Vec::with_capacity(used_chunks.max(16));
+    let mut chunk_map: HashMap<(usize, i32, i32), usize> =
+        HashMap::with_capacity(used_chunks.max(16));
+    let mut accumulators: Vec<ChunkAccumulator> = Vec::with_capacity(used_chunks.max(16));
+
+    for (gi, g) in groups.iter().enumerate() {
+        for &(p_idx, center) in &g.members {
+            let piece = &pieces[p_idx];
+            let Some(src) = template_meshes.get(piece.mesh) else {
+                continue;
             };
-            acc.min = acc.min.min(wp);
-            acc.max = acc.max.max(wp);
-            acc.positions.push([wp.x, wp.y, wp.z]);
+            let (sx, sz) = cell_index(center, g, g.grid_n);
+            let map_key = (gi, sx, sz);
+            let acc_idx = match chunk_map.get(&map_key) {
+                Some(&idx) => idx,
+                None => {
+                    let idx = accumulators.len();
+                    chunk_map.insert(map_key, idx);
+                    chunk_order.push((g.look, g.prop, sx, sz));
+                    accumulators.push(ChunkAccumulator::new());
+                    idx
+                }
+            };
+            let acc = &mut accumulators[acc_idx];
+            let Ok(base) = u32::try_from(acc.positions.len()) else {
+                continue;
+            };
+            let Ok(vtx_count) = u32::try_from(src.positions.len()) else {
+                continue;
+            };
+            if base.checked_add(vtx_count).is_none() {
+                continue;
+            }
 
-            let raw_n = src.normals.get(vi).copied().unwrap_or([0.0, 1.0, 0.0]);
-            if is_identity {
-                acc.normals.push(raw_n);
+            let tf = &piece.transform;
+            let is_identity = *tf == Transform::IDENTITY;
+            let s = tf.scale;
+            let flip_winding = (s.x * s.y * s.z) < 0.0;
+            let inv_scale = Vec3::new(
+                if s.x.abs() > 1e-6 { 1.0 / s.x } else { 1.0 },
+                if s.y.abs() > 1e-6 { 1.0 / s.y } else { 1.0 },
+                if s.z.abs() > 1e-6 { 1.0 / s.z } else { 1.0 },
+            );
+
+            acc.positions.reserve(src.positions.len());
+            acc.normals.reserve(src.positions.len());
+            acc.uvs.reserve(src.positions.len());
+            for (vi, &raw_p) in src.positions.iter().enumerate() {
+                let p = Vec3::new(raw_p[0], raw_p[1], raw_p[2]);
+                let wp = if is_identity {
+                    p
+                } else {
+                    space::transform_point(tf, p)
+                };
+                acc.min = acc.min.min(wp);
+                acc.max = acc.max.max(wp);
+                acc.positions.push([wp.x, wp.y, wp.z]);
+
+                let raw_n = src.normals.get(vi).copied().unwrap_or([0.0, 1.0, 0.0]);
+                if is_identity {
+                    acc.normals.push(raw_n);
+                } else {
+                    let n = Vec3::new(raw_n[0], raw_n[1], raw_n[2]);
+                    let wn = (tf.rotation * n.component_mul(inv_scale)).normalize_or_zero();
+                    let wn = if wn == Vec3::ZERO { Vec3::Y } else { wn };
+                    acc.normals.push([wn.x, wn.y, wn.z]);
+                }
+
+                acc.uvs.push(src.uvs.get(vi).copied().unwrap_or([0.0, 0.0]));
+            }
+
+            let (tris, _) = src.indices.as_chunks::<3>();
+            acc.indices.reserve(tris.len() * 3);
+            if flip_winding {
+                for &[a, b, c] in tris {
+                    acc.indices.extend([base + a, base + c, base + b]);
+                }
             } else {
-                let n = Vec3::new(raw_n[0], raw_n[1], raw_n[2]);
-                let wn = (tf.rotation * n.component_mul(inv_scale)).normalize_or_zero();
-                let wn = if wn == Vec3::ZERO { Vec3::Y } else { wn };
-                acc.normals.push([wn.x, wn.y, wn.z]);
-            }
-
-            acc.uvs.push(src.uvs.get(vi).copied().unwrap_or([0.0, 0.0]));
-        }
-
-        let (tris, _) = src.indices.as_chunks::<3>();
-        acc.indices.reserve(tris.len() * 3);
-        if flip_winding {
-            for &[a, b, c] in tris {
-                acc.indices.extend([base + a, base + c, base + b]);
-            }
-        } else {
-            for &[a, b, c] in tris {
-                acc.indices.extend([base + a, base + b, base + c]);
+                for &[a, b, c] in tris {
+                    acc.indices.extend([base + a, base + b, base + c]);
+                }
             }
         }
     }
@@ -601,7 +700,7 @@ impl ActiveLevel {
                     tex.width,
                     tex.height,
                     tex.rgba8,
-                    385,
+                    435,
                 )
                 .unwrap_or(u32::MAX);
             }

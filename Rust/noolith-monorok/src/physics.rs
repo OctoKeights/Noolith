@@ -1489,7 +1489,6 @@ impl LevelPhysics {
 
         let eye = ctx.environment.camera_eye;
         let cam_fwd = (ctx.environment.camera_target - eye).normalize_or_zero();
-        let mut shell_refits_this_frame = 0usize;
 
         for sk in &mut self.skinned_shells {
             let forced = sk.force_dirty;
@@ -1525,16 +1524,14 @@ impl LevelPhysics {
             let dist_sq = to_shell.length_sq();
             let in_view =
                 dist_sq <= 35.0 * 35.0 && (dist_sq <= 16.0 || to_shell.dot(cam_fwd) > -1.5);
-            let do_refit = forced || (in_view && shell_refits_this_frame < 4);
+            let do_refit =
+                forced || (in_view && crate::models::try_take_blas_refit_budget(sk.parts.len()));
 
             let palette = if do_refit && !sk.parts.is_empty() {
                 for (idx, &h) in sk.bodies.iter().enumerate() {
                     if let Some(b) = self.jolt.body(h) {
                         sk.last_poses[idx] = (b.position, b.orientation);
                     }
-                }
-                if !forced {
-                    shell_refits_this_frame += sk.parts.len().max(1);
                 }
                 let mut model_bones = Vec::with_capacity(sk.body_of_bone.len());
                 for bone_idx in 0..sk.body_of_bone.len() {

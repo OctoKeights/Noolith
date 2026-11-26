@@ -185,23 +185,43 @@ pub const MAX_STORE_MESHES: usize = 520;
 /// player's first-person `[actor_hud]` hands, active weapon, and detector.
 pub const RESERVED_HUD_MESHES: usize = 16;
 
-const MAX_NPC_SKIN_PARTS_PER_FRAME: usize = 4;
+/// Global per-frame ceiling on deformable `BLAS` refit submissions across
+/// NPCs, idle hands, particles, grass, and physics shells so synchronous
+/// `vkQueueWaitIdle` calls in `refit_deformable_blas` never serialize frames.
+const MAX_BLAS_REFITS_PER_FRAME: usize = 2;
 static FRAME_SKIN_PARTS_USED: std::sync::atomic::AtomicUsize =
     std::sync::atomic::AtomicUsize::new(0);
 
-/// Resets the per-frame deformable `BLAS` refit budget across world/NPC models.
+/// Resets the per-frame deformable `BLAS` refit budget across all subsystems.
 pub fn reset_frame_skin_budget() {
     FRAME_SKIN_PARTS_USED.store(0, std::sync::atomic::Ordering::Relaxed);
 }
 
-fn try_take_skin_budget(parts: usize) -> bool {
+/// Claims `parts` deformable `BLAS` refit slots for the current frame if the
+/// global per-frame budget has not yet been exhausted.
+pub fn try_take_blas_refit_budget(parts: usize) -> bool {
     let cost = parts.max(1);
     let prev = FRAME_SKIN_PARTS_USED.load(std::sync::atomic::Ordering::Relaxed);
-    if prev >= MAX_NPC_SKIN_PARTS_PER_FRAME {
+    if prev >= MAX_BLAS_REFITS_PER_FRAME {
         return false;
     }
     FRAME_SKIN_PARTS_USED.fetch_add(cost, std::sync::atomic::Ordering::Relaxed);
     true
+}
+
+fn poses_nearly_equal(a: &[Key], b: &[Key]) -> bool {
+    a.len() == b.len()
+        && a.iter().zip(b.iter()).all(|(ka, kb)| {
+            let dx = ka.translation[0] - kb.translation[0];
+            let dy = ka.translation[1] - kb.translation[1];
+            let dz = ka.translation[2] - kb.translation[2];
+            let pos_same = dx * dx + dy * dy + dz * dz < 0.08 * 0.08;
+            let dot = ka.rotation[0] * kb.rotation[0]
+                + ka.rotation[1] * kb.rotation[1]
+                + ka.rotation[2] * kb.rotation[2]
+                + ka.rotation[3] * kb.rotation[3];
+            pos_same && dot.abs() > 0.999_96
+        })
 }
 
 impl SkinnedPart {
@@ -300,6 +320,9 @@ pub struct AnimatedInstance {
     pub spawned_character: bool,
     pub skinned_once: bool,
     pub skin_accum_s: f32,
+    last_skinned_pose: Vec<Key>,
+    last_skinned_prefix: Mat4,
+    last_skinned_hidden: Vec<usize>,
 }
 
 impl AnimatedInstance {
@@ -375,15 +398,15 @@ impl AnimatedInstance {
         let to_ent = root_tf.position - eye;
         let dist_sq = to_ent.length_sq();
         let in_front = dist_sq <= 64.0 || cam_fwd == Vec3::ZERO || to_ent.dot(cam_fwd) > -2.0;
-        let interval = if !in_front || dist_sq > 55.0 * 55.0 {
+        let interval = if !in_front || dist_sq > 45.0 * 45.0 {
             f32::INFINITY
-        } else if dist_sq > 18.0 * 18.0 {
-            0.10
+        } else if dist_sq > 14.0 * 14.0 {
+            0.12
         } else {
-            0.033
+            0.05
         };
         if !self.skinned_once
-            || (self.skin_accum_s >= interval && try_take_skin_budget(self.parts.len()))
+            || (self.skin_accum_s >= interval && try_take_blas_refit_budget(self.parts.len()))
         {
             self.skin_accum_s = 0.0;
             self.refresh_pose_at(&root_tf, ctx);
@@ -419,6 +442,14 @@ impl AnimatedInstance {
         ctx: &mut EngineContext,
     ) {
         let pose = self.animator.pose();
+        if self.skinned_once
+            && self.last_skinned_prefix == *local_prefix
+            && self.last_skinned_hidden == self.hidden
+            && poses_nearly_equal(&self.last_skinned_pose, &pose)
+        {
+            self.sync_transforms_only(entity_tf, ctx);
+            return;
+        }
         self.model_bones = evaluate_model_bones(
             self.animator.skeleton(),
             &pose,
@@ -459,6 +490,9 @@ impl AnimatedInstance {
             }
             part.apply_palette(&palette, &mut ctx.assets);
         }
+        self.last_skinned_pose = pose;
+        self.last_skinned_prefix = *local_prefix;
+        self.last_skinned_hidden.clone_from(&self.hidden);
         self.skinned_once = true;
     }
 
@@ -530,6 +564,9 @@ pub fn spawn_scene_animated(
         spawned_character: !placed.prop,
         skinned_once: false,
         skin_accum_s: (root_entity.index % 7) as f32 * 0.014,
+        last_skinned_pose: Vec::new(),
+        last_skinned_prefix: Mat4::IDENTITY,
+        last_skinned_hidden: Vec::new(),
     };
     inst.refresh_pose_at(&placed.transform, ctx);
     inst
@@ -880,6 +917,9 @@ pub fn spawn_runtime(
         spawned_character: false,
         skinned_once: false,
         skin_accum_s: (root_entity.index % 7) as f32 * 0.014,
+        last_skinned_pose: Vec::new(),
+        last_skinned_prefix: Mat4::IDENTITY,
+        last_skinned_hidden: Vec::new(),
     };
     inst.refresh_pose_at(&placing.place, ctx);
     inst

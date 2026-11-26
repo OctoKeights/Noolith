@@ -221,12 +221,7 @@ impl HandsState {
     ) {
         let settings = draw_settings(shell);
         let mut hud = player_game.hud().borrow_mut();
-        if !hud.hands_visual().is_empty() {
-            let hands_name = hud.hands_visual().to_owned();
-            if let Some(rm) = runtime_models.get(game_dir, &hands_name, "hands model", ctx) {
-                let _ = rm.materials_for(&settings, ctx);
-            }
-        }
+        let hands_name = (!hud.hands_visual().is_empty()).then(|| hud.hands_visual().to_owned());
         let mut sections: Vec<String> = Vec::new();
         if let Some(cur) = hud.current() {
             sections.push(cur.visual.clone());
@@ -241,7 +236,7 @@ impl HandsState {
             }
             for it in a.inventory.all() {
                 let sec = it.borrow().section.clone();
-                if item_sections.len() < 24 && !item_sections.contains(&sec) {
+                if item_sections.len() < 16 && !item_sections.contains(&sec) {
                     item_sections.push(sec);
                 }
             }
@@ -249,12 +244,25 @@ impl HandsState {
         for sec in item_sections {
             if let Some(desc) = hud.describe_item(&sec)
                 && !desc.visual.is_empty()
+                && sections.len() < 10
                 && !sections.contains(&desc.visual)
             {
                 sections.push(desc.visual.clone());
             }
         }
         drop(hud);
+        // Kick off worker reads in parallel before waiting on any result.
+        if let Some(ref hn) = hands_name {
+            let _ = runtime_models.ask(game_dir, hn, "hands model");
+        }
+        for vis in &sections {
+            let _ = runtime_models.ask(game_dir, vis, "hud model");
+        }
+        if let Some(ref hn) = hands_name
+            && let Some(rm) = runtime_models.get(game_dir, hn, "hands model", ctx)
+        {
+            let _ = rm.materials_for(&settings, ctx);
+        }
         for vis in sections {
             if let Some(rm) = runtime_models.get(game_dir, &vis, "hud model", ctx) {
                 let _ = rm.materials_for(&settings, ctx);
@@ -406,8 +414,17 @@ impl HandsState {
         }
         let sway_dt = if paused { 0.0 } else { dt };
         let sway = hud.sway(player_view_xray, sway_dt);
-        in_view = Transform::from_position(space::xray_view_offset(player_view_xray, sway))
-            .mul_transform(&in_view);
+        let view_bob_cam = space::xray_view_offset(player_view_xray, sway);
+        let scaled_bob = Vec3::new(
+            view_bob_cam.x * hud_scale * HANDS_NEAR,
+            view_bob_cam.y * hud_scale * HANDS_NEAR,
+            view_bob_cam.z * HANDS_NEAR,
+        );
+        let hud_cam_tf = Transform {
+            position: cam_tf.position + cam_tf.rotation * scaled_bob,
+            rotation: cam_tf.rotation,
+            scale: Vec3::ONE,
+        };
 
         if self.loaded.as_deref() != Some(current.section.as_str()) {
             self.hide(ctx);
@@ -472,13 +489,13 @@ impl HandsState {
                     let mut arms_inst = spawn_hud_instance(
                         &arms_model,
                         arms_animator,
-                        *cam_tf,
+                        hud_cam_tf,
                         false,
                         &[],
                         &settings,
                         ctx,
                     );
-                    arms_inst.refresh_pose_with_prefix(cam_tf, &arms_prefix, ctx);
+                    arms_inst.refresh_pose_with_prefix(&hud_cam_tf, &arms_prefix, ctx);
                     let holder_local = anchor
                         .and_then(|idx| arms_inst.model_bones.get(idx).copied())
                         .map_or(in_view, |b| in_view.mul_transform(&b));
@@ -487,13 +504,13 @@ impl HandsState {
                     let mut item_inst = spawn_hud_instance(
                         &item_rm,
                         item_anim,
-                        *cam_tf,
+                        hud_cam_tf,
                         true,
                         &self.hidden,
                         &settings,
                         ctx,
                     );
-                    item_inst.refresh_pose_with_prefix(cam_tf, &item_prefix, ctx);
+                    item_inst.refresh_pose_with_prefix(&hud_cam_tf, &item_prefix, ctx);
                     self.anchor_bone = anchor;
                     self.arms = Some(arms_inst);
                     self.item = Some(item_inst);
@@ -503,13 +520,13 @@ impl HandsState {
                     let mut item_inst = spawn_hud_instance(
                         &item_rm,
                         item_anim,
-                        *cam_tf,
+                        hud_cam_tf,
                         false,
                         &self.hidden,
                         &settings,
                         ctx,
                     );
-                    item_inst.refresh_pose_with_prefix(cam_tf, &arms_prefix, ctx);
+                    item_inst.refresh_pose_with_prefix(&hud_cam_tf, &arms_prefix, ctx);
                     self.item = Some(item_inst);
                     self.item_local_prefix = arms_prefix;
                 }
@@ -575,12 +592,15 @@ impl HandsState {
         );
         drop(hud);
 
-        // Keep HUD `Transform`s locked to `cam_tf` every frame (`0` GPU stall),
-        // while throttling synchronous CPU skinning + `refit_deformable_blas`.
+        // Keep HUD `Transform`s (including walking bob & mouse sway!) locked to
+        // `hud_cam_tf` every frame (`0` GPU stall), while throttling synchronous
+        // CPU skinning + `refit_deformable_blas`.
         let anim_dt = if paused { 0.0 } else { dt };
         self.skin_accum_s += anim_dt;
-        let skin_interval = if active_action { 0.022 } else { 0.033 };
-        let do_skin = !paused && self.skin_accum_s >= skin_interval;
+        let skin_interval = if active_action { 0.028 } else { 0.11 };
+        let do_skin = !paused
+            && self.skin_accum_s >= skin_interval
+            && (active_action || models::try_take_blas_refit_budget(1));
         if do_skin {
             self.skin_accum_s = 0.0;
         }
@@ -591,9 +611,9 @@ impl HandsState {
                 arms_inst.animator.update(anim_dt);
             }
             if do_skin {
-                arms_inst.refresh_pose_with_prefix(cam_tf, &arms_prefix, ctx);
+                arms_inst.refresh_pose_with_prefix(&hud_cam_tf, &arms_prefix, ctx);
             } else {
-                arms_inst.sync_transforms_only(cam_tf, ctx);
+                arms_inst.sync_transforms_only(&hud_cam_tf, ctx);
             }
         }
         let holder_local = match (&self.arms, self.anchor_bone) {
@@ -614,9 +634,9 @@ impl HandsState {
                 item_inst.animator.update(anim_dt);
             }
             if do_skin {
-                item_inst.refresh_pose_with_prefix(cam_tf, &item_prefix, ctx);
+                item_inst.refresh_pose_with_prefix(&hud_cam_tf, &item_prefix, ctx);
             } else {
-                item_inst.sync_transforms_only(cam_tf, ctx);
+                item_inst.sync_transforms_only(&hud_cam_tf, ctx);
             }
         }
         self.item_local_prefix = item_prefix;
@@ -627,18 +647,26 @@ impl HandsState {
             let det_pair = hud_ref
                 .current()
                 .filter(|c| c.attach_place == 1)
-                .map(|c| (c.as_ref(), self.item.as_ref(), &self.item_local_prefix))
+                .map(|c| {
+                    (
+                        c.as_ref(),
+                        self.item.as_ref(),
+                        &self.item_local_prefix,
+                        &hud_cam_tf,
+                    )
+                })
                 .or_else(|| {
                     self.secondary_desc.as_ref().map(|c| {
                         (
                             c,
                             self.secondary_item.as_ref(),
                             &self.secondary_local_prefix,
+                            cam_tf,
                         )
                     })
                 });
-            if let Some((det_desc, det_inst, det_prefix)) = det_pair {
-                let det_at = Self::fire_point_world(det_desc, false, det_inst, det_prefix, cam_tf);
+            if let Some((det_desc, det_inst, det_prefix, base_tf)) = det_pair {
+                let det_at = Self::fire_point_world(det_desc, false, det_inst, det_prefix, base_tf);
                 if let Some((old, _)) = self.detector_light.take() {
                     ctx.world.despawn(old);
                 }
@@ -663,7 +691,7 @@ impl HandsState {
                 weapon_frame.gl_shot,
                 self.item.as_ref(),
                 &self.item_local_prefix,
-                cam_tf,
+                &hud_cam_tf,
             );
             let fwd_tf = space::transform_looking_to(muzzle, cam_tf.forward(), cam_tf.up());
             for effect in [&weapon_frame.flame_particles, &weapon_frame.smoke_particles] {
@@ -686,10 +714,10 @@ impl HandsState {
                             space::from_xray_position(current.shell_point),
                         );
                         let p_cam = self.item_local_prefix.transform_point3(p_model);
-                        space::transform_point(cam_tf, p_cam)
+                        space::transform_point(&hud_cam_tf, p_cam)
                     })
             {
-                let shell_at = cam_tf.position + (drawn - cam_tf.position) / HANDS_NEAR;
+                let shell_at = hud_cam_tf.position + (drawn - hud_cam_tf.position) / HANDS_NEAR;
                 let eject_tf = space::transform_looking_to(shell_at, cam_tf.right(), cam_tf.up());
                 bursts.push(ShotParticleBurst {
                     effect: weapon_frame.shell_particles.clone(),
@@ -845,7 +873,8 @@ impl HandsState {
         } else {
             let anim_dt = if paused { 0.0 } else { dt };
             self.sec_skin_accum_s += anim_dt;
-            let do_sec_skin = !paused && self.sec_skin_accum_s >= 0.04;
+            let do_sec_skin =
+                !paused && self.sec_skin_accum_s >= 0.12 && models::try_take_blas_refit_budget(1);
             if do_sec_skin {
                 self.sec_skin_accum_s = 0.0;
             }

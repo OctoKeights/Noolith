@@ -43,7 +43,7 @@ const MAX_WALLMARKS: usize = 256;
 const WALLMARK_TTL_S: f32 = 120.0;
 const PLAYER_TRACE_ID: u64 = u64::MAX - 1;
 const MAX_TRACER_QUADS: usize = 32;
-const WALLMARK_TEXTURE_CAP: usize = 450;
+const WALLMARK_TEXTURE_CAP: usize = 488;
 
 fn wallmark_style_id(style: noolith_game::materials::WallmarkStyle) -> u8 {
     match style {
@@ -284,10 +284,11 @@ impl BulletsState {
                         Self::load_fx_texture(game_dir, "fx\\fx_tracer", WALLMARK_TEXTURE_CAP, ctx)
                     });
             self.tracer_mat_slot = Some(ctx.assets.register_material(RuntimeMaterialDesc {
-                base_color: [1.0, 0.85, 0.45, 0.85],
+                base_color: [1.0, 0.85, 0.45, 1.0],
                 emissive: [1.8, 1.3, 0.55],
                 metallic: 0.0,
                 roughness: 1.0,
+                alpha_cutoff: if tex.is_some() { 0.20 } else { 0.0 },
                 albedo_texture: tex,
                 ..RuntimeMaterialDesc::default()
             }));
@@ -1220,10 +1221,11 @@ impl BulletsState {
                         Self::load_fx_texture(game_dir, "fx\\fx_tracer", WALLMARK_TEXTURE_CAP, ctx)
                     });
             ctx.assets.register_material(RuntimeMaterialDesc {
-                base_color: [1.0, 0.85, 0.45, 0.85],
+                base_color: [1.0, 0.85, 0.45, 1.0],
                 emissive: [1.8, 1.3, 0.55],
                 metallic: 0.0,
                 roughness: 1.0,
+                alpha_cutoff: if tex.is_some() { 0.20 } else { 0.0 },
                 albedo_texture: tex,
                 ..RuntimeMaterialDesc::default()
             })

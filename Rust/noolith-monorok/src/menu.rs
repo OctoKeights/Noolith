@@ -26,6 +26,13 @@ pub enum Page {
     Settings,
 }
 
+#[derive(Clone, Debug)]
+pub struct CachedGameLevels {
+    pub game: String,
+    pub levels: Vec<String>,
+    pub has_scripts: bool,
+}
+
 #[derive(Debug, Default)]
 pub struct MenuState {
     pub page: Page,
@@ -33,11 +40,43 @@ pub struct MenuState {
     pub folder_input: String,
     pub folder_focused: bool,
     pub folder_message: String,
+    cached_games: Option<Vec<CachedGameLevels>>,
+    was_converting: bool,
 }
 
 impl MenuState {
     pub fn request_rescan(&mut self) {
         self.rescan = true;
+        self.cached_games = None;
+    }
+
+    fn play_games(&mut self, shell: &Shell) -> &[CachedGameLevels] {
+        let converting = shell.is_converting();
+        if (self.was_converting && !converting) || self.rescan {
+            self.cached_games = None;
+        }
+        self.was_converting = converting;
+        self.cached_games.get_or_insert_with(|| {
+            let levels = list_levels(&shell.data_root);
+            let mut grouped: Vec<(String, Vec<String>)> = Vec::new();
+            for (game, level) in levels {
+                match grouped.last_mut() {
+                    Some((last, list)) if *last == game => list.push(level),
+                    _ => grouped.push((game, vec![level])),
+                }
+            }
+            grouped
+                .into_iter()
+                .map(|(game, levels)| {
+                    let has_scripts = shell.game_dir(&game).join("scripts").is_dir();
+                    CachedGameLevels {
+                        game,
+                        levels,
+                        has_scripts,
+                    }
+                })
+                .collect()
+        })
     }
 
     pub fn submit_folder(&mut self, shell: &mut Shell) {
@@ -51,6 +90,7 @@ impl MenuState {
                 self.folder_message = format!("Found {name} in {trimmed}");
                 self.folder_input.clear();
                 self.rescan = true;
+                self.cached_games = None;
             }
             Err(problem) => {
                 self.folder_message = problem;
@@ -129,7 +169,7 @@ pub fn build_launcher_ui(
 
     let area = add_column(tree, UiNodeId(0), None, 0.0, 8.0);
     match state.page {
-        Page::Play => build_play_page(tree, driver, area, shell),
+        Page::Play => build_play_page(tree, driver, area, state, shell),
         Page::Install => {
             let names = installed.names(shell, state.rescan);
             state.rescan = false;
@@ -139,10 +179,16 @@ pub fn build_launcher_ui(
     }
 }
 
-fn build_play_page(tree: &mut UiTree, driver: &mut UiDriver, area: UiNodeId, shell: &Shell) {
+fn build_play_page(
+    tree: &mut UiTree,
+    driver: &mut UiDriver,
+    area: UiNodeId,
+    state: &mut MenuState,
+    shell: &Shell,
+) {
     add_heading(tree, area, "Play");
-    let levels = list_levels(&shell.data_root);
-    if levels.is_empty() {
+    let games = state.play_games(shell).to_vec();
+    if games.is_empty() {
         add_label(
             tree,
             area,
@@ -152,20 +198,12 @@ fn build_play_page(tree: &mut UiTree, driver: &mut UiDriver, area: UiNodeId, she
         return;
     }
 
-    let mut games: Vec<(String, Vec<String>)> = Vec::new();
-    for (game, level) in levels {
-        match games.last_mut() {
-            Some((last, list)) if *last == game => list.push(level),
-            _ => games.push((game, vec![level])),
-        }
-    }
-
-    for (game, game_levels) in games {
+    for entry in games {
+        let game = entry.game;
         let game_dir = shell.game_dir(&game);
-        let has_scripts = game_dir.join("scripts").is_dir();
         let header = add_row(tree, area, 30.0, 10.0);
         add_label(tree, header, &game, 26.0);
-        if has_scripts {
+        if entry.has_scripts {
             add_button(
                 tree,
                 driver,
@@ -180,7 +218,7 @@ fn build_play_page(tree: &mut UiTree, driver: &mut UiDriver, area: UiNodeId, she
             );
         }
 
-        for chunk in game_levels.chunks(5) {
+        for chunk in entry.levels.chunks(5) {
             let row = add_row(tree, area, 30.0, 6.0);
             for level in chunk {
                 add_button(

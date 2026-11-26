@@ -149,13 +149,33 @@ impl UiTextureCache {
             })
             .collect();
         names.sort();
-        for (_, key) in names {
-            if ctx.assets.texture_count() >= 110 {
+        let budget = 90usize.saturating_sub(ctx.assets.texture_count());
+        let to_warm: Vec<String> = names
+            .into_iter()
+            .map(|(_, key)| key)
+            .filter(|key| !self.entries.contains_key(key))
+            .take(budget)
+            .collect();
+        let decoded_batch = crate::scene::parallel_decode_ui_textures(dir, &to_warm);
+        for (key, maybe_decoded) in to_warm.into_iter().zip(decoded_batch) {
+            if ctx.assets.texture_count() >= 90 {
                 break;
             }
-            self.entries
-                .entry(key.clone())
-                .or_insert_with(|| load_ui_texture(dir, &key, 0.0, ctx));
+            let entry = maybe_decoded.and_then(|(tex, orig)| {
+                let id = textures::register_texture_capped(
+                    &mut ctx.assets,
+                    tex.width,
+                    tex.height,
+                    tex.rgba8,
+                    textures::MAX_ATLAS_TEXTURES,
+                )?;
+                Some(CachedUiTexture {
+                    id,
+                    size: [orig[0] as f32, orig[1] as f32],
+                    video: None,
+                })
+            });
+            self.entries.insert(key, entry);
         }
     }
 
@@ -198,17 +218,11 @@ impl UiTextureCache {
                 vid.start_secs += now_secs - vid.shown_secs;
             }
             vid.shown_secs = now_secs;
-            let time_ms = ((now_secs - vid.start_secs).max(0.0) * 1000.0) as u32;
-            let looped = tutorial_video
-                .is_none_or(|tv| lower(&tv.replace('\\', "/")).trim_start_matches('/') != key);
-            if vid.video.update(time_ms, looped)
-                && ctx.assets.mesh_count() <= 16
-                && ctx.assets.texture_count() < 980
+            if let Some(tv) = tutorial_video
+                && lower(&tv.replace('\\', "/")).trim_start_matches('/') == key
             {
-                let w = vid.video.surface_width().max(1) as u32;
-                let h = vid.video.surface_height().max(1) as u32;
-                let rgba = bgra_to_rgba(vid.video.bgra());
-                entry.id = ctx.assets.register_rgba8_texture(w, h, rgba);
+                let time_ms = ((now_secs - vid.start_secs).max(0.0) * 1000.0) as u32;
+                let _ = vid.video.update(time_ms, false);
             }
         }
         Some((entry.id, entry.size))
@@ -267,8 +281,8 @@ fn load_ui_texture(
     }
 
     let ntex_path = base.with_extension("ntex");
-    let bytes = std::fs::read(&ntex_path).ok()?;
-    let decoded = textures::decode_ntex_to_rgba8(&bytes, 4096)?;
+    let (decoded, orig) =
+        textures::decode_ntex_file_with_orig_size(&ntex_path, textures::MAX_SCENE_TEXTURE_SIDE)?;
     let id = textures::register_texture_capped(
         &mut ctx.assets,
         decoded.width,
@@ -278,7 +292,7 @@ fn load_ui_texture(
     )?;
     Some(CachedUiTexture {
         id,
-        size: [decoded.width as f32, decoded.height as f32],
+        size: [orig[0] as f32, orig[1] as f32],
         video: None,
     })
 }

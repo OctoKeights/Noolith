@@ -26,10 +26,10 @@ use crate::space;
 const MAX_GRASS_GROUPS: usize = 2;
 
 /// Total vertex budget across all detail-object slices in one texture-group pool.
-const GROUP_VERTEX_BUDGET: usize = 36_000;
+const GROUP_VERTEX_BUDGET: usize = 18_000;
 
 /// Maximum instance slots per individual detail-object slice.
-const MAX_SLICE_INSTANCES: usize = 1_800;
+const MAX_SLICE_INSTANCES: usize = 900;
 
 /// A level's grass as read on the loading thread: placement, ground surfaces,
 /// and each detail object's mesh paired with its scene texture index.
@@ -224,7 +224,7 @@ impl LevelGrass {
         for pool in &mut self.pools {
             pool.dirty = true;
         }
-        self.flush_dirty_pools(usize::MAX, unreal_eye, ctx);
+        self.flush_dirty_pools(usize::MAX, false, unreal_eye, ctx);
     }
 
     pub fn clear(&mut self, ctx: &mut EngineContext) {
@@ -360,12 +360,13 @@ impl LevelGrass {
             }
         }
 
-        self.flush_dirty_pools(1, unreal_eye, ctx);
+        self.flush_dirty_pools(1, true, unreal_eye, ctx);
     }
 
     fn flush_dirty_pools(
         &mut self,
         max_flushes: usize,
+        respect_frame_budget: bool,
         unreal_eye: [f32; 3],
         ctx: &mut EngineContext,
     ) {
@@ -394,7 +395,6 @@ impl LevelGrass {
             if flushed >= max_flushes {
                 break;
             }
-            pool.dirty = false;
 
             let any_active = pool.slices.iter().any(|sl| {
                 sorted_keys.iter().any(|&(_, key)| {
@@ -405,35 +405,24 @@ impl LevelGrass {
                 })
             });
             if !any_active {
+                pool.dirty = false;
                 pool.has_active = false;
                 if let Some(r) = ctx.world.renderables.get_mut_tracked(pool.entity, tick) {
                     r.visible = false;
                 }
                 continue;
             }
-
-            let mut first_anchor: Option<[f32; 3]> = None;
-            'find_anchor: for sl in &pool.slices {
-                for &(_, key) in &sorted_keys {
-                    if let Some(inst) = self
-                        .blocks
-                        .get(&key)
-                        .and_then(|b| b.get(sl.object_idx))
-                        .and_then(|v| v.first())
-                        && let Some(&lv) = sl.local_vertices.first()
-                    {
-                        let p = space::position(grass::place(inst, lv));
-                        first_anchor = Some([p.x, p.y, p.z]);
-                        break 'find_anchor;
-                    }
-                }
+            if respect_frame_budget && !crate::models::try_take_blas_refit_budget(1) {
+                break;
             }
-            let anchor = first_anchor.unwrap_or([0.0, -500.0, 0.0]);
+            pool.dirty = false;
+
             let mut positions = Vec::with_capacity(pool.total_verts);
+            let mut hidden_slot = 0usize;
 
             for sl in &pool.slices {
                 let slice_verts = sl.max_instances * sl.local_vertices.len();
-                let slice_start = positions.len();
+                let slice_end = positions.len() + slice_verts;
                 let mut placed = 0usize;
                 'slice_loop: for &(_, key) in &sorted_keys {
                     let Some(list) = self.blocks.get(&key).and_then(|b| b.get(sl.object_idx))
@@ -451,7 +440,15 @@ impl LevelGrass {
                         placed += 1;
                     }
                 }
-                positions.resize(slice_start + slice_verts, anchor);
+                let v_per_inst = sl.local_vertices.len().max(1);
+                while positions.len() < slice_end {
+                    let gx = ((hidden_slot & 63) as f32) * 4.0;
+                    let gz = (((hidden_slot >> 6) & 63) as f32) * 4.0;
+                    let parked = [gx, -2_000.0, gz];
+                    let take = v_per_inst.min(slice_end - positions.len());
+                    positions.extend(std::iter::repeat_n(parked, take));
+                    hidden_slot += 1;
+                }
             }
             let normals = vec![[0.0, 1.0, 0.0]; pool.total_verts];
             ctx.assets

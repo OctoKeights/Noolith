@@ -78,22 +78,25 @@ pub fn build_material(look: &Look, texture_ids: &[u32], settings: &DrawSettings)
             }
         }
         LookKind::Wallmark => {
-            let alpha = match look.blend {
-                Blend::Opaque | Blend::Mask => 1.0,
-                Blend::Alpha => 0.85,
-                Blend::Multiply => 0.80,
-                Blend::Add => 0.65,
+            let tint = match look.blend {
+                Blend::Multiply => 0.55,
+                _ => 1.0,
+            };
+            let cutoff = match look.blend {
+                Blend::Opaque => 0.0,
+                Blend::Mask => 0.5,
+                Blend::Alpha | Blend::Multiply | Blend::Add => 0.30,
             };
             DrawnLook {
                 material: RuntimeMaterialDesc {
                     base_color: if albedo.is_some() {
-                        [1.0, 1.0, 1.0, alpha]
+                        [tint, tint, tint, 1.0]
                     } else {
-                        [0.5, 0.5, 0.5, alpha]
+                        [0.45 * tint, 0.45 * tint, 0.45 * tint, 1.0]
                     },
                     metallic: 0.0,
-                    roughness: 0.92,
-                    alpha_cutoff: if look.blend == Blend::Mask { 0.5 } else { 0.0 },
+                    roughness: 0.94,
+                    alpha_cutoff: cutoff,
                     albedo_texture: albedo,
                     ..RuntimeMaterialDesc::default()
                 },
@@ -104,25 +107,33 @@ pub fn build_material(look: &Look, texture_ids: &[u32], settings: &DrawSettings)
             bump_normal: _,
             foliage,
         } => {
-            let alpha = match look.blend {
-                Blend::Opaque | Blend::Mask => 1.0,
-                Blend::Alpha => 0.72,
-                Blend::Add => 0.55,
-                Blend::Multiply => 0.80,
+            // Keep `base_color[3] == 1.0` so non-glass `Surface` materials never
+            // enter Monorok's 6-ray Cauchy dielectric-glass refraction branch
+            // (`baseColor.w < 0.98 && alphaCutoff <= 0.0` in `aaaa_pbr_gi_post.slang`).
+            let cutoff = match look.blend {
+                Blend::Opaque => 0.0,
+                Blend::Mask => 0.5,
+                Blend::Alpha | Blend::Add | Blend::Multiply => {
+                    if albedo.is_some() {
+                        0.28
+                    } else {
+                        0.0
+                    }
+                }
             };
             DrawnLook {
                 material: RuntimeMaterialDesc {
                     base_color: if albedo.is_some() {
-                        [1.0, 1.0, 1.0, alpha]
+                        [1.0, 1.0, 1.0, 1.0]
                     } else {
-                        [0.5, 0.5, 0.5, alpha]
+                        [0.46, 0.45, 0.43, 1.0]
                     },
                     metallic: 0.0,
                     // Keep `>= 0.78` (> 0.68 opaque reflection threshold) and `<= 0.94` (avoiding
                     // extreme `fd90 = 2.5` grazing retro-sheen), with smooth geometric normals so
                     // SVGF's `pow(dot(n0, n1), 28)` spatial GI denoiser stays active.
                     roughness: shininess.roughness_matte.clamp(0.78, 0.94),
-                    alpha_cutoff: if look.blend == Blend::Mask { 0.5 } else { 0.0 },
+                    alpha_cutoff: cutoff,
                     subsurface: if *foliage { 0.375 } else { 0.0 },
                     albedo_texture: albedo,
                     normal_texture: None,

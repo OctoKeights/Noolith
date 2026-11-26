@@ -294,6 +294,7 @@ struct NoolithApp {
     start_camera_arg: Option<Transform>,
     elapsed: f32,
     last_escape_down: bool,
+    fixed_ticks_this_frame: u8,
 }
 
 fn apply_menu_backdrop_env(env: &mut monorok::SceneEnvironment) {
@@ -321,7 +322,7 @@ impl NoolithApp {
             prev.despawn_all(&mut self.sound_sys, ctx);
         }
         self.game_ui.reset_on_state_exit(&self.sound_sys, ctx);
-        if had_level {
+        if had_level || ctx.assets.texture_count() > 0 || ctx.assets.mesh_count() > 2 {
             if let Some(old_bg) = self.menu_backdrop_entity.take() {
                 ctx.world.despawn(old_bg);
             }
@@ -1120,8 +1121,12 @@ impl MonorokGame for NoolithApp {
         ctx.environment.tonemap_mode = DisplayTonemap::AgxNeutral;
         // Branch A (`isDielectricGlass`) traces crisp glass/water reflections unconditionally;
         // keeping `enable_rt_reflections = false` disables Branch B's noisy 1-SPP opaque glossy rays.
+        // Keeping `enable_volumetric_god_rays = false` preserves full physical height fog & haze while
+        // avoiding 5-12 full-screen non-opaque TLAS shadow ray-queries per pixel on foliage maps.
         ctx.environment.enable_rt_reflections = false;
-        ctx.environment.enable_volumetric_god_rays = !opts.raster;
+        ctx.environment.enable_volumetric_god_rays = false;
+        ctx.environment.god_ray_intensity = 0.0;
+        let _ = opts.raster;
         if let Some(cam) = start_camera_arg {
             ctx.environment.camera_eye = cam.position;
             ctx.environment.camera_target = cam.position + cam.forward();
@@ -1164,6 +1169,7 @@ impl MonorokGame for NoolithApp {
             start_camera_arg,
             elapsed: 0.0,
             last_escape_down: false,
+            fixed_ticks_this_frame: 0,
         };
         if let Some(initial_choice) = start {
             app.enter_loading(initial_choice, None, false, ctx);
@@ -1172,6 +1178,10 @@ impl MonorokGame for NoolithApp {
     }
 
     fn fixed_update(&mut self, _ctx: &mut EngineContext, fixed_dt: f32) {
+        if self.fixed_ticks_this_frame >= 2 {
+            return;
+        }
+        self.fixed_ticks_this_frame += 1;
         if self.state == AppState::Playing
             && let Some(ref mut lvl) = self.active_level
         {
@@ -1183,6 +1193,7 @@ impl MonorokGame for NoolithApp {
     #[allow(clippy::too_many_lines)]
     fn update(&mut self, ctx: &mut EngineContext, raw_frame_dt: f32) {
         let sys_start = Instant::now();
+        self.fixed_ticks_this_frame = 0;
         models::reset_frame_skin_budget();
         let frame_dt = raw_frame_dt.min(0.1);
         self.elapsed += frame_dt;
@@ -1250,8 +1261,11 @@ impl MonorokGame for NoolithApp {
 
                 // Pre-warm UI atlases FIRST so `SpriteBatcher` UI textures always
                 // land in low descriptor slots (`< 512`) ahead of 3D scene textures.
+                let enter_t0 = Instant::now();
                 self.game_ui.warm_up(&cur_choice.game_dir, ctx);
+                let ui_ms = enter_t0.elapsed().as_secs_f32() * 1000.0;
 
+                let spawn_t0 = Instant::now();
                 let mut spawned = ActiveLevel::spawn_from_scene(
                     scene,
                     &cur_choice,
@@ -1262,6 +1276,8 @@ impl MonorokGame for NoolithApp {
                     &mut self.particle_cache,
                     ctx,
                 );
+                let spawn_ms = spawn_t0.elapsed().as_secs_f32() * 1000.0;
+                let scripts_t0 = Instant::now();
 
                 // Ensure `GameSession` matches `cur_choice.game_dir`.
                 let reuse_gs = self
@@ -1355,7 +1371,7 @@ impl MonorokGame for NoolithApp {
                         ctx,
                     );
                     let warm_fov = ctx.environment.fov_y_degrees;
-                    for _ in 0..80 {
+                    for _ in 0..240 {
                         let _ = sc.step(
                             0.0005,
                             false,
@@ -1406,6 +1422,14 @@ impl MonorokGame for NoolithApp {
                         &mut spawned.runtime_models,
                         ctx,
                     );
+                    spawned.anomalies.warm_up(
+                        &cur_choice.game_dir,
+                        &spawned.zones,
+                        &self.shell,
+                        &gs.player,
+                        &mut spawned.runtime_models,
+                        ctx,
+                    );
                     self.hands.warm_up(
                         &cur_choice.game_dir,
                         &self.shell,
@@ -1415,6 +1439,13 @@ impl MonorokGame for NoolithApp {
                     );
                 }
 
+                log_info!(
+                    "Noolith: level ready in {:.0} ms (ui {:.0} ms, spawn {:.0} ms, scripts+warm {:.0} ms)",
+                    enter_t0.elapsed().as_secs_f32() * 1000.0,
+                    ui_ms,
+                    spawn_ms,
+                    scripts_t0.elapsed().as_secs_f32() * 1000.0,
+                );
                 self.active_level = Some(spawned);
                 self.console.flush_on_play();
             }

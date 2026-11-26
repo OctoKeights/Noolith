@@ -155,6 +155,7 @@ struct AnomalyEntry {
     model: Option<AnimatedInstance>,
     visual: Option<(String, Transform)>,
     model_pending: bool,
+    distant_accum_s: f32,
 }
 
 #[derive(Default)]
@@ -171,6 +172,7 @@ struct ZonePpeState {
 pub struct AnomaliesState {
     zones: Vec<AnomalyEntry>,
     initialized: bool,
+    sync_timer_s: f32,
     frame: ZoneFrame,
     animations: Option<Option<LightAnimationLibrary>>,
     ids: HashMap<FeltKey, u32>,
@@ -206,6 +208,7 @@ impl AnomaliesState {
             }
         }
         self.initialized = false;
+        self.sync_timer_s = 0.0;
         self.animations = None;
         self.ids.clear();
         self.felt.clear();
@@ -252,6 +255,7 @@ impl AnomaliesState {
                     space::instance(&spawn.transform),
                 )
             });
+            let phase = (self.zones.len() & 7) as f32 * 0.03;
             self.zones.push(AnomalyEntry {
                 zone,
                 spawn_pos: spawn.position,
@@ -265,10 +269,71 @@ impl AnomaliesState {
                 model: None,
                 model_pending: visual.is_some(),
                 visual,
+                distant_accum_s: phase,
             });
         }
         if !self.zones.is_empty() {
             log_info!("Noolith: {} anomalies", self.zones.len());
+        }
+    }
+
+    /// Initializes `spawn_zones` and synchronously pre-loads all anomaly visual
+    /// models (burnt fuzz, mines, etc.) during level load so Frame 0 builds a
+    /// single `VulkanAaaaPipeline` with zero mid-play `topology_generation` bumps.
+    pub fn warm_up(
+        &mut self,
+        game_dir: &Path,
+        spawn_zones: &[SpawnZone],
+        shell: &Shell,
+        player_game: &PlayerGame,
+        runtime_models: &mut RuntimeModels,
+        ctx: &mut EngineContext,
+    ) {
+        self.setup_if_needed(spawn_zones, player_game);
+        let settings = draw_settings(shell);
+        self.drawn_with = Some(settings);
+        let mut unique_vis: Vec<String> = Vec::new();
+        for anomaly in &self.zones {
+            if let Some((ref v, _)) = anomaly.visual
+                && !unique_vis.contains(v)
+            {
+                unique_vis.push(v.clone());
+            }
+        }
+        for v in &unique_vis {
+            let _ = runtime_models.ask(game_dir, v, "anomaly model");
+        }
+        let npc_mesh_cap = models::MAX_STORE_MESHES.saturating_sub(models::RESERVED_HUD_MESHES);
+        for anomaly in &mut self.zones {
+            if !anomaly.model_pending {
+                continue;
+            }
+            anomaly.model_pending = false;
+            if ctx.assets.mesh_count() >= npc_mesh_cap {
+                continue;
+            }
+            let Some((vis_name, place)) = anomaly.visual.clone() else {
+                continue;
+            };
+            let Some(rm) = runtime_models.get(game_dir, &vis_name, "anomaly model", ctx) else {
+                continue;
+            };
+            let mut animator = Animator::new(rm.scene.skeleton.clone(), rm.scene.sets.clone());
+            if !animator.play(anomaly.zone.startup_animation()) {
+                animator.play_idle();
+            }
+            anomaly.model = Some(models::spawn_runtime(
+                &rm,
+                animator,
+                Placing {
+                    place,
+                    shadows: true,
+                    hold_root: true,
+                    hidden: &[],
+                },
+                &settings,
+                ctx,
+            ));
         }
     }
 
@@ -326,6 +391,7 @@ impl AnomaliesState {
 
     fn gather(
         &mut self,
+        cam_eye: Vec3,
         player: &LevelPlayer,
         people: &PeopleState,
         items: &LevelItems,
@@ -438,7 +504,16 @@ impl AnomaliesState {
         for (cid, cbodies) in people.corpse_shells() {
             push_body_shell(FeltKey::Corpse(cid), cbodies, Some(cid), false, false);
         }
+        let item_gather_dist_sq = 165.0 * 165.0;
         for entry in items.entries.values() {
+            let near_cam = entry
+                .bodies
+                .first()
+                .and_then(|&bh| physics.jolt.body(bh))
+                .is_some_and(|b| (b.position - cam_eye).length_sq() <= item_gather_dist_sq);
+            if !near_cam {
+                continue;
+            }
             push_body_shell(
                 FeltKey::Item(entry.id),
                 entry.bodies.clone(),
@@ -500,7 +575,8 @@ impl AnomaliesState {
             return (hurts, pfx_cmds);
         }
 
-        self.gather(player, people, items, bullets, physics);
+        let cam_eye = ctx.environment.camera_eye;
+        self.gather(cam_eye, player, people, items, bullets, physics);
 
         self.ppe.clock += dt;
         self.ppe.explode_shake = (self.ppe.explode_shake - dt * 1.8).max(0.0);
@@ -511,46 +587,74 @@ impl AnomaliesState {
             lib.load(&bytes).then_some(lib)
         });
 
-        let cam_eye = ctx.environment.camera_eye;
         let cam_xray = space::xray_position(cam_eye);
         let core = scripts.map(|s| s.engine.core());
-        let zone_syncs = core.map(|c| c.world_zone_syncs()).unwrap_or_default();
+        self.sync_timer_s -= dt;
+        let do_zone_sync = self.sync_timer_s <= 0.0;
+        if do_zone_sync {
+            self.sync_timer_s = 0.25;
+        }
+        let zone_syncs = if do_zone_sync {
+            core.map(|c| c.world_zone_syncs()).unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        let mut sync_grid: HashMap<(i32, i32), Vec<usize>> = HashMap::new();
+        for (si, s) in zone_syncs.iter().enumerate() {
+            sync_grid
+                .entry(cell_of(s.spawn_position))
+                .or_default()
+                .push(si);
+        }
         let lamp_intensity = shell.settings.get("noolith.LampIntensity");
         let mut nearby: Vec<ZoneObject> = Vec::new();
 
         for (zone_idx, anomaly) in self.zones.iter_mut().enumerate() {
-            if let Some(sync) = zone_syncs.iter().find(|s| {
-                let dx = s.spawn_position[0] - anomaly.spawn_pos[0];
-                let dy = s.spawn_position[1] - anomaly.spawn_pos[1];
-                let dz = s.spawn_position[2] - anomaly.spawn_pos[2];
-                dx * dx + dy * dy + dz * dz <= 2.25
-            }) {
-                if anomaly.zone.settings().kind == ZoneKind::Campfire {
-                    if anomaly.zone.is_on() != sync.campfire_on {
-                        if sync.campfire_on {
-                            anomaly.zone.turn_on(&mut self.frame);
-                        } else {
-                            anomaly.zone.turn_off(&mut self.frame);
-                        }
-                        for eff in &self.frame.effects {
-                            if !eff.particles.is_empty() {
-                                pfx_cmds.push(AnomalyParticleCmd::OneShot {
-                                    effect: eff.particles.clone(),
-                                    transform: Transform::from_position(space::from_xray_position(
-                                        eff.position,
-                                    )),
-                                });
+            if do_zone_sync {
+                let scell = cell_of(anomaly.spawn_pos);
+                let mut matched_sync = None;
+                'sync_search: for sx in (scell.0 - 1)..=(scell.0 + 1) {
+                    for sz in (scell.1 - 1)..=(scell.1 + 1) {
+                        for &si in sync_grid.get(&(sx, sz)).into_iter().flatten() {
+                            let s = &zone_syncs[si];
+                            let dx = s.spawn_position[0] - anomaly.spawn_pos[0];
+                            let dy = s.spawn_position[1] - anomaly.spawn_pos[1];
+                            let dz = s.spawn_position[2] - anomaly.spawn_pos[2];
+                            if dx * dx + dy * dy + dz * dz <= 2.25 {
+                                matched_sync = Some(s);
+                                break 'sync_search;
                             }
                         }
                     }
-                } else {
-                    if anomaly.zone.enabled() != sync.anomaly_enabled {
-                        anomaly
-                            .zone
-                            .set_enabled(sync.anomaly_enabled, &mut self.frame);
-                    }
-                    if sync.anomaly_power > 0.0 && (sync.anomaly_power - 1.0).abs() > 1e-4 {
-                        anomaly.zone.set_max_power(sync.anomaly_power);
+                }
+                if let Some(sync) = matched_sync {
+                    if anomaly.zone.settings().kind == ZoneKind::Campfire {
+                        if anomaly.zone.is_on() != sync.campfire_on {
+                            if sync.campfire_on {
+                                anomaly.zone.turn_on(&mut self.frame);
+                            } else {
+                                anomaly.zone.turn_off(&mut self.frame);
+                            }
+                            for eff in &self.frame.effects {
+                                if !eff.particles.is_empty() {
+                                    pfx_cmds.push(AnomalyParticleCmd::OneShot {
+                                        effect: eff.particles.clone(),
+                                        transform: Transform::from_position(
+                                            space::from_xray_position(eff.position),
+                                        ),
+                                    });
+                                }
+                            }
+                        }
+                    } else {
+                        if anomaly.zone.enabled() != sync.anomaly_enabled {
+                            anomaly
+                                .zone
+                                .set_enabled(sync.anomaly_enabled, &mut self.frame);
+                        }
+                        if sync.anomaly_power > 0.0 && (sync.anomaly_power - 1.0).abs() > 1e-4 {
+                            anomaly.zone.set_max_power(sync.anomaly_power);
+                        }
                     }
                 }
             }
@@ -587,25 +691,51 @@ impl AnomaliesState {
                 }
             }
 
+            let z_pos = anomaly.zone.position();
+            let cdx = z_pos[0] - cam_xray[0];
+            let cdy = z_pos[1] - cam_xray[1];
+            let cdz = z_pos[2] - cam_xray[2];
+            let dist_cam_sq = cdx * cdx + cdy * cdy + cdz * cdz;
+            let step_dt = if dist_cam_sq > 110.0 * 110.0
+                && anomaly.motion_name.is_empty()
+                && anomaly.idle_state.is_some()
+                && anomaly.blowout_light.is_none()
+            {
+                anomaly.distant_accum_s += dt;
+                if anomaly.distant_accum_s < 0.25 {
+                    continue;
+                }
+                let sdt = anomaly.distant_accum_s;
+                anomaly.distant_accum_s = 0.0;
+                sdt
+            } else {
+                anomaly.distant_accum_s = 0.0;
+                dt
+            };
+
             let centre = anomaly.zone.centre();
             let around = anomaly.zone.radius() + LARGEST_RADIUS + NEAR_MARGIN;
             let low = cell_of([centre[0] - around, 0.0, centre[2] - around]);
             let high = cell_of([centre[0] + around, 0.0, centre[2] + around]);
             nearby.clear();
-            for x in low.0..=high.0 {
-                for z in low.1..=high.1 {
-                    for &idx in self.cells.get(&(x, z)).into_iter().flatten() {
-                        let obj = &self.felt[idx].object;
-                        let reach = anomaly.zone.radius() + obj.radius + NEAR_MARGIN;
-                        let d = [0, 1, 2].map(|i| obj.centre[i] - centre[i]);
-                        if d[0] * d[0] + d[1] * d[1] + d[2] * d[2] <= reach * reach {
-                            nearby.push(*obj);
+            if dist_cam_sq <= 165.0 * 165.0 {
+                for x in low.0..=high.0 {
+                    for z in low.1..=high.1 {
+                        for &idx in self.cells.get(&(x, z)).into_iter().flatten() {
+                            let obj = &self.felt[idx].object;
+                            let reach = anomaly.zone.radius() + obj.radius + NEAR_MARGIN;
+                            let d = [0, 1, 2].map(|i| obj.centre[i] - centre[i]);
+                            if d[0] * d[0] + d[1] * d[1] + d[2] * d[2] <= reach * reach {
+                                nearby.push(*obj);
+                            }
                         }
                     }
                 }
             }
 
-            anomaly.zone.update(dt, &nearby, &cam_xray, &mut self.frame);
+            anomaly
+                .zone
+                .update(step_dt, &nearby, &cam_xray, &mut self.frame);
 
             let z_settings = anomaly.zone.settings();
             let want_idle = if anomaly.zone.enabled() {
@@ -614,6 +744,11 @@ impl AnomaliesState {
                 0
             } else {
                 -1
+            };
+            let snd_name = match want_idle {
+                1 => z_settings.idle_sound.as_str(),
+                0 => z_settings.disabled_sound.as_str(),
+                _ => "",
             };
             if anomaly.idle_state != Some(want_idle) {
                 anomaly.idle_state = Some(want_idle);
@@ -626,12 +761,26 @@ impl AnomaliesState {
                         deferred: true,
                     });
                 }
-                let snd_name = match want_idle {
-                    1 => z_settings.idle_sound.as_str(),
-                    0 => z_settings.disabled_sound.as_str(),
+                let pfx_name = match want_idle {
+                    1 => z_settings.idle_particles.as_str(),
+                    0 => z_settings.disabled_particles.as_str(),
                     _ => "",
                 };
-                if !snd_name.is_empty() {
+                if !pfx_name.is_empty() {
+                    self.next_pfx_owner = self.next_pfx_owner.wrapping_add(1).max(1);
+                    let owner = self.next_pfx_owner;
+                    anomaly.idle_particle_owner = Some(owner);
+                    pfx_cmds.push(AnomalyParticleCmd::Start {
+                        owner,
+                        effect: pfx_name.to_owned(),
+                        transform: Transform::from_position(space::from_xray_position(
+                            anomaly.zone.position(),
+                        )),
+                    });
+                }
+            }
+            if !snd_name.is_empty() && dist_cam_sq <= 85.0 * 85.0 {
+                if anomaly.idle_sound_owner.is_none() {
                     let owner = sound_sys.alloc_owner_id();
                     anomaly.idle_sound_owner = Some(owner);
                     let _ = sound_sys.play(
@@ -652,23 +801,10 @@ impl AnomaliesState {
                         ctx,
                     );
                 }
-                let pfx_name = match want_idle {
-                    1 => z_settings.idle_particles.as_str(),
-                    0 => z_settings.disabled_particles.as_str(),
-                    _ => "",
-                };
-                if !pfx_name.is_empty() {
-                    self.next_pfx_owner = self.next_pfx_owner.wrapping_add(1).max(1);
-                    let owner = self.next_pfx_owner;
-                    anomaly.idle_particle_owner = Some(owner);
-                    pfx_cmds.push(AnomalyParticleCmd::Start {
-                        owner,
-                        effect: pfx_name.to_owned(),
-                        transform: Transform::from_position(space::from_xray_position(
-                            anomaly.zone.position(),
-                        )),
-                    });
-                }
+            } else if dist_cam_sq > 100.0 * 100.0
+                && let Some(old_snd) = anomaly.idle_sound_owner.take()
+            {
+                sound_sys.stop_owner(old_snd, ctx);
             }
 
             for eff in &self.frame.effects {

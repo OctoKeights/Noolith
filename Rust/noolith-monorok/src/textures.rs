@@ -5,8 +5,14 @@
 //! and reconstructs tangent-space normal maps from X-Ray's `*_bump` + `*_bump#`
 //! pair (`sload.h`).
 
+use std::fs::File;
+use std::path::Path;
+use std::sync::OnceLock;
+
 use monorok::RuntimeTextureAsset;
-use noolith_data::texture_enhance::decode_ntex;
+use noolith_data::texture_enhance::{
+    DecodedMipTexture, decode_ntex_capped, decode_ntex_from_reader,
+};
 
 /// Maximum width/height retained on CPU for 3D scene `.ntex` uploads into
 /// Monorok's `256x256`-per-tile `PbrAtlasPacker`.
@@ -46,38 +52,34 @@ pub fn srgb_u8_to_linear_u8(v: u8) -> u8 {
     (lin.clamp(0.0, 1.0) * 255.0).round() as u8
 }
 
-/// Decodes a 3D diffuse/albedo `.ntex` buffer into linear-light `RGBA8`
-/// (linearizing RGB from sRGB while preserving linear alpha) so Monorok's
-/// `VK_FORMAT_R8G8B8A8_UNORM` PBR atlas + `pow(1/2.2)` display encode produces
-/// accurate Zone colours without double-gamma washout.
-#[must_use]
-pub fn decode_ntex_srgb_to_linear_rgba8(
-    bytes: &[u8],
-    max_side: u32,
-) -> Option<RuntimeTextureAsset> {
-    let mut lut = [0u8; 256];
-    for (i, slot) in lut.iter_mut().enumerate() {
-        *slot = srgb_u8_to_linear_u8(i as u8);
-    }
-    let mut tex = decode_ntex_to_rgba8(bytes, max_side)?;
-    for px in tex.rgba8.as_chunks_mut::<4>().0 {
+fn srgb_to_linear_lut() -> &'static [u8; 256] {
+    static LUT: OnceLock<[u8; 256]> = OnceLock::new();
+    LUT.get_or_init(|| {
+        let mut lut = [0u8; 256];
+        for (i, slot) in lut.iter_mut().enumerate() {
+            *slot = srgb_u8_to_linear_u8(i as u8);
+        }
+        lut
+    })
+}
+
+fn linearize_rgba8_in_place(rgba8: &mut [u8]) {
+    let lut = srgb_to_linear_lut();
+    for px in rgba8.as_chunks_mut::<4>().0 {
         px[0] = lut[px[0] as usize];
         px[1] = lut[px[1] as usize];
         px[2] = lut[px[2] as usize];
     }
-    Some(tex)
 }
 
-/// Decodes a `.ntex` buffer into a Monorok [`RuntimeTextureAsset`] (`RGBA8`),
-/// downsampling 2x box mips until both dimensions fit within `max_side`.
-/// Returns `None` for non-2D textures (such as cubemaps or volumes) or corrupt
-/// data.
-#[must_use]
-pub fn decode_ntex_to_rgba8(bytes: &[u8], max_side: u32) -> Option<RuntimeTextureAsset> {
-    let decoded = decode_ntex(bytes).ok()?;
+fn finish_decoded_mip(
+    decoded: DecodedMipTexture,
+    max_side: u32,
+) -> Option<(RuntimeTextureAsset, [u32; 2])> {
     if decoded.width == 0 || decoded.height == 0 {
         return None;
     }
+    let orig = [decoded.orig_width.max(1), decoded.orig_height.max(1)];
     let rgba8: Vec<u8> = decoded
         .bgra
         .as_chunks::<4>()
@@ -94,7 +96,56 @@ pub fn decode_ntex_to_rgba8(bytes: &[u8], max_side: u32) -> Option<RuntimeTextur
     while tex.width > cap || tex.height > cap {
         tex = downsample_2x(&tex);
     }
+    Some((tex, orig))
+}
+
+/// Decodes a 3D diffuse/albedo `.ntex` buffer into linear-light `RGBA8`
+/// (linearizing RGB from sRGB while preserving linear alpha) so Monorok's
+/// `VK_FORMAT_R8G8B8A8_UNORM` PBR atlas + `pow(1/2.2)` display encode produces
+/// accurate Zone colours without double-gamma washout.
+#[must_use]
+pub fn decode_ntex_srgb_to_linear_rgba8(
+    bytes: &[u8],
+    max_side: u32,
+) -> Option<RuntimeTextureAsset> {
+    let mut tex = decode_ntex_to_rgba8(bytes, max_side)?;
+    linearize_rgba8_in_place(&mut tex.rgba8);
     Some(tex)
+}
+
+/// Decodes a `.ntex` file on disk by seeking straight to the first `<= max_side`
+/// mip level (avoiding multi-megabyte Mip 0 reads and BC7/BC3 unpacks), returning
+/// `(texture, [orig_width, orig_height])`.
+#[must_use]
+pub fn decode_ntex_file_with_orig_size(
+    path: &Path,
+    max_side: u32,
+) -> Option<(RuntimeTextureAsset, [u32; 2])> {
+    let mut file = File::open(path).ok()?;
+    let decoded = decode_ntex_from_reader(&mut file, max_side).ok()?;
+    finish_decoded_mip(decoded, max_side)
+}
+
+/// Decodes a 3D diffuse/albedo `.ntex` file on disk directly from its `<= max_side`
+/// mip level into linear-light `RGBA8`.
+#[must_use]
+pub fn decode_ntex_file_srgb_to_linear_rgba8(
+    path: &Path,
+    max_side: u32,
+) -> Option<RuntimeTextureAsset> {
+    let (mut tex, _) = decode_ntex_file_with_orig_size(path, max_side)?;
+    linearize_rgba8_in_place(&mut tex.rgba8);
+    Some(tex)
+}
+
+/// Decodes a `.ntex` buffer into a Monorok [`RuntimeTextureAsset`] (`RGBA8`),
+/// selecting the first stored mip within `max_side` (and box-downsampling only
+/// when single-mip files exceed `max_side`). Returns `None` for non-2D textures
+/// (such as cubemaps or volumes) or corrupt data.
+#[must_use]
+pub fn decode_ntex_to_rgba8(bytes: &[u8], max_side: u32) -> Option<RuntimeTextureAsset> {
+    let decoded = decode_ntex_capped(bytes, max_side).ok()?;
+    finish_decoded_mip(decoded, max_side).map(|(tex, _)| tex)
 }
 
 /// Box-averages a `RuntimeTextureAsset` to half resolution along each axis

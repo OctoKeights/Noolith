@@ -282,7 +282,7 @@ impl PeopleState {
             let db = (space::from_xray_position(b.position) - eye).length_sq();
             da.total_cmp(&db)
         });
-        initial_switches.truncate(36);
+        initial_switches.truncate(64);
         // Kick off worker reads in parallel for the nearest switches only!
         for sw in &initial_switches {
             if !sw.visual.is_empty() {
@@ -296,6 +296,12 @@ impl PeopleState {
             }
             if ctx.assets.mesh_count() >= npc_mesh_cap {
                 break;
+            }
+            if !sw.visual.is_empty()
+                && let Some(rm) = runtime_models.get(game_dir, &sw.visual, "model", ctx)
+            {
+                let _ = rm.materials_for(&settings, ctx);
+                let _ = rm.static_meshes_for(ctx);
             }
             let spawned = self.spawn_creature(
                 &sw,
@@ -708,7 +714,7 @@ impl PeopleState {
             // `topology_generation` GPU pipeline build instead of rebuilding per NPC.
             if !self.waiting.is_empty()
                 && !runtime_models.has_pending_reads()
-                && (self.quiet_frames >= 12 || self.waiting.len() >= 64)
+                && (self.quiet_frames >= 45 || self.waiting.len() >= 64)
             {
                 self.quiet_frames = 0;
                 let eye = ctx.environment.camera_eye;

@@ -247,6 +247,8 @@ pub fn apply_post_settings(shell: &Shell, env: &mut SceneEnvironment) {
     // In `noolith.Exposure`, positive stops brighten the picture (lower EV100).
     env.exposure_ev100 = EV100 - shell.settings.get("noolith.Exposure");
     env.bloom_intensity = (shell.settings.get("noolith.Bloom") * 0.35).clamp(0.0, 0.25);
+    env.enable_volumetric_god_rays = false;
+    env.god_ray_intensity = 0.0;
     env.chromatic_aberration = 0.0;
     env.vignette_intensity = 0.0;
     env.film_grain = 0.0;

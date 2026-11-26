@@ -20,6 +20,7 @@ use rustbcx::bc7decomp;
 use rustbcx::bc7enc::{Bc7Enc, CompressBlockParams};
 use rustbcx::rgbcx::{self, Bc1ApproxMode, Rgbcx};
 use std::fmt;
+use std::io::{Cursor, Read, Seek, SeekFrom};
 use std::sync::{Arc, Condvar, Mutex, OnceLock, PoisonError};
 
 /// The enhance pass on a graphics card, supplied by the engine's side (the CLI
@@ -808,6 +809,201 @@ pub fn decode_ntex(ntex: &[u8]) -> Result<DecodedTexture, EnhanceError> {
     })
 }
 
+/// A decoded mip of a 2D `.ntex` texture as 8-bit BGRA, keeping the header's
+/// original top-mip dimensions (`orig_width`, `orig_height`) alongside the
+/// chosen mip's `width` and `height`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct DecodedMipTexture {
+    pub orig_width: u32,
+    pub orig_height: u32,
+    pub width: u32,
+    pub height: u32,
+    pub bgra: Vec<u8>,
+    pub role: TextureRole,
+    pub srgb: bool,
+    pub has_alpha: bool,
+}
+
+fn decode_mip_to_bgra(
+    format: PixelFormat,
+    width: u32,
+    height: u32,
+    src: &[u8],
+) -> Result<Vec<u8>, EnhanceError> {
+    if width == 0 || height == 0 || (src.len() as u64) < mip_data_size(format, width, height) {
+        return Err(EnhanceError::TruncatedMip);
+    }
+    let supported = is_block(format)
+        || matches!(
+            format,
+            PixelFormat::Bgra8 | PixelFormat::Rgba8 | PixelFormat::G8
+        );
+    if !supported {
+        return Err(EnhanceError::UnsupportedFormat);
+    }
+    let pixel_count = (width as usize) * (height as usize);
+    let mut bgra = vec![255u8; pixel_count * 4];
+    match format {
+        PixelFormat::Bgra8 => {
+            bgra.copy_from_slice(&src[..pixel_count * 4]);
+        }
+        PixelFormat::Rgba8 => {
+            for (dst, p) in bgra
+                .as_chunks_mut::<4>()
+                .0
+                .iter_mut()
+                .zip(src.as_chunks::<4>().0)
+            {
+                *dst = [p[2], p[1], p[0], p[3]];
+            }
+        }
+        PixelFormat::G8 => {
+            for (dst, &v) in bgra.as_chunks_mut::<4>().0.iter_mut().zip(src) {
+                *dst = [v, v, v, 255];
+            }
+        }
+        _ => {
+            let bytes = block_bytes(format);
+            let blocks_wide = width.div_ceil(4);
+            let total_blocks = (blocks_wide * height.div_ceil(4)) as usize;
+            for (index, b) in src.chunks(bytes).take(total_blocks).enumerate() {
+                let (bx, by) = (index as u32 % blocks_wide, index as u32 / blocks_wide);
+                let mut block = [[255u8; 4]; 16];
+                match format {
+                    PixelFormat::Bc1 => {
+                        rgbcx::unpack_bc1(first8(b), &mut block, true, Bc1ApproxMode::Ideal);
+                    }
+                    PixelFormat::Bc2 => unpack_bc2(b, &mut block),
+                    PixelFormat::Bc3 => {
+                        rgbcx::unpack_bc3(first16(b), &mut block, Bc1ApproxMode::Ideal);
+                    }
+                    PixelFormat::Bc4 => rgbcx::unpack_bc4(first8(b), block.as_flattened_mut(), 4),
+                    PixelFormat::Bc5 => {
+                        rgbcx::unpack_bc5(first16(b), block.as_flattened_mut(), 0, 1, 4);
+                    }
+                    PixelFormat::Bc7 => {
+                        bc7decomp::unpack_bc7(first16(b), &mut block);
+                    }
+                    _ => {}
+                }
+                for (texel, from) in block.iter().enumerate() {
+                    let (x, y) = (bx * 4 + texel as u32 % 4, by * 4 + texel as u32 / 4);
+                    if x < width && y < height {
+                        let out = ((y as usize) * (width as usize) + (x as usize)) * 4;
+                        bgra[out] = from[2];
+                        bgra[out + 1] = from[1];
+                        bgra[out + 2] = from[0];
+                        bgra[out + 3] = from[3];
+                    }
+                }
+            }
+        }
+    }
+    Ok(bgra)
+}
+
+/// Seeks directly to the first mip in `reader` whose width and height both fit
+/// within `max_side` (or the smallest mip when all mips exceed `max_side`) and
+/// decodes only that mip's bytes directly into 8-bit BGRA, avoiding multi-megabyte
+/// Mip 0 reads and BC7/BC3 decompression.
+pub fn decode_ntex_from_reader<R: Read + Seek>(
+    reader: &mut R,
+    max_side: u32,
+) -> Result<DecodedMipTexture, EnhanceError> {
+    let mut header = [0u8; NTEX_HEADER_SIZE];
+    reader
+        .read_exact(&mut header)
+        .map_err(|_| EnhanceError::NotNtex)?;
+    let words = header.as_chunks::<4>().0;
+    let field = |index: usize| u32::from_le_bytes(words[index]);
+    let (magic, version, format, kind, width, height, mip_count, flags, role) = (
+        field(0),
+        field(1),
+        field(2),
+        field(3),
+        field(4),
+        field(5),
+        field(8),
+        field(9),
+        field(10),
+    );
+    if magic != NTEX_MAGIC || version != NTEX_VERSION {
+        return Err(EnhanceError::OtherNtexVersion);
+    }
+    if kind != TextureKind::Texture2D as u32 || mip_count == 0 || mip_count > 32 {
+        return Err(EnhanceError::NotTexture2D);
+    }
+    let role = TextureRole::from_u32(role).ok_or(EnhanceError::UnknownRole)?;
+    let fmt = PixelFormat::from_u32(format).unwrap_or(PixelFormat::Unknown);
+
+    let mut table = vec![0u8; (mip_count as usize) * NTEX_MIP_SIZE];
+    reader
+        .read_exact(&mut table)
+        .map_err(|_| EnhanceError::TruncatedNtex)?;
+    let mut mips = Vec::with_capacity(mip_count as usize);
+    for entry in table.as_chunks::<NTEX_MIP_SIZE>().0 {
+        let mw = entry.as_chunks::<4>().0;
+        let word = |index: usize| u32::from_le_bytes(mw[index]);
+        mips.push(NtexMip {
+            width: word(0),
+            height: word(1),
+            depth: word(2),
+            reserved: word(3),
+            data_size: u64::from(word(4)) | (u64::from(word(5)) << 32),
+        });
+    }
+
+    let cap = max_side.max(1);
+    let chosen_idx = mips
+        .iter()
+        .position(|m| m.width <= cap && m.height <= cap)
+        .unwrap_or(mips.len() - 1);
+    let mut skip_bytes = 0u64;
+    for m in &mips[..chosen_idx] {
+        skip_bytes = skip_bytes
+            .checked_add(m.data_size)
+            .ok_or(EnhanceError::TruncatedMip)?;
+    }
+    if skip_bytes > 0 {
+        let offset = i64::try_from(skip_bytes).map_err(|_| EnhanceError::TruncatedMip)?;
+        reader
+            .seek(SeekFrom::Current(offset))
+            .map_err(|_| EnhanceError::TruncatedMip)?;
+    }
+
+    let chosen = &mips[chosen_idx];
+    if chosen.width == 0
+        || chosen.height == 0
+        || chosen.data_size < mip_data_size(fmt, chosen.width, chosen.height)
+        || chosen.data_size > 256 * 1024 * 1024
+    {
+        return Err(EnhanceError::TruncatedMip);
+    }
+    let mut mip_bytes = vec![0u8; chosen.data_size as usize];
+    reader
+        .read_exact(&mut mip_bytes)
+        .map_err(|_| EnhanceError::TruncatedMip)?;
+    let bgra = decode_mip_to_bgra(fmt, chosen.width, chosen.height, &mip_bytes)?;
+
+    Ok(DecodedMipTexture {
+        orig_width: width,
+        orig_height: height,
+        width: chosen.width,
+        height: chosen.height,
+        bgra,
+        role,
+        srgb: flags & NTEX_FLAG_SRGB != 0,
+        has_alpha: flags & NTEX_FLAG_HAS_ALPHA != 0,
+    })
+}
+
+/// Decodes the first mip in `ntex` whose dimensions fit within `max_side`
+/// directly into 8-bit BGRA.
+pub fn decode_ntex_capped(ntex: &[u8], max_side: u32) -> Result<DecodedMipTexture, EnhanceError> {
+    let mut cursor = Cursor::new(ntex);
+    decode_ntex_from_reader(&mut cursor, max_side)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -942,6 +1138,16 @@ mod tests {
         // 191/255 is a quarter above mid grey, and twice the contrast makes that a
         // half: white across all three mips (16 + 4 + 1 bytes).
         assert_eq!(image.data, [255; 21]);
+
+        let bytes = write_ntex(&image, TextureRole::Diffuse);
+        let full = decode_ntex(&bytes).unwrap();
+        let capped_full = decode_ntex_capped(&bytes, 16).unwrap();
+        assert_eq!(capped_full.bgra, full.bgra);
+        assert_eq!((capped_full.orig_width, capped_full.orig_height), (4, 4));
+        let capped_small = decode_ntex_capped(&bytes, 2).unwrap();
+        assert_eq!((capped_small.orig_width, capped_small.orig_height), (4, 4));
+        assert_eq!((capped_small.width, capped_small.height), (2, 2));
+        assert_eq!(capped_small.bgra, [255; 16]);
     }
 
     #[test]
