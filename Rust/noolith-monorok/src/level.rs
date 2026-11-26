@@ -659,37 +659,74 @@ impl ActiveLevel {
             log_warn!("Noolith: {problem}");
         }
 
-        // Upload only referenced diffuse/albedo & grass textures (`<= 440`),
-        // skipping unused `lmap#*` lightmaps and `_bump` maps so total textures
-        // + meshes stay strictly under Vulkan's `4,096` allocation limit.
+        // Rank referenced terrain splats, grass, diffuse albedos, and reconstructed
+        // normal maps within an `860`-slot level budget (leaving `148+` slots in
+        // `MAX_ATLAS_TEXTURES = 1,008` for UI, `.ogm` videos, HUD weapons, and NPCs).
         let img_count = scene.images.len();
-        let mut albedo_uses = vec![0usize; img_count];
+        let mut img_uses = vec![0usize; img_count];
         for piece in &scene.pieces {
-            if let Some(look) = scene.looks.get(piece.look)
-                && let Some(b) = look.base
-                && let Some(slot) = albedo_uses.get_mut(b)
-            {
-                *slot += 4;
+            if let Some(look) = scene.looks.get(piece.look) {
+                if let Some(b) = look.base
+                    && let Some(slot) = img_uses.get_mut(b)
+                {
+                    *slot += 10;
+                }
+                match &look.kind {
+                    crate::scene::LookKind::Terrain(t) => {
+                        for idx in [look.base, t.mask].into_iter().chain(t.details).flatten() {
+                            if let Some(slot) = img_uses.get_mut(idx) {
+                                *slot += 600;
+                            }
+                        }
+                    }
+                    crate::scene::LookKind::Surface {
+                        bump_normal: Some(bn),
+                        ..
+                    } => {
+                        if let Some(slot) = img_uses.get_mut(*bn) {
+                            *slot += 2;
+                        }
+                    }
+                    _ => {}
+                }
             }
         }
         for look in &scene.looks {
             if let Some(b) = look.base
-                && let Some(slot) = albedo_uses.get_mut(b)
+                && let Some(slot) = img_uses.get_mut(b)
             {
-                *slot = (*slot).max(1);
+                *slot = (*slot).max(4);
+            }
+            match &look.kind {
+                crate::scene::LookKind::Terrain(t) => {
+                    for idx in [look.base, t.mask].into_iter().chain(t.details).flatten() {
+                        if let Some(slot) = img_uses.get_mut(idx) {
+                            *slot = (*slot).max(600);
+                        }
+                    }
+                }
+                crate::scene::LookKind::Surface {
+                    bump_normal: Some(bn),
+                    ..
+                } => {
+                    if let Some(slot) = img_uses.get_mut(*bn) {
+                        *slot = (*slot).max(1);
+                    }
+                }
+                _ => {}
             }
         }
         if let Some(ref g) = scene.grass {
             for (_, tex_idx) in g.objects.iter().flatten() {
                 if let Some(ti) = *tex_idx
-                    && let Some(slot) = albedo_uses.get_mut(ti)
+                    && let Some(slot) = img_uses.get_mut(ti)
                 {
-                    *slot += 100;
+                    *slot += 400;
                 }
             }
         }
-        let mut ranked_imgs: Vec<usize> = (0..img_count).filter(|&i| albedo_uses[i] > 0).collect();
-        ranked_imgs.sort_by_key(|&i| std::cmp::Reverse(albedo_uses[i]));
+        let mut ranked_imgs: Vec<usize> = (0..img_count).filter(|&i| img_uses[i] > 0).collect();
+        ranked_imgs.sort_by_key(|&i| std::cmp::Reverse(img_uses[i]));
         let mut staged_images: Vec<Option<monorok::RuntimeTextureAsset>> =
             scene.images.into_iter().map(Some).collect();
         let mut texture_ids = vec![u32::MAX; img_count];
@@ -700,7 +737,7 @@ impl ActiveLevel {
                     tex.width,
                     tex.height,
                     tex.rgba8,
-                    435,
+                    860,
                 )
                 .unwrap_or(u32::MAX);
             }

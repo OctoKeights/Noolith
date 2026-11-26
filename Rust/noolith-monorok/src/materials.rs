@@ -104,7 +104,7 @@ pub fn build_material(look: &Look, texture_ids: &[u32], settings: &DrawSettings)
             }
         }
         LookKind::Surface {
-            bump_normal: _,
+            bump_normal,
             foliage,
         } => {
             // Keep `base_color[3] == 1.0` so non-glass `Surface` materials never
@@ -129,33 +129,48 @@ pub fn build_material(look: &Look, texture_ids: &[u32], settings: &DrawSettings)
                         [0.46, 0.45, 0.43, 1.0]
                     },
                     metallic: 0.0,
-                    // Keep `>= 0.78` (> 0.68 opaque reflection threshold) and `<= 0.94` (avoiding
-                    // extreme `fd90 = 2.5` grazing retro-sheen), with smooth geometric normals so
-                    // SVGF's `pow(dot(n0, n1), 28)` spatial GI denoiser stays active.
+                    // Keep `>= 0.78` (> 0.68 opaque reflection threshold) and `<= 0.94`.
+                    // `aaaa_pbr_gi_post.slang` stores smooth geometric normals (`nGeom`) in the
+                    // G-buffer for SVGF's `pow(dot(n0, n1), 28)` denoiser while shading direct
+                    // and indirect lobes with the reconstructed UV-tangent normal map (`nWorld`).
                     roughness: shininess.roughness_matte.clamp(0.78, 0.94),
                     alpha_cutoff: cutoff,
                     subsurface: if *foliage { 0.375 } else { 0.0 },
                     albedo_texture: albedo,
-                    normal_texture: None,
+                    normal_texture: tex(*bump_normal),
                     ..RuntimeMaterialDesc::default()
                 },
                 cast_shadows: look.traced(),
             }
         }
-        LookKind::Terrain(_terrain) => DrawnLook {
-            material: RuntimeMaterialDesc {
-                base_color: if albedo.is_some() {
-                    [0.68, 0.68, 0.64, 1.0]
-                } else {
-                    [0.42, 0.40, 0.34, 1.0]
+        LookKind::Terrain(terrain) => {
+            let mask_tex = tex(terrain.mask);
+            let detail_tex = terrain.details.map(tex);
+            let has_splat = mask_tex.is_some() && detail_tex.iter().any(Option::is_some);
+            DrawnLook {
+                material: RuntimeMaterialDesc {
+                    base_color: if albedo.is_some() {
+                        if has_splat {
+                            [1.0, 1.0, 1.0, 1.0]
+                        } else {
+                            [0.68, 0.68, 0.64, 1.0]
+                        }
+                    } else {
+                        [0.42, 0.40, 0.34, 1.0]
+                    },
+                    metallic: 0.0,
+                    roughness: shininess.roughness_matte.clamp(0.84, 0.95),
+                    albedo_texture: albedo,
+                    splat_mask_texture: mask_tex,
+                    splat_detail_textures: detail_tex,
+                    splat_detail_scale: (terrain.detail_scale * settings.terrain_detail_scale)
+                        .max(1.0),
+                    splat_uv_per_metre: terrain.uv_per_metre.max(0.0),
+                    ..RuntimeMaterialDesc::default()
                 },
-                metallic: 0.0,
-                roughness: shininess.roughness_matte.clamp(0.84, 0.95),
-                albedo_texture: albedo,
-                ..RuntimeMaterialDesc::default()
-            },
-            cast_shadows: true,
-        },
+                cast_shadows: true,
+            }
+        }
     }
 }
 
@@ -243,7 +258,37 @@ mod tests {
         assert_eq!(foliage.material.alpha_cutoff, 0.5);
         assert!((foliage.material.subsurface - 0.375).abs() < 1e-5);
         assert_eq!(foliage.material.albedo_texture, Some(10));
-        assert_eq!(foliage.material.normal_texture, None);
+        assert_eq!(foliage.material.normal_texture, Some(20));
+
+        let splat_tex = [5u32, 6, 11, 12, 13, 14];
+        let terrain = build_material(
+            &Look {
+                blend: Blend::Opaque,
+                base: Some(0),
+                kind: LookKind::Terrain(crate::scene::TerrainLook {
+                    mask: Some(1),
+                    details: [Some(2), Some(3), Some(4), Some(5)],
+                    detail_scale: 60.0,
+                    uv_per_metre: 0.002,
+                }),
+                ground: true,
+            },
+            &splat_tex,
+            &DrawSettings {
+                terrain_detail_scale: 1.5,
+                ..settings
+            },
+        );
+        assert!(terrain.cast_shadows);
+        assert_eq!(terrain.material.base_color, [1.0, 1.0, 1.0, 1.0]);
+        assert_eq!(terrain.material.albedo_texture, Some(5));
+        assert_eq!(terrain.material.splat_mask_texture, Some(6));
+        assert_eq!(
+            terrain.material.splat_detail_textures,
+            [Some(11), Some(12), Some(13), Some(14)]
+        );
+        assert!((terrain.material.splat_detail_scale - 90.0).abs() < 1e-4);
+        assert!((terrain.material.splat_uv_per_metre - 0.002).abs() < 1e-6);
     }
 
     #[test]

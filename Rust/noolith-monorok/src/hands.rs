@@ -597,7 +597,7 @@ impl HandsState {
         // CPU skinning + `refit_deformable_blas`.
         let anim_dt = if paused { 0.0 } else { dt };
         self.skin_accum_s += anim_dt;
-        let skin_interval = if active_action { 0.028 } else { 0.11 };
+        let skin_interval = if active_action { 0.016 } else { 0.045 };
         let do_skin = !paused
             && self.skin_accum_s >= skin_interval
             && (active_action || models::try_take_blas_refit_budget(1));
@@ -874,7 +874,7 @@ impl HandsState {
             let anim_dt = if paused { 0.0 } else { dt };
             self.sec_skin_accum_s += anim_dt;
             let do_sec_skin =
-                !paused && self.sec_skin_accum_s >= 0.12 && models::try_take_blas_refit_budget(1);
+                !paused && self.sec_skin_accum_s >= 0.045 && models::try_take_blas_refit_budget(1);
             if do_sec_skin {
                 self.sec_skin_accum_s = 0.0;
             }

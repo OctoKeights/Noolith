@@ -84,6 +84,7 @@ pub struct ConsoleState {
     lines: VecDeque<(String, ConsoleTone)>,
     history: Vec<String>,
     history_cursor: Option<usize>,
+    saved_draft: String,
     pub draft: String,
     pending: VecDeque<String>,
     pending_on_play: VecDeque<String>,
@@ -154,41 +155,104 @@ impl ConsoleState {
         }
     }
 
-    /// Processes keyboard input for toggling (`` ` `` / `~`), typing, Tab
-    /// completion, and Enter submission.
+    fn submit_draft(&mut self) {
+        let submitted = self.draft.trim().to_owned();
+        self.draft.clear();
+        self.saved_draft.clear();
+        self.history_cursor = None;
+        if !submitted.is_empty() {
+            if self.history.last() != Some(&submitted) {
+                if self.history.len() >= MAX_HISTORY {
+                    self.history.remove(0);
+                }
+                self.history.push(submitted.clone());
+            }
+            self.log(ConsoleTone::Echo, format!("> {submitted}"));
+            self.queue(submitted);
+        }
+    }
+
+    /// Processes keyboard input for toggling (`` ` `` / `~` / `KeyCode::Backquote`),
+    /// `ArrowUp` / `ArrowDown` command history recall, typing, Tab completion,
+    /// Backspace/Delete editing, and Enter submission.
     pub fn handle_input(&mut self, events: &[InputEvent]) {
+        use monorok::input::KeyCode;
+
+        let mut toggled_by_key = false;
+        let mut handled_tab = false;
+        let mut handled_enter = false;
+        let mut handled_erase = false;
         for ev in events {
             match *ev {
-                InputEvent::TextInput('`' | '~') => {
+                InputEvent::KeyPressed(KeyCode::Backquote) => {
+                    self.open = !self.open;
+                    self.history_cursor = None;
+                    toggled_by_key = true;
+                }
+                InputEvent::TextInput('`' | '~') if !toggled_by_key => {
                     self.open = !self.open;
                     self.history_cursor = None;
                 }
-                InputEvent::KeyPressed(monorok::input::KeyCode::Escape) if self.open => {
+                InputEvent::KeyPressed(KeyCode::Escape) if self.open => {
                     self.open = false;
-                }
-                InputEvent::TextInput('\t') if self.open => {
-                    self.complete_draft();
-                }
-                InputEvent::TextInput('\r' | '\n') if self.open => {
-                    let submitted = self.draft.trim().to_owned();
-                    self.draft.clear();
                     self.history_cursor = None;
-                    if !submitted.is_empty() {
-                        if self.history.last() != Some(&submitted) {
-                            if self.history.len() >= MAX_HISTORY {
-                                self.history.remove(0);
-                            }
-                            self.history.push(submitted.clone());
+                }
+                InputEvent::KeyPressed(KeyCode::ArrowUp)
+                    if self.open && !self.history.is_empty() =>
+                {
+                    match self.history_cursor {
+                        None => {
+                            self.saved_draft = self.draft.clone();
+                            let idx = self.history.len() - 1;
+                            self.history_cursor = Some(idx);
+                            self.draft.clone_from(&self.history[idx]);
                         }
-                        self.log(ConsoleTone::Echo, format!("> {submitted}"));
-                        self.queue(submitted);
+                        Some(idx) if idx > 0 => {
+                            self.history_cursor = Some(idx - 1);
+                            self.draft.clone_from(&self.history[idx - 1]);
+                        }
+                        Some(_) => {}
                     }
                 }
-                InputEvent::TextInput('\u{0008}') if self.open => {
-                    self.draft.pop();
+                InputEvent::KeyPressed(KeyCode::ArrowDown) if self.open => {
+                    if let Some(idx) = self.history_cursor {
+                        if idx + 1 < self.history.len() {
+                            self.history_cursor = Some(idx + 1);
+                            self.draft.clone_from(&self.history[idx + 1]);
+                        } else {
+                            self.history_cursor = None;
+                            self.draft = std::mem::take(&mut self.saved_draft);
+                        }
+                    }
                 }
-                InputEvent::TextInput(ch) if self.open && !ch.is_control() => {
+                InputEvent::KeyPressed(KeyCode::Tab) if self.open => {
+                    self.complete_draft();
+                    handled_tab = true;
+                }
+                InputEvent::TextInput('\t') if self.open && !handled_tab => {
+                    self.complete_draft();
+                }
+                InputEvent::KeyPressed(KeyCode::Enter | KeyCode::NumpadEnter) if self.open => {
+                    self.submit_draft();
+                    handled_enter = true;
+                }
+                InputEvent::TextInput('\r' | '\n') if self.open && !handled_enter => {
+                    self.submit_draft();
+                }
+                InputEvent::KeyPressed(KeyCode::Backspace | KeyCode::Delete) if self.open => {
+                    self.draft.pop();
+                    self.history_cursor = None;
+                    handled_erase = true;
+                }
+                InputEvent::TextInput('\u{0008}') if self.open && !handled_erase => {
+                    self.draft.pop();
+                    self.history_cursor = None;
+                }
+                InputEvent::TextInput(ch)
+                    if self.open && !ch.is_control() && !matches!(ch, '`' | '~') =>
+                {
                     self.draft.push(ch);
+                    self.history_cursor = None;
                 }
                 _ => {}
             }
@@ -1006,5 +1070,42 @@ mod tests {
             &mut assets,
         );
         assert_eq!(fx1, vec![ConsoleEffect::QuitApp]);
+    }
+
+    #[test]
+    fn console_handles_physical_keys_toggle_suppression_and_history_arrows() {
+        use monorok::input::KeyCode;
+
+        let mut console = ConsoleState::default();
+        // Win32 sends both `KeyPressed(Backquote)` and `TextInput('`')` in one frame.
+        console.handle_input(&[
+            InputEvent::KeyPressed(KeyCode::Backquote),
+            InputEvent::TextInput('`'),
+        ]);
+        assert!(console.open);
+        assert!(console.draft.is_empty());
+
+        for ch in "noolith.Fly on".chars() {
+            console.handle_input(&[InputEvent::TextInput(ch)]);
+        }
+        console.handle_input(&[InputEvent::KeyPressed(KeyCode::Enter)]);
+        assert!(console.draft.is_empty());
+
+        for ch in "noolith.Noclip on".chars() {
+            console.handle_input(&[InputEvent::TextInput(ch)]);
+        }
+        console.handle_input(&[InputEvent::KeyPressed(KeyCode::NumpadEnter)]);
+
+        console.handle_input(&[InputEvent::TextInput('x')]);
+        console.handle_input(&[InputEvent::KeyPressed(KeyCode::ArrowUp)]);
+        assert_eq!(console.draft, "noolith.Noclip on");
+        console.handle_input(&[InputEvent::KeyPressed(KeyCode::ArrowUp)]);
+        assert_eq!(console.draft, "noolith.Fly on");
+        console.handle_input(&[InputEvent::KeyPressed(KeyCode::ArrowDown)]);
+        assert_eq!(console.draft, "noolith.Noclip on");
+        console.handle_input(&[InputEvent::KeyPressed(KeyCode::ArrowDown)]);
+        assert_eq!(console.draft, "x");
+        console.handle_input(&[InputEvent::KeyPressed(KeyCode::Backspace)]);
+        assert!(console.draft.is_empty());
     }
 }

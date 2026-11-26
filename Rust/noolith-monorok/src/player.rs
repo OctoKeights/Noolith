@@ -263,11 +263,15 @@ impl LevelPlayer {
             if ctx.is_key_down(KeyCode::KeyA) {
                 right -= 1.0;
             }
+            let ctrl_down =
+                ctx.is_key_down(KeyCode::ControlLeft) || ctx.is_key_down(KeyCode::ControlRight);
+            let shift_down =
+                ctx.is_key_down(KeyCode::ShiftLeft) || ctx.is_key_down(KeyCode::ShiftRight);
             let mut up = 0.0;
             if ctx.is_key_down(KeyCode::KeyE) || space_down {
                 up += 1.0;
             }
-            if ctx.is_key_down(KeyCode::KeyQ) || ctx.is_key_down(KeyCode::ControlLeft) {
+            if ctx.is_key_down(KeyCode::KeyQ) || ctrl_down {
                 up -= 1.0;
             }
             Controls {
@@ -275,8 +279,8 @@ impl LevelPlayer {
                 right,
                 up,
                 jump: space_just_pressed,
-                crouch: ctx.is_key_down(KeyCode::ControlLeft),
-                sprint: ctx.is_key_down(KeyCode::ShiftLeft),
+                crouch: ctrl_down,
+                sprint: shift_down,
             }
         } else {
             Controls::default()

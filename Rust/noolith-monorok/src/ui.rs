@@ -122,16 +122,24 @@ impl UiDriver {
     }
 }
 
-/// Applies keyboard text-entry events (`TextInput`, Backspace, Enter, Escape)
-/// to a single-line editable string. Returns `Some(true)` on Enter, `Some(false)`
-/// on Escape, or `None` otherwise.
+/// Applies keyboard text-entry events (`TextInput`, Backspace/Delete,
+/// Enter/NumpadEnter, Escape) to a single-line editable string. Returns
+/// `Some(true)` on Enter, `Some(false)` on Escape, or `None` otherwise.
 pub fn apply_text_box_events(buffer: &mut String, events: &[InputEvent]) -> Option<bool> {
+    use monorok::input::KeyCode;
+
     let mut result = None;
+    let mut handled_erase = false;
     for ev in events {
         match *ev {
-            InputEvent::KeyPressed(monorok::input::KeyCode::Escape) => result = Some(false),
-            InputEvent::TextInput('\r' | '\n') => result = Some(true),
-            InputEvent::TextInput('\u{0008}') => {
+            InputEvent::KeyPressed(KeyCode::Escape) => result = Some(false),
+            InputEvent::KeyPressed(KeyCode::Enter | KeyCode::NumpadEnter)
+            | InputEvent::TextInput('\r' | '\n') => result = Some(true),
+            InputEvent::KeyPressed(KeyCode::Backspace | KeyCode::Delete) => {
+                buffer.pop();
+                handled_erase = true;
+            }
+            InputEvent::TextInput('\u{0008}') if !handled_erase => {
                 buffer.pop();
             }
             InputEvent::TextInput(ch) if !ch.is_control() => {
@@ -346,9 +354,9 @@ mod tests {
         let res = apply_text_box_events(
             &mut buf,
             &[
-                InputEvent::TextInput('\u{0008}'),
+                InputEvent::KeyPressed(monorok::input::KeyCode::Backspace),
                 InputEvent::TextInput('g'),
-                InputEvent::TextInput('\r'),
+                InputEvent::KeyPressed(monorok::input::KeyCode::Enter),
             ],
         );
         assert_eq!(buf, "C:/GOg");

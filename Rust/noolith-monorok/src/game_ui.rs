@@ -218,11 +218,14 @@ impl UiTextureCache {
                 vid.start_secs += now_secs - vid.shown_secs;
             }
             vid.shown_secs = now_secs;
-            if let Some(tv) = tutorial_video
-                && lower(&tv.replace('\\', "/")).trim_start_matches('/') == key
-            {
-                let time_ms = ((now_secs - vid.start_secs).max(0.0) * 1000.0) as u32;
-                let _ = vid.video.update(time_ms, false);
+            let is_tutorial = tutorial_video
+                .is_some_and(|tv| lower(&tv.replace('\\', "/")).trim_start_matches('/') == key);
+            let time_ms = ((now_secs - vid.start_secs).max(0.0) * 1000.0) as u32;
+            if vid.video.update(time_ms, !is_tutorial) {
+                let w = vid.video.surface_width().max(1) as u32;
+                let h = vid.video.surface_height().max(1) as u32;
+                ctx.assets
+                    .update_rgba8_texture(entry.id, w, h, bgra_to_rgba(vid.video.bgra()));
             }
         }
         Some((entry.id, entry.size))
@@ -646,27 +649,15 @@ impl GameUiManager {
         let dialog_open = in_playing && !menu_active && PlayerGame::is_game_dialog_open(core);
         let captures_input = menu_active || dialog_open;
 
-        let cur_mouse: BTreeSet<MouseButton> =
-            [MouseButton::Left, MouseButton::Right, MouseButton::Middle]
-                .into_iter()
-                .filter(|&b| ctx.is_mouse_down(b))
-                .collect();
-        let cur_keys: BTreeSet<KeyCode> = [
-            KeyCode::Escape,
-            KeyCode::Space,
-            KeyCode::ShiftLeft,
-            KeyCode::ControlLeft,
-            KeyCode::KeyW,
-            KeyCode::KeyA,
-            KeyCode::KeyS,
-            KeyCode::KeyD,
-            KeyCode::KeyE,
-            KeyCode::KeyF,
-            KeyCode::KeyQ,
-        ]
-        .into_iter()
-        .filter(|&k| ctx.is_key_down(k))
-        .collect();
+        let cur_mouse: BTreeSet<MouseButton> = keys::ALL_MOUSE_BUTTONS
+            .into_iter()
+            .filter(|&b| ctx.is_mouse_down(b))
+            .collect();
+        let cur_keys: BTreeSet<KeyCode> = keys::ALL_KEY_CODES
+            .iter()
+            .copied()
+            .filter(|&k| ctx.is_key_down(k))
+            .collect();
 
         if !game_menu_open && !console_open && !unattended {
             let (cx, cy) = ctx.cursor_position_px();
@@ -690,6 +681,15 @@ impl GameUiManager {
                         core.ui_mouse_button(code, false);
                     }
                 }
+                for btn in [MouseButton::Back, MouseButton::Forward] {
+                    let dik = keys::dik_of_button(btn);
+                    if cur_mouse.contains(&btn) && !self.prev_mouse.contains(&btn) && dik != 0 {
+                        core.ui_key(dik, true);
+                    }
+                    if !cur_mouse.contains(&btn) && self.prev_mouse.contains(&btn) && dik != 0 {
+                        core.ui_key(dik, false);
+                    }
+                }
                 let wheel = ctx.scroll_delta();
                 if wheel.abs() > 1e-3 {
                     core.ui_mouse_wheel(wheel);
@@ -709,16 +709,21 @@ impl GameUiManager {
                     }
                 }
                 for ev in events {
-                    if let InputEvent::TextInput(ch) = *ev {
-                        let dik = keys::dik_of_char(ch);
-                        if dik != 0 {
-                            core.ui_key(dik, true);
-                            core.ui_key(dik, false);
+                    match *ev {
+                        InputEvent::KeyPressed(k)
+                            if !cur_keys.contains(&k) && !self.prev_keys.contains(&k) =>
+                        {
+                            let dik = keys::dik_of_key(k);
+                            if dik != 0 {
+                                core.ui_key(dik, true);
+                                core.ui_key(dik, false);
+                            }
                         }
-                        if !ch.is_control() {
+                        InputEvent::TextInput(ch) if !ch.is_control() => {
                             let mut buf = [0u8; 4];
                             core.ui_text_input(ch.encode_utf8(&mut buf));
                         }
+                        _ => {}
                     }
                 }
                 for &dik in &self.held_keys {
@@ -734,8 +739,11 @@ impl GameUiManager {
                         }
                     }
                     for ev in events {
-                        if let InputEvent::TextInput(ch) = *ev {
-                            let dik = keys::dik_of_char(ch);
+                        if let InputEvent::KeyPressed(k) = *ev
+                            && !cur_keys.contains(&k)
+                            && !self.prev_keys.contains(&k)
+                        {
+                            let dik = keys::dik_of_key(k);
                             if dik != 0 {
                                 core.tutorial_key(dik);
                             }

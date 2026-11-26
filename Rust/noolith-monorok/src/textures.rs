@@ -18,10 +18,11 @@ use noolith_data::texture_enhance::{
 /// Monorok's `256x256`-per-tile `PbrAtlasPacker`.
 pub const MAX_SCENE_TEXTURE_SIDE: u32 = 256;
 
-/// Hard ceiling on `EngineAssetStore` textures (`< 512` `vk_ui` bindless
-/// `SpriteBatcher` descriptor array limit and `< 32x32` `PbrAtlasPacker` limit)
-/// so every 2D UI atlas, `.ogm` video, and 3D albedo maps to a valid GPU slot.
-pub const MAX_ATLAS_TEXTURES: usize = 508;
+/// Hard ceiling on `EngineAssetStore` textures (`< 32x32 = 1,024` tiles in
+/// Monorok's unified `8192x8192` `gPbrAtlas`, reserving 7 built-in engine tiles
+/// plus headroom) so every 2D UI atlas, `.ogm` video, 3D albedo, terrain splat,
+/// and reconstructed normal map resolves to a valid GPU tile.
+pub const MAX_ATLAS_TEXTURES: usize = 1_008;
 
 /// Registers a decoded `RGBA8` texture into `assets` while below `cap`,
 /// returning `None` when the atlas budget for this category is full.
@@ -124,6 +125,14 @@ pub fn decode_ntex_file_with_orig_size(
     let mut file = File::open(path).ok()?;
     let decoded = decode_ntex_from_reader(&mut file, max_side).ok()?;
     finish_decoded_mip(decoded, max_side)
+}
+
+/// Decodes a non-color/linear `.ntex` file on disk (terrain splat masks, X-Ray
+/// `*_bump` and `*_bump#` maps) directly from its `<= max_side` mip level
+/// without sRGB linearization.
+#[must_use]
+pub fn decode_ntex_file_linear_rgba8(path: &Path, max_side: u32) -> Option<RuntimeTextureAsset> {
+    decode_ntex_file_with_orig_size(path, max_side).map(|(tex, _)| tex)
 }
 
 /// Decodes a 3D diffuse/albedo `.ntex` file on disk directly from its `<= max_side`

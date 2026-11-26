@@ -185,10 +185,10 @@ pub const MAX_STORE_MESHES: usize = 520;
 /// player's first-person `[actor_hud]` hands, active weapon, and detector.
 pub const RESERVED_HUD_MESHES: usize = 16;
 
-/// Global per-frame ceiling on deformable `BLAS` refit submissions across
-/// NPCs, idle hands, particles, grass, and physics shells so synchronous
-/// `vkQueueWaitIdle` calls in `refit_deformable_blas` never serialize frames.
-const MAX_BLAS_REFITS_PER_FRAME: usize = 2;
+/// Global per-frame ceiling on CPU skeletal skinning + inline deformable `BLAS`
+/// refits across NPCs, idle hands, and physics shells (`queue_deformable_blas_refit`
+/// records into the frame's async ring command buffer with zero GPU stalls).
+const MAX_BLAS_REFITS_PER_FRAME: usize = 12;
 static FRAME_SKIN_PARTS_USED: std::sync::atomic::AtomicUsize =
     std::sync::atomic::AtomicUsize::new(0);
 
@@ -401,9 +401,9 @@ impl AnimatedInstance {
         let interval = if !in_front || dist_sq > 45.0 * 45.0 {
             f32::INFINITY
         } else if dist_sq > 14.0 * 14.0 {
-            0.12
+            0.06
         } else {
-            0.05
+            0.025
         };
         if !self.skinned_once
             || (self.skin_accum_s >= interval && try_take_blas_refit_budget(self.parts.len()))
@@ -818,10 +818,18 @@ fn upload_loaded_model(
         log_warn!("Noolith: {problem}");
     }
     let img_count = loaded.images.len();
-    let mut is_albedo = vec![false; img_count];
+    let mut is_needed = vec![false; img_count];
     for look in &loaded.looks {
         if let Some(b) = look.base
-            && let Some(slot) = is_albedo.get_mut(b)
+            && let Some(slot) = is_needed.get_mut(b)
+        {
+            *slot = true;
+        }
+        if let scene::LookKind::Surface {
+            bump_normal: Some(bn),
+            ..
+        } = look.kind
+            && let Some(slot) = is_needed.get_mut(bn)
         {
             *slot = true;
         }
@@ -832,7 +840,7 @@ fn upload_loaded_model(
         .zip(loaded.image_keys)
         .enumerate()
         .map(|(idx, (t, tex_key))| {
-            if !is_albedo[idx] {
+            if !is_needed[idx] {
                 return u32::MAX;
             }
             if let Some(&existing) = uploaded_textures.get(&tex_key) {
@@ -842,7 +850,7 @@ fn upload_loaded_model(
                 t.width,
                 t.height,
                 t.rgba8,
-                496,
+                996,
             ) {
                 uploaded_textures.insert(tex_key, id);
                 id

@@ -277,7 +277,6 @@ struct ManagedLoop {
     distances: Option<(f32, f32)>,
     category: SoundCategory,
     entity: Option<Entity>,
-    applied_gain_db: f32,
 }
 
 /// Persistent Monorok audio coordinator across launcher menus and levels.
@@ -454,13 +453,6 @@ impl SoundSystem {
                 };
                 let target_db = linear_to_db(comp_gain);
                 let pos = ml.at.unwrap_or(listener);
-                // `LiveAudioBridge` reads `emitter.gain_db` when spawning the voice; refresh only on large gain shifts.
-                if let Some(ent) = ml.entity
-                    && (target_db - ml.applied_gain_db).abs() > 4.5
-                {
-                    ctx.world.despawn(ent);
-                    ml.entity = None;
-                }
                 match ml.entity {
                     Some(ent) => {
                         ctx.world.transforms.insert_tracked(
@@ -497,7 +489,6 @@ impl SoundSystem {
                         );
                         ctx.world.insert_custom(ent, AudioClipBinding(ml.clip.id));
                         ml.entity = Some(ent);
-                        ml.applied_gain_db = target_db;
                     }
                 }
             }
@@ -607,7 +598,6 @@ impl SoundSystem {
                     distances: req.distances,
                     category: req.category,
                     entity: None,
-                    applied_gain_db: -60.0,
                 });
             if self.managed_loops.len() <= MAX_ACTIVE_LOOP_EMITTERS {
                 self.sync_loop_emitters(som, listener, shell, ctx);

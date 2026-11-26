@@ -1,85 +1,229 @@
-//! Monorok's keys, mouse buttons, and typed character events as X-Ray knows
-//! them: the DirectInput (`DIK_*`) codes its bindings, scripts and UI are
-//! written for. The port of `XrayKeyName` and `DikOf` in NoolithGameUi.cpp
-//! (on `unreal-last`) and `keys.rs` (on `bevy-last`).
-//!
-//! Monorok v0.2's physical `KeyCode` covers movement and modifier keys
-//! (`W/A/S/D/E/F/Q`, `Space`, `ShiftLeft`, `ControlLeft`, `Escape`), while OS
-//! `WM_CHAR` delivers the remaining ASCII keys (`1`..`0`, `R`, `I`, `P`, `L`,
-//! `G`, `` ` ``, `Enter`, `Tab`, `Backspace`, etc.) through
-//! `InputEvent::TextInput(char)`. Both map cleanly to X-Ray's DirectInput
-//! codes here so weapon slots, reload, torch, inventory, PDA, and the
-//! developer console work right away in Pass 1.
+//! Monorok's physical keys and mouse buttons as X-Ray knows them: the
+//! DirectInput (`DIK_*`) codes its bindings, scripts, and UI are written for.
+//! Port of `XrayKeyName` and `DikOf` in `NoolithGameUi.cpp` (on `unreal-last`)
+//! and `keys.rs` (on `bevy-last`).
 
 use monorok::input::{KeyCode, MouseButton};
 use noolith_data::ui::input::key_code_from_name;
 
+/// Every physical [`KeyCode`] exposed by `monorok-input`, polled for press,
+/// hold, and release transitions in `game.rs` and `game_ui.rs`.
+pub const ALL_KEY_CODES: &[KeyCode] = &[
+    KeyCode::KeyA,
+    KeyCode::KeyB,
+    KeyCode::KeyC,
+    KeyCode::KeyD,
+    KeyCode::KeyE,
+    KeyCode::KeyF,
+    KeyCode::KeyG,
+    KeyCode::KeyH,
+    KeyCode::KeyI,
+    KeyCode::KeyJ,
+    KeyCode::KeyK,
+    KeyCode::KeyL,
+    KeyCode::KeyM,
+    KeyCode::KeyN,
+    KeyCode::KeyO,
+    KeyCode::KeyP,
+    KeyCode::KeyQ,
+    KeyCode::KeyR,
+    KeyCode::KeyS,
+    KeyCode::KeyT,
+    KeyCode::KeyU,
+    KeyCode::KeyV,
+    KeyCode::KeyW,
+    KeyCode::KeyX,
+    KeyCode::KeyY,
+    KeyCode::KeyZ,
+    KeyCode::Digit0,
+    KeyCode::Digit1,
+    KeyCode::Digit2,
+    KeyCode::Digit3,
+    KeyCode::Digit4,
+    KeyCode::Digit5,
+    KeyCode::Digit6,
+    KeyCode::Digit7,
+    KeyCode::Digit8,
+    KeyCode::Digit9,
+    KeyCode::F1,
+    KeyCode::F2,
+    KeyCode::F3,
+    KeyCode::F4,
+    KeyCode::F5,
+    KeyCode::F6,
+    KeyCode::F7,
+    KeyCode::F8,
+    KeyCode::F9,
+    KeyCode::F10,
+    KeyCode::F11,
+    KeyCode::F12,
+    KeyCode::ArrowUp,
+    KeyCode::ArrowDown,
+    KeyCode::ArrowLeft,
+    KeyCode::ArrowRight,
+    KeyCode::Home,
+    KeyCode::End,
+    KeyCode::PageUp,
+    KeyCode::PageDown,
+    KeyCode::Insert,
+    KeyCode::Delete,
+    KeyCode::Backspace,
+    KeyCode::Tab,
+    KeyCode::Enter,
+    KeyCode::Space,
+    KeyCode::ShiftLeft,
+    KeyCode::ShiftRight,
+    KeyCode::ControlLeft,
+    KeyCode::ControlRight,
+    KeyCode::AltLeft,
+    KeyCode::AltRight,
+    KeyCode::Minus,
+    KeyCode::Equal,
+    KeyCode::BracketLeft,
+    KeyCode::BracketRight,
+    KeyCode::Backslash,
+    KeyCode::Semicolon,
+    KeyCode::Quote,
+    KeyCode::Comma,
+    KeyCode::Period,
+    KeyCode::Slash,
+    KeyCode::Backquote,
+    KeyCode::CapsLock,
+    KeyCode::NumLock,
+    KeyCode::ScrollLock,
+    KeyCode::Pause,
+    KeyCode::Numpad0,
+    KeyCode::Numpad1,
+    KeyCode::Numpad2,
+    KeyCode::Numpad3,
+    KeyCode::Numpad4,
+    KeyCode::Numpad5,
+    KeyCode::Numpad6,
+    KeyCode::Numpad7,
+    KeyCode::Numpad8,
+    KeyCode::Numpad9,
+    KeyCode::NumpadMultiply,
+    KeyCode::NumpadAdd,
+    KeyCode::NumpadSubtract,
+    KeyCode::NumpadDecimal,
+    KeyCode::NumpadDivide,
+    KeyCode::NumpadEnter,
+    KeyCode::Escape,
+];
+
+/// Every [`MouseButton`] exposed by `monorok-input` (`MOUSE1`..`MOUSE5`).
+pub const ALL_MOUSE_BUTTONS: [MouseButton; 5] = [
+    MouseButton::Left,
+    MouseButton::Right,
+    MouseButton::Middle,
+    MouseButton::Back,
+    MouseButton::Forward,
+];
+
 /// X-Ray's `DIK_<name>` of a Monorok [`KeyCode`].
 fn key_name(key: KeyCode) -> &'static str {
     match key {
-        KeyCode::Escape => "ESCAPE",
-        KeyCode::Space => "SPACE",
-        KeyCode::ShiftLeft => "LSHIFT",
-        KeyCode::ControlLeft => "LCONTROL",
-        KeyCode::KeyW => "W",
         KeyCode::KeyA => "A",
-        KeyCode::KeyS => "S",
+        KeyCode::KeyB => "B",
+        KeyCode::KeyC => "C",
         KeyCode::KeyD => "D",
         KeyCode::KeyE => "E",
         KeyCode::KeyF => "F",
+        KeyCode::KeyG => "G",
+        KeyCode::KeyH => "H",
+        KeyCode::KeyI => "I",
+        KeyCode::KeyJ => "J",
+        KeyCode::KeyK => "K",
+        KeyCode::KeyL => "L",
+        KeyCode::KeyM => "M",
+        KeyCode::KeyN => "N",
+        KeyCode::KeyO => "O",
+        KeyCode::KeyP => "P",
         KeyCode::KeyQ => "Q",
+        KeyCode::KeyR => "R",
+        KeyCode::KeyS => "S",
+        KeyCode::KeyT => "T",
+        KeyCode::KeyU => "U",
+        KeyCode::KeyV => "V",
+        KeyCode::KeyW => "W",
+        KeyCode::KeyX => "X",
+        KeyCode::KeyY => "Y",
+        KeyCode::KeyZ => "Z",
+        KeyCode::Digit0 => "0",
+        KeyCode::Digit1 => "1",
+        KeyCode::Digit2 => "2",
+        KeyCode::Digit3 => "3",
+        KeyCode::Digit4 => "4",
+        KeyCode::Digit5 => "5",
+        KeyCode::Digit6 => "6",
+        KeyCode::Digit7 => "7",
+        KeyCode::Digit8 => "8",
+        KeyCode::Digit9 => "9",
+        KeyCode::F1 => "F1",
+        KeyCode::F2 => "F2",
+        KeyCode::F3 => "F3",
+        KeyCode::F4 => "F4",
+        KeyCode::F5 => "F5",
+        KeyCode::F6 => "F6",
+        KeyCode::F7 => "F7",
+        KeyCode::F8 => "F8",
+        KeyCode::F9 => "F9",
+        KeyCode::F10 => "F10",
+        KeyCode::F11 => "F11",
+        KeyCode::F12 => "F12",
+        KeyCode::ArrowUp => "UP",
+        KeyCode::ArrowDown => "DOWN",
+        KeyCode::ArrowLeft => "LEFT",
+        KeyCode::ArrowRight => "RIGHT",
+        KeyCode::Home => "HOME",
+        KeyCode::End => "END",
+        KeyCode::PageUp => "PRIOR",
+        KeyCode::PageDown => "NEXT",
+        KeyCode::Insert => "INSERT",
+        KeyCode::Delete => "DELETE",
+        KeyCode::Backspace => "BACK",
+        KeyCode::Tab => "TAB",
+        KeyCode::Enter => "RETURN",
+        KeyCode::Space => "SPACE",
+        KeyCode::ShiftLeft => "LSHIFT",
+        KeyCode::ShiftRight => "RSHIFT",
+        KeyCode::ControlLeft => "LCONTROL",
+        KeyCode::ControlRight => "RCONTROL",
+        KeyCode::AltLeft => "LMENU",
+        KeyCode::AltRight => "RMENU",
+        KeyCode::Minus => "MINUS",
+        KeyCode::Equal => "EQUALS",
+        KeyCode::BracketLeft => "LBRACKET",
+        KeyCode::BracketRight => "RBRACKET",
+        KeyCode::Backslash => "BACKSLASH",
+        KeyCode::Semicolon => "SEMICOLON",
+        KeyCode::Quote => "APOSTROPHE",
+        KeyCode::Comma => "COMMA",
+        KeyCode::Period => "PERIOD",
+        KeyCode::Slash => "SLASH",
+        KeyCode::Backquote => "GRAVE",
+        KeyCode::CapsLock => "CAPITAL",
+        KeyCode::NumLock => "NUMLOCK",
+        KeyCode::ScrollLock => "SCROLL",
+        KeyCode::Pause => "PAUSE",
+        KeyCode::Numpad0 => "NUMPAD0",
+        KeyCode::Numpad1 => "NUMPAD1",
+        KeyCode::Numpad2 => "NUMPAD2",
+        KeyCode::Numpad3 => "NUMPAD3",
+        KeyCode::Numpad4 => "NUMPAD4",
+        KeyCode::Numpad5 => "NUMPAD5",
+        KeyCode::Numpad6 => "NUMPAD6",
+        KeyCode::Numpad7 => "NUMPAD7",
+        KeyCode::Numpad8 => "NUMPAD8",
+        KeyCode::Numpad9 => "NUMPAD9",
+        KeyCode::NumpadMultiply => "MULTIPLY",
+        KeyCode::NumpadAdd => "ADD",
+        KeyCode::NumpadSubtract => "SUBTRACT",
+        KeyCode::NumpadDecimal => "DECIMAL",
+        KeyCode::NumpadDivide => "DIVIDE",
+        KeyCode::NumpadEnter => "NUMPADENTER",
+        KeyCode::Escape => "ESCAPE",
     }
-}
-
-/// X-Ray's `DIK_<name>` for a `WM_CHAR` / `InputEvent::TextInput` character
-/// whose physical key isn't yet in `monorok_input::KeyCode`.
-fn char_key_name(ch: char) -> Option<&'static str> {
-    Some(match ch.to_ascii_uppercase() {
-        '\r' | '\n' => "RETURN",
-        '\u{0008}' => "BACK",
-        '\t' => "TAB",
-        '`' | '~' => "GRAVE",
-        ',' | '<' => "COMMA",
-        '.' | '>' => "PERIOD",
-        '/' | '?' => "SLASH",
-        ';' | ':' => "SEMICOLON",
-        '\'' | '"' => "APOSTROPHE",
-        '[' | '{' => "LBRACKET",
-        ']' | '}' => "RBRACKET",
-        '\\' | '|' => "BACKSLASH",
-        '-' | '_' => "MINUS",
-        '=' | '+' => "EQUALS",
-        '0' | ')' => "0",
-        '1' | '!' => "1",
-        '2' | '@' => "2",
-        '3' | '#' => "3",
-        '4' | '$' => "4",
-        '5' | '%' => "5",
-        '6' | '^' => "6",
-        '7' | '&' => "7",
-        '8' | '*' => "8",
-        '9' | '(' => "9",
-        'B' => "B",
-        'C' => "C",
-        'G' => "G",
-        'H' => "H",
-        'I' => "I",
-        'J' => "J",
-        'K' => "K",
-        'L' => "L",
-        'M' => "M",
-        'N' => "N",
-        'O' => "O",
-        'P' => "P",
-        'R' => "R",
-        'T' => "T",
-        'U' => "U",
-        'V' => "V",
-        'X' => "X",
-        'Y' => "Y",
-        'Z' => "Z",
-        _ => return None,
-    })
 }
 
 /// A Monorok [`KeyCode`]'s DirectInput code.
@@ -88,47 +232,53 @@ pub fn dik_of_key(key: KeyCode) -> i32 {
     key_code_from_name(key_name(key))
 }
 
-/// A `TextInput(char)` character's DirectInput code, for keys not already
-/// delivered as [`KeyCode`] press/release pairs (`0` if unmapped or covered by
-/// [`KeyCode`]).
-#[must_use]
-pub fn dik_of_char(ch: char) -> i32 {
-    char_key_name(ch).map_or(0, key_code_from_name)
-}
-
-/// A mouse button's DirectInput code (`MOUSE1` is left), or `0`.
+/// A mouse button's DirectInput code (`MOUSE1`..`MOUSE5`).
 #[must_use]
 pub fn dik_of_button(button: MouseButton) -> i32 {
     key_code_from_name(match button {
         MouseButton::Left => "MOUSE1",
         MouseButton::Right => "MOUSE2",
         MouseButton::Middle => "MOUSE3",
+        MouseButton::Back => "MOUSE4",
+        MouseButton::Forward => "MOUSE5",
     })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::BTreeSet;
 
     #[test]
-    fn monorok_keys_and_chars_map_to_direct_input_codes() {
-        assert_eq!(dik_of_key(KeyCode::Escape), 0x01);
-        assert_eq!(dik_of_key(KeyCode::ControlLeft), 0x1D);
-        assert_eq!(dik_of_key(KeyCode::Space), 0x39);
-        assert_eq!(dik_of_key(KeyCode::KeyW), key_code_from_name("W"));
-        assert_eq!(dik_of_key(KeyCode::KeyF), key_code_from_name("F"));
+    fn every_physical_keycode_and_mouse_button_maps_to_distinct_direct_input_code() {
+        assert_eq!(ALL_KEY_CODES.len(), 100);
+        let mut seen_keys = BTreeSet::new();
+        let mut seen_diks = BTreeSet::new();
+        for &key in ALL_KEY_CODES {
+            assert!(seen_keys.insert(key), "duplicate KeyCode {key:?}");
+            let dik = dik_of_key(key);
+            assert!(dik > 0, "{key:?} mapped to 0");
+            assert!(seen_diks.insert(dik), "{key:?} collided on DIK {dik:#x}");
+        }
 
-        assert_eq!(dik_of_char('1'), 0x02);
-        assert_eq!(dik_of_char('0'), 0x0B);
-        assert_eq!(dik_of_char('r'), 0x13);
-        assert_eq!(dik_of_char('`'), 0x29);
-        assert_eq!(dik_of_char('l'), key_code_from_name("L"));
-        // Movement keys covered by `KeyCode` don't double-fire through `dik_of_char`.
-        assert_eq!(dik_of_char('w'), 0);
-        assert_eq!(dik_of_char(' '), 0);
+        assert_eq!(dik_of_key(KeyCode::Escape), 0x01);
+        assert_eq!(dik_of_key(KeyCode::Digit1), 0x02);
+        assert_eq!(dik_of_key(KeyCode::Digit0), 0x0B);
+        assert_eq!(dik_of_key(KeyCode::KeyR), 0x13);
+        assert_eq!(dik_of_key(KeyCode::ControlLeft), 0x1D);
+        assert_eq!(dik_of_key(KeyCode::ControlRight), 0x9D);
+        assert_eq!(dik_of_key(KeyCode::Backquote), 0x29);
+        assert_eq!(dik_of_key(KeyCode::Space), 0x39);
+        assert_eq!(dik_of_key(KeyCode::F5), 0x3F);
+        assert_eq!(dik_of_key(KeyCode::F9), 0x43);
+        assert_eq!(dik_of_key(KeyCode::NumpadEnter), 0x9C);
+        assert_eq!(dik_of_key(KeyCode::ArrowUp), 0xC8);
+        assert_eq!(dik_of_key(KeyCode::ArrowDown), 0xD0);
 
         assert_eq!(dik_of_button(MouseButton::Left), 0x100);
         assert_eq!(dik_of_button(MouseButton::Right), 0x101);
         assert_eq!(dik_of_button(MouseButton::Middle), 0x102);
+        assert_eq!(dik_of_button(MouseButton::Back), 0x103);
+        assert_eq!(dik_of_button(MouseButton::Forward), 0x104);
     }
 }

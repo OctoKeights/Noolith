@@ -27,23 +27,6 @@ use crate::torch::PlayerTorch;
 
 const MOVING_THRESHOLD: f32 = 0.1;
 
-const ALL_KEY_CODES: [KeyCode; 11] = [
-    KeyCode::Escape,
-    KeyCode::Space,
-    KeyCode::ShiftLeft,
-    KeyCode::ControlLeft,
-    KeyCode::KeyW,
-    KeyCode::KeyA,
-    KeyCode::KeyS,
-    KeyCode::KeyD,
-    KeyCode::KeyE,
-    KeyCode::KeyF,
-    KeyCode::KeyQ,
-];
-
-const ALL_MOUSE_BUTTONS: [MouseButton; 3] =
-    [MouseButton::Left, MouseButton::Right, MouseButton::Middle];
-
 /// CLI `--weapon <slot> [--fire] [--aim]` startup configuration.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct StartWeapon {
@@ -171,11 +154,12 @@ impl GameSession {
         ctx: &EngineContext,
     ) -> Option<String> {
         let core = scripts.map(|s| s.engine.core());
-        let cur_keys: BTreeSet<KeyCode> = ALL_KEY_CODES
-            .into_iter()
+        let cur_keys: BTreeSet<KeyCode> = keys::ALL_KEY_CODES
+            .iter()
+            .copied()
             .filter(|&k| ctx.is_key_down(k))
             .collect();
-        let cur_mouse: BTreeSet<MouseButton> = ALL_MOUSE_BUTTONS
+        let cur_mouse: BTreeSet<MouseButton> = keys::ALL_MOUSE_BUTTONS
             .into_iter()
             .filter(|&b| ctx.is_mouse_down(b))
             .collect();
@@ -217,7 +201,8 @@ impl GameSession {
 
         let mut torch_click = None;
 
-        // 2. Presses from physical `KeyCode` + `MouseButton`.
+        // 2. Presses from physical `KeyCode` + `MouseButton` (plus synthetic `InputEvent`
+        //    presses injected in headless tests where `ctx.is_key_down` is false).
         let mut pressed_diks: Vec<(i32, bool)> = Vec::new();
         for &k in cur_keys.difference(&self.prev_keys_down) {
             let dik = keys::dik_of_key(k);
@@ -231,13 +216,25 @@ impl GameSession {
                 pressed_diks.push((dik, false));
             }
         }
-        // 3. Presses from `TextInput(char)` for keys not in `KeyCode` (`1`..`0`, `R`, `I`, `P`, `L`, `G`, etc.).
         for ev in events {
-            if let InputEvent::TextInput(ch) = *ev {
-                let dik = keys::dik_of_char(ch);
-                if dik != 0 {
-                    pressed_diks.push((dik, true));
+            match *ev {
+                InputEvent::KeyPressed(k)
+                    if !cur_keys.contains(&k) && !self.prev_keys_down.contains(&k) =>
+                {
+                    let dik = keys::dik_of_key(k);
+                    if dik != 0 {
+                        pressed_diks.push((dik, true));
+                    }
                 }
+                InputEvent::MouseButtonPressed(b)
+                    if !cur_mouse.contains(&b) && !self.prev_mouse_down.contains(&b) =>
+                {
+                    let dik = keys::dik_of_button(b);
+                    if dik != 0 {
+                        pressed_diks.push((dik, true));
+                    }
+                }
+                _ => {}
             }
         }
 
@@ -428,7 +425,7 @@ mod tests {
         );
         let mut cmds = Vec::new();
         let dik_l = noolith_data::ui::input::key_code_from_name("L");
-        let events = vec![InputEvent::TextInput('l')];
+        let events = vec![InputEvent::KeyPressed(KeyCode::KeyL)];
         let ctx = EngineContext::default();
         let _ = sess.poll_keys(
             &events,

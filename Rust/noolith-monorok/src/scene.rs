@@ -389,13 +389,30 @@ impl Geometry {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+enum ImageJobKind {
+    SrgbAlbedo(String),
+    LinearMask([String; 2]),
+    XrayBump(String),
+}
+
+impl ImageJobKind {
+    fn cache_key(&self) -> String {
+        match self {
+            Self::SrgbAlbedo(key) => key.clone(),
+            Self::LinearMask(masks) => format!("mask:{}", masks[0]),
+            Self::XrayBump(bump) => format!("bump:{bump}"),
+        }
+    }
+}
+
 struct Builder<'a> {
     root: &'a Path,
     texture_index: &'a TextureIndex,
     terrain_shaders: &'a TerrainShaders,
     scene: LevelScene,
-    images: HashMap<String, usize>,
-    image_jobs: Vec<(String, bool)>,
+    images: HashMap<ImageJobKind, usize>,
+    image_jobs: Vec<(ImageJobKind, bool)>,
     image_keys: Vec<String>,
     looks: HashMap<String, usize>,
     missing_textures: Vec<String>,
@@ -553,17 +570,29 @@ where
 }
 
 impl Builder<'_> {
-    fn image(&mut self, key: &str, report: bool) -> Option<usize> {
-        if let Some(&job_idx) = self.images.get(key) {
+    fn enqueue_job(&mut self, kind: ImageJobKind, report: bool) -> Option<usize> {
+        if let Some(&job_idx) = self.images.get(&kind) {
             if report {
                 self.image_jobs[job_idx].1 = true;
             }
             return Some(job_idx);
         }
         let job_idx = self.image_jobs.len();
-        self.image_jobs.push((key.to_owned(), report));
-        self.images.insert(key.to_owned(), job_idx);
+        self.image_jobs.push((kind.clone(), report));
+        self.images.insert(kind, job_idx);
         Some(job_idx)
+    }
+
+    fn image(&mut self, key: &str, report: bool) -> Option<usize> {
+        self.enqueue_job(ImageJobKind::SrgbAlbedo(key.to_owned()), report)
+    }
+
+    fn terrain_mask(&mut self, masks: [String; 2]) -> Option<usize> {
+        self.enqueue_job(ImageJobKind::LinearMask(masks), false)
+    }
+
+    fn bump_image(&mut self, key: &str) -> Option<usize> {
+        self.enqueue_job(ImageJobKind::XrayBump(key.to_owned()), false)
     }
 
     fn finish_images(&mut self) {
@@ -572,12 +601,34 @@ impl Builder<'_> {
         }
         let root = self.root;
         let jobs = std::mem::take(&mut self.image_jobs);
-        let decoded: Vec<Option<RuntimeTextureAsset>> = parallel_map(&jobs, |(key, _), _| {
-            let path = root.join(format!("{key}.ntex"));
-            textures::decode_ntex_file_srgb_to_linear_rgba8(&path, MAX_SCENE_TEXTURE_SIDE)
-        });
+        let decoded: Vec<Option<RuntimeTextureAsset>> =
+            parallel_map(&jobs, |(kind, _), _| match kind {
+                ImageJobKind::SrgbAlbedo(key) => {
+                    let path = root.join(format!("{key}.ntex"));
+                    textures::decode_ntex_file_srgb_to_linear_rgba8(&path, MAX_SCENE_TEXTURE_SIDE)
+                }
+                ImageJobKind::LinearMask(masks) => masks.iter().find_map(|key| {
+                    let path = root.join(format!("{key}.ntex"));
+                    textures::decode_ntex_file_linear_rgba8(&path, MAX_SCENE_TEXTURE_SIDE)
+                }),
+                ImageJobKind::XrayBump(bump) => {
+                    let bump_path = root.join(format!("{bump}.ntex"));
+                    let bump_tex = textures::decode_ntex_file_linear_rgba8(
+                        &bump_path,
+                        MAX_SCENE_TEXTURE_SIDE,
+                    )?;
+                    let err_path = root.join(format!("{bump}#.ntex"));
+                    let err_tex =
+                        textures::decode_ntex_file_linear_rgba8(&err_path, MAX_SCENE_TEXTURE_SIDE)?;
+                    Some(textures::reconstruct_xray_normal_map(
+                        &bump_tex,
+                        Some(&err_tex),
+                    ))
+                }
+            });
         let mut remap: Vec<Option<usize>> = Vec::with_capacity(jobs.len());
-        for ((key, report), maybe_tex) in jobs.into_iter().zip(decoded) {
+        for ((kind, report), maybe_tex) in jobs.into_iter().zip(decoded) {
+            let key = kind.cache_key();
             match maybe_tex {
                 Some(tex) => {
                     let final_idx = self.scene.images.len();
@@ -593,12 +644,25 @@ impl Builder<'_> {
                 }
             }
         }
+        let remap_slot = |slot: Option<usize>| slot.and_then(|i| remap.get(i).copied().flatten());
         for look in &mut self.scene.looks {
-            look.base = look.base.and_then(|i| remap.get(i).copied().flatten());
+            look.base = remap_slot(look.base);
+            match &mut look.kind {
+                LookKind::Surface { bump_normal, .. } => {
+                    *bump_normal = remap_slot(*bump_normal);
+                }
+                LookKind::Terrain(terrain) => {
+                    terrain.mask = remap_slot(terrain.mask);
+                    for detail in &mut terrain.details {
+                        *detail = remap_slot(*detail);
+                    }
+                }
+                LookKind::Glass | LookKind::Water | LookKind::Wallmark => {}
+            }
         }
         if let Some(ref mut grass) = self.scene.grass {
             for (_, tex_slot) in grass.objects.iter_mut().flatten() {
-                *tex_slot = tex_slot.and_then(|i| remap.get(i).copied().flatten());
+                *tex_slot = remap_slot(*tex_slot);
             }
         }
     }
@@ -645,12 +709,19 @@ impl Builder<'_> {
         let look = match plan.surface {
             Surface::Terrain(terrain) => {
                 let base = plan.base.as_deref().and_then(|k| self.image(k, false));
+                let mask = self.terrain_mask(terrain.masks);
+                let details = [
+                    self.image(&terrain.details[0], false),
+                    self.image(&terrain.details[1], false),
+                    self.image(&terrain.details[2], false),
+                    self.image(&terrain.details[3], false),
+                ];
                 Look {
                     blend,
                     base,
                     kind: LookKind::Terrain(TerrainLook {
-                        mask: None,
-                        details: [None; 4],
+                        mask,
+                        details,
                         detail_scale: terrain.detail_scale,
                         uv_per_metre: 0.0,
                     }),
@@ -659,7 +730,7 @@ impl Builder<'_> {
             }
             surface => {
                 let base = plan.base.as_deref().and_then(|k| self.image(k, true));
-                let bump_normal = None;
+                let bump_normal = plan.bump.as_deref().and_then(|k| self.bump_image(k));
                 let kind = match surface {
                     Surface::Water => LookKind::Water,
                     Surface::Glass => LookKind::Glass,
