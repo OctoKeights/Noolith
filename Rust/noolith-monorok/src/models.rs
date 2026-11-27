@@ -4,12 +4,12 @@
 //! with motion blending and root motion in `noolith_game::animation`.
 //!
 //! Each spawned section of an animated model owns a deformable
-//! [`RuntimeMeshAsset`] in [`EngineAssetStore`]. Every frame [`AnimatedInstance`]
-//! evaluates `Animator` bone poses, multiplies by [`inverse_bindposes`], skins
-//! bind-pose positions and normals on the CPU, and calls
-//! [`EngineAssetStore::update_deformable_mesh`], triggering fast GPU
-//! `VK_BUILD_ACCELERATION_STRUCTURE_MODE_UPDATE_KHR` `BLAS` refits so animated
-//! characters and props cast live ray-traced shadows!
+//! [`RuntimeMeshAsset`] in [`EngineAssetStore`]. At spawn time [`SkinnedPart`]
+//! registers bind-pose vertices and joint weights with
+//! [`EngineAssetStore::register_gpu_skin_stream`]; each frame [`AnimatedInstance`]
+//! evaluates `Animator` bone poses and streams compact `4x4` bone palettes via
+//! [`EngineAssetStore::update_gpu_skin_bones`], driving zero-readback GPU
+//! compute skinning (`csSkinVerticesBatch`) and inline `BLAS` refits!
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -172,9 +172,11 @@ pub struct SkinnedPart {
     pub render_entity: Entity,
     pub instance_mesh_id: u32,
     pub valid_mesh: bool,
+    pub gpu_skinned: bool,
     pub bind_positions: Arc<Vec<[f32; 3]>>,
     pub bind_normals: Arc<Vec<[f32; 3]>>,
     pub skin: Option<Arc<Skin>>,
+    pub prev_cols: Arc<Mutex<Vec<[[f32; 4]; 4]>>>,
 }
 
 /// Hard ceiling on `EngineAssetStore` meshes leaving generous headroom above
@@ -185,10 +187,9 @@ pub const MAX_STORE_MESHES: usize = 4_096;
 /// player's first-person `[actor_hud]` hands, active weapon, and detector.
 pub const RESERVED_HUD_MESHES: usize = 64;
 
-/// Global per-frame ceiling on CPU skeletal skinning + inline deformable `BLAS`
-/// refits across NPCs, idle hands, and physics shells (`queue_deformable_blas_refit`
-/// records into the frame's async ring command buffer with zero GPU stalls).
-const MAX_BLAS_REFITS_PER_FRAME: usize = 24;
+/// Global per-frame ceiling on inline GPU skeletal skinning + deformable `BLAS`
+/// refits across NPCs, idle hands, particles, and physics shells.
+const MAX_BLAS_REFITS_PER_FRAME: usize = 96;
 static FRAME_SKIN_PARTS_USED: std::sync::atomic::AtomicUsize =
     std::sync::atomic::AtomicUsize::new(0);
 
@@ -242,12 +243,33 @@ impl SkinnedPart {
             && template.indices.len() >= 3
             && template.indices.len().is_multiple_of(3);
         let under_cap = valid_geom && ctx.assets.mesh_count() < MAX_STORE_MESHES;
-        let (instance_mesh_id, kept_skin, kept_vis) = if under_cap {
+        let (instance_mesh_id, gpu_skinned, kept_skin, kept_vis) = if under_cap {
             let mut mesh_copy = template.clone();
             mesh_copy.deformable = skin.is_some();
-            (ctx.assets.register_mesh(mesh_copy), skin, visible)
+            let id = ctx.assets.register_mesh(mesh_copy);
+            let stream_ok = if let Some(ref skin_arc) = skin {
+                let v_len = template.positions.len();
+                let uvs = if template.uvs.len() == v_len {
+                    template.uvs.clone()
+                } else {
+                    vec![[0.0, 0.0]; v_len]
+                };
+                let joints_u32: Vec<[u32; 4]> =
+                    skin_arc.0.iter().map(|j| j.map(u32::from)).collect();
+                ctx.assets.register_gpu_skin_stream(
+                    id,
+                    template.positions.clone(),
+                    template.normals.clone(),
+                    uvs,
+                    joints_u32,
+                    skin_arc.1.clone(),
+                )
+            } else {
+                false
+            };
+            (id, stream_ok, skin, visible)
         } else {
-            (0, None, false)
+            (0, false, None, false)
         };
         let render_entity = ctx.world.spawn();
         ctx.world
@@ -268,9 +290,11 @@ impl SkinnedPart {
             render_entity,
             instance_mesh_id,
             valid_mesh: under_cap,
+            gpu_skinned,
             bind_positions,
             bind_normals,
             skin: kept_skin,
+            prev_cols: Arc::new(Mutex::new(Vec::new())),
         }
     }
 
@@ -295,12 +319,24 @@ impl SkinnedPart {
             .all(|(j, w)| (0..4).all(|k| w[k] <= 1e-5 || hidden.contains(&usize::from(j[k]))))
     }
 
-    /// Evaluates CPU skinning for `palette` and updates this section's
-    /// deformable GPU `BLAS` in `assets`.
+    /// Streams `palette` to GPU compute skinning (`csSkinVerticesBatch`) when
+    /// available, falling back to CPU `skin_mesh_section` otherwise.
     pub fn apply_palette(&self, palette: &[Mat4], assets: &mut EngineAssetStore) {
         let Some(ref skin) = self.skin else {
             return;
         };
+        if self.gpu_skinned && !palette.is_empty() {
+            let curr_cols: Vec<[[f32; 4]; 4]> = palette.iter().map(|m| m.cols).collect();
+            if let Ok(mut prev) = self.prev_cols.lock() {
+                if prev.len() != curr_cols.len() {
+                    prev.clone_from(&curr_cols);
+                }
+                if assets.update_gpu_skin_bones(self.instance_mesh_id, &curr_cols, &prev) {
+                    prev.clone_from(&curr_cols);
+                    return;
+                }
+            }
+        }
         let (pos, nrm) = skin_mesh_section(&self.bind_positions, &self.bind_normals, skin, palette);
         assets.update_deformable_mesh(self.instance_mesh_id, pos, nrm);
     }
@@ -398,12 +434,12 @@ impl AnimatedInstance {
         let to_ent = root_tf.position - eye;
         let dist_sq = to_ent.length_sq();
         let in_front = dist_sq <= 64.0 || cam_fwd == Vec3::ZERO || to_ent.dot(cam_fwd) > -2.0;
-        let interval = if !in_front || dist_sq > 45.0 * 45.0 {
+        let interval = if !in_front || dist_sq > 55.0 * 55.0 {
             f32::INFINITY
-        } else if dist_sq > 14.0 * 14.0 {
-            0.06
+        } else if dist_sq > 20.0 * 20.0 {
+            0.030
         } else {
-            0.025
+            0.0
         };
         if !self.skinned_once
             || (self.skin_accum_s >= interval && try_take_blas_refit_budget(self.parts.len()))
@@ -999,5 +1035,36 @@ mod tests {
         assert!((pos[0][0]).abs() < 1e-5);
         assert!((pos[0][2] + 1.0).abs() < 1e-5);
         assert!((nrm[0][2] + 1.0).abs() < 1e-5);
+    }
+
+    #[test]
+    fn skinned_part_streams_gpu_bone_palettes_without_cpu_vertex_upload() {
+        let mut ctx = EngineContext::default();
+        let template = RuntimeMeshAsset {
+            positions: vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
+            normals: vec![[0.0, 0.0, 1.0]; 3],
+            uvs: vec![[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]],
+            indices: vec![0, 1, 2],
+            deformable: true,
+        };
+        let skin: Skin = (vec![[0, 0, 0, 0]; 3], vec![[1.0, 0.0, 0.0, 0.0]; 3]);
+        let part = SkinnedPart::spawn(
+            &template,
+            Some(Arc::new(skin)),
+            0,
+            true,
+            true,
+            Transform::IDENTITY,
+            &mut ctx,
+        );
+        assert!(part.gpu_skinned);
+        let _ = ctx.assets.take_dirty_deformable_meshes();
+
+        let rot = Transform::default().with_rotation_y(0.5).to_matrix();
+        part.apply_palette(&[rot], &mut ctx.assets);
+        assert_eq!(
+            ctx.assets.take_dirty_deformable_meshes(),
+            vec![part.instance_mesh_id]
+        );
     }
 }

@@ -99,12 +99,12 @@ struct ActiveParticleEmitter {
 /// Fixed quad capacity per deformable particle pool slot so per-frame
 /// particle motion updates via fast GPU `BLAS` refits (`update_deformable_mesh`)
 /// without incrementing `EngineAssetStore::topology_generation()`.
-const POOL_QUADS: usize = 128;
+const POOL_QUADS: usize = 256;
 
 /// Pre-allocated deformable mesh + material pool slots so newly triggered
 /// anomaly, campfire, and combat particle `SpriteLook`s reuse existing GPU
 /// `BLAS`es and material descriptors at zero `topology_generation` cost.
-const PARTICLE_SLOTS: usize = 8;
+const PARTICLE_SLOTS: usize = 20;
 
 /// Atlas tile cap reserved for pre-warmed `textures/pfx/*.ntex` uploads so
 /// `PbrAtlasPacker` leaves generous room for UI atlases and HUD/NPC textures.
@@ -647,7 +647,9 @@ impl LevelParticles {
         let cam_up_xray = space::to_xray_direction(cam_tf.up());
         let cam_fwd_xray = space::to_xray_direction(cam_tf.forward());
 
-        let mut remove_indices = Vec::new();
+        let emit_len = self.emitters.len();
+        let mut step_plan: Vec<(bool, bool, u32)> = vec![(false, false, 0); emit_len];
+        let mut step_jobs = 0usize;
         for (idx, em) in self.emitters.iter_mut().enumerate() {
             if em.finished {
                 continue;
@@ -661,7 +663,9 @@ impl LevelParticles {
                 continue;
             }
 
-            if !paused && !started_now {
+            let mut ms = 0u32;
+            let will_check_finish = !paused && !started_now;
+            if will_check_finish {
                 let matrix = space::to_xray_matrix(&em.transform);
                 if matrix != em.applied_matrix {
                     let vel = if dt > 1e-6 {
@@ -692,24 +696,60 @@ impl LevelParticles {
                     }
                 }
 
-                let ms = em.clock.step(dt);
+                ms = em.clock.step(dt);
+                if ms > 0 {
+                    step_jobs += 1;
+                }
+            }
+            step_plan[idx] = (near, will_check_finish, ms);
+        }
+
+        if step_jobs >= 8 && emit_len >= 8 {
+            let workers = std::thread::available_parallelism()
+                .map_or(4, std::num::NonZeroUsize::get)
+                .clamp(2, 8);
+            let chunk_len = emit_len.div_ceil(workers).max(1);
+            std::thread::scope(|scope| {
+                for (em_chunk, plan_chunk) in self
+                    .emitters
+                    .chunks_mut(chunk_len)
+                    .zip(step_plan.chunks(chunk_len))
+                {
+                    scope.spawn(move || {
+                        for (em, &(_, _, ms)) in em_chunk.iter_mut().zip(plan_chunk.iter()) {
+                            if ms > 0 {
+                                em.player.on_frame(ms);
+                            }
+                        }
+                    });
+                }
+            });
+        } else if step_jobs > 0 {
+            for (em, &(_, _, ms)) in self.emitters.iter_mut().zip(step_plan.iter()) {
                 if ms > 0 {
                     em.player.on_frame(ms);
                 }
+            }
+        }
 
-                if !em.player.is_playing() {
-                    if let (Some(board), Some(h)) = (script_board, em.script_handle.take()) {
-                        board.finished(h);
-                    }
-                    if em.keep {
-                        em.finished = true;
-                        continue;
-                    }
-                    remove_indices.push(idx);
+        let mut remove_indices = Vec::new();
+        for (idx, (em, &(near, check_finish, _))) in
+            self.emitters.iter_mut().zip(step_plan.iter()).enumerate()
+        {
+            if em.finished {
+                continue;
+            }
+            if check_finish && !em.player.is_playing() {
+                if let (Some(board), Some(h)) = (script_board, em.script_handle.take()) {
+                    board.finished(h);
+                }
+                if em.keep {
+                    em.finished = true;
                     continue;
                 }
+                remove_indices.push(idx);
+                continue;
             }
-
             if !near {
                 continue;
             }
@@ -832,7 +872,7 @@ impl LevelParticles {
             let look_changed = slot.assigned_look.as_ref() != Some(&look);
             let need_refit = look_changed
                 || was_hidden
-                || (slot.refit_accum_s >= 0.045 && crate::models::try_take_blas_refit_budget(1));
+                || (slot.refit_accum_s >= 0.030 && crate::models::try_take_blas_refit_budget(1));
 
             if need_refit {
                 let drawn_quads = batch.quad_count().min(POOL_QUADS);
