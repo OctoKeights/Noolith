@@ -84,10 +84,12 @@ use sound::{PlaySound, SoundSystem};
 use test_run::{DEFAULT_WAIT, PendingShots, TestRun, TestSequence, is_unattended};
 use ui::{UiAction, UiDriver, add_label};
 
-const USAGE: &str = "usage: noolith-monorok [--raster] [--data <folder>] [<game> <level>]
-       noolith-monorok [--raster] <converted game folder> <level>
+const USAGE: &str =
+    "usage: noolith-monorok [--raster] [--windowed] [--data <folder>] [<game> <level>]
+       noolith-monorok [--raster] [--windowed] <converted game folder> <level>
   such as: noolith-monorok cop_original zaton
   --data <folder>               the folder of the converted games (ConvertedData)
+  --windowed                    start in a resizable window instead of fullscreen
   --raster                      disable RT reflections/god-rays or use fallback lighting
   --camera <x,y,z,yaw,pitch>    start the camera there (the game's metres) and turned so
                                 (degrees right of looking along z, and up)
@@ -131,6 +133,7 @@ pub struct LevelChoice {
 pub struct Options {
     pub data_root: Option<PathBuf>,
     pub level: Option<(String, String)>,
+    pub windowed: bool,
     pub raster: bool,
     pub camera: Option<[f32; 5]>,
     pub screenshot: Option<PathBuf>,
@@ -153,6 +156,7 @@ pub fn options(args: impl IntoIterator<Item = String>) -> Result<Option<Options>
     let mut args = args.into_iter();
     while let Some(arg) = args.next() {
         match arg.as_str() {
+            "--windowed" => opts.windowed = true,
             "--raster" => opts.raster = true,
             "--torch" => opts.torch = true,
             "--fire" => opts.fire = true,
@@ -294,6 +298,8 @@ struct NoolithApp {
     start_camera_arg: Option<Transform>,
     elapsed: f32,
     last_escape_down: bool,
+    applied_fullscreen: bool,
+    last_setting_fullscreen: bool,
     fixed_ticks_this_frame: u8,
 }
 
@@ -1135,6 +1141,9 @@ impl MonorokGame for NoolithApp {
             ctx.environment.camera_target = Vec3::ZERO;
         }
         let backdrop = ctx.spawn_lit_mesh(Vec3::new(0.0, -100.0, 50.0), 1);
+        let setting_fs = shell.settings.is_on("noolith.Fullscreen");
+        let initial_fs = !opts.windowed && setting_fs;
+        ctx.set_borderless_fullscreen(initial_fs);
 
         let mut app = Self {
             shell,
@@ -1169,6 +1178,8 @@ impl MonorokGame for NoolithApp {
             start_camera_arg,
             elapsed: 0.0,
             last_escape_down: false,
+            applied_fullscreen: initial_fs,
+            last_setting_fullscreen: setting_fs,
             fixed_ticks_this_frame: 0,
         };
         if let Some(initial_choice) = start {
@@ -1204,6 +1215,25 @@ impl MonorokGame for NoolithApp {
         let esc_down = ctx.is_key_down(KeyCode::Escape);
         let esc_just_pressed = esc_down && !self.last_escape_down;
         self.last_escape_down = esc_down;
+
+        if !is_unattended(self.test_run.as_ref(), self.test_seq.as_ref()) {
+            let host_fs = ctx.is_borderless_fullscreen();
+            if host_fs != self.applied_fullscreen {
+                self.applied_fullscreen = host_fs;
+                self.last_setting_fullscreen = host_fs;
+                self.shell
+                    .settings
+                    .set("noolith.Fullscreen", if host_fs { 1.0 } else { 0.0 });
+                self.shell.save_settings();
+            } else {
+                let setting_fs = self.shell.settings.is_on("noolith.Fullscreen");
+                if setting_fs != self.last_setting_fullscreen {
+                    self.last_setting_fullscreen = setting_fs;
+                    self.applied_fullscreen = setting_fs;
+                    ctx.set_borderless_fullscreen(setting_fs);
+                }
+            }
+        }
 
         // 1. Console input & scheduled commands.
         self.console.handle_input(&events);
@@ -1976,12 +2006,23 @@ fn main() -> ExitCode {
 
     EXIT_FAILED.store(false, Ordering::SeqCst);
     let unattended = parsed.screenshot.is_some() || parsed.test.is_some();
+    let start_fullscreen = if unattended || parsed.windowed {
+        false
+    } else {
+        let mut init_settings = settings::Settings::new();
+        if let Some(path) = settings::default_path()
+            && let Ok(text) = std::fs::read_to_string(path)
+        {
+            init_settings.load_text(&text);
+        }
+        init_settings.is_on("noolith.Fullscreen")
+    };
     let engine = Engine {
         window: WindowConfig {
             title: "Noolith".to_owned(),
             width: 1280,
             height: 720,
-            borderless_fullscreen: false,
+            borderless_fullscreen: start_fullscreen,
             dpi_scale_percent: 100,
             hdr_scrgb: false,
         },
@@ -2039,11 +2080,12 @@ mod tests {
         assert_eq!(options(args("")), Ok(Some(Options::default())));
         assert_eq!(
             options(args(
-                "--raster --data D:/Noolith/ConvertedData cop_original zaton"
+                "--windowed --raster --data D:/Noolith/ConvertedData cop_original zaton"
             )),
             Ok(Some(Options {
                 data_root: Some(PathBuf::from("D:/Noolith/ConvertedData")),
                 level: Some(("cop_original".to_owned(), "zaton".to_owned())),
+                windowed: true,
                 raster: true,
                 ..Options::default()
             }))

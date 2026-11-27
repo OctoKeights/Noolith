@@ -135,6 +135,7 @@ pub const SETTINGS: &[Setting] = &[
     // apply to levels entered afterwards.
     toggle("Game scripts", "noolith.Scripts", true),
     toggle("A-Life", "noolith.ALife", true),
+    toggle("Fullscreen", "noolith.Fullscreen", true),
 ];
 
 /// Developer console variables (not listed on the player's Settings page, but

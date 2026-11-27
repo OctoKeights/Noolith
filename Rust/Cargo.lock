@@ -5,7 +5,7 @@ version = 4
 [[package]]
 name = "monorok"
 version = "0.2.0"
-source = "git+https://github.com/OctoKeights/Monorok?rev=4b324c3805f467ab18bdeb174a35e717caacc81f#4b324c3805f467ab18bdeb174a35e717caacc81f"
+source = "git+https://github.com/OctoKeights/Monorok?rev=343b21a43b73690181adaddfbf103d82cb21ca19#343b21a43b73690181adaddfbf103d82cb21ca19"
 dependencies = [
  "monorok-ai",
  "monorok-anim",
@@ -27,7 +27,7 @@ dependencies = [
 [[package]]
 name = "monorok-ai"
 version = "0.2.0"
-source = "git+https://github.com/OctoKeights/Monorok?rev=4b324c3805f467ab18bdeb174a35e717caacc81f#4b324c3805f467ab18bdeb174a35e717caacc81f"
+source = "git+https://github.com/OctoKeights/Monorok?rev=343b21a43b73690181adaddfbf103d82cb21ca19#343b21a43b73690181adaddfbf103d82cb21ca19"
 dependencies = [
  "monorok-audio",
  "monorok-core",
@@ -38,7 +38,7 @@ dependencies = [
 [[package]]
 name = "monorok-anim"
 version = "0.2.0"
-source = "git+https://github.com/OctoKeights/Monorok?rev=4b324c3805f467ab18bdeb174a35e717caacc81f#4b324c3805f467ab18bdeb174a35e717caacc81f"
+source = "git+https://github.com/OctoKeights/Monorok?rev=343b21a43b73690181adaddfbf103d82cb21ca19#343b21a43b73690181adaddfbf103d82cb21ca19"
 dependencies = [
  "monorok-core",
  "monorok-ecs",
@@ -47,7 +47,7 @@ dependencies = [
 [[package]]
 name = "monorok-assets"
 version = "0.2.0"
-source = "git+https://github.com/OctoKeights/Monorok?rev=4b324c3805f467ab18bdeb174a35e717caacc81f#4b324c3805f467ab18bdeb174a35e717caacc81f"
+source = "git+https://github.com/OctoKeights/Monorok?rev=343b21a43b73690181adaddfbf103d82cb21ca19#343b21a43b73690181adaddfbf103d82cb21ca19"
 dependencies = [
  "monorok-core",
 ]
@@ -55,7 +55,7 @@ dependencies = [
 [[package]]
 name = "monorok-audio"
 version = "0.2.0"
-source = "git+https://github.com/OctoKeights/Monorok?rev=4b324c3805f467ab18bdeb174a35e717caacc81f#4b324c3805f467ab18bdeb174a35e717caacc81f"
+source = "git+https://github.com/OctoKeights/Monorok?rev=343b21a43b73690181adaddfbf103d82cb21ca19#343b21a43b73690181adaddfbf103d82cb21ca19"
 dependencies = [
  "monorok-core",
 ]
@@ -63,12 +63,12 @@ dependencies = [
 [[package]]
 name = "monorok-core"
 version = "0.2.0"
-source = "git+https://github.com/OctoKeights/Monorok?rev=4b324c3805f467ab18bdeb174a35e717caacc81f#4b324c3805f467ab18bdeb174a35e717caacc81f"
+source = "git+https://github.com/OctoKeights/Monorok?rev=343b21a43b73690181adaddfbf103d82cb21ca19#343b21a43b73690181adaddfbf103d82cb21ca19"
 
 [[package]]
 name = "monorok-ecs"
 version = "0.2.0"
-source = "git+https://github.com/OctoKeights/Monorok?rev=4b324c3805f467ab18bdeb174a35e717caacc81f#4b324c3805f467ab18bdeb174a35e717caacc81f"
+source = "git+https://github.com/OctoKeights/Monorok?rev=343b21a43b73690181adaddfbf103d82cb21ca19#343b21a43b73690181adaddfbf103d82cb21ca19"
 dependencies = [
  "monorok-core",
 ]
@@ -76,7 +76,7 @@ dependencies = [
 [[package]]
 name = "monorok-input"
 version = "0.2.0"
-source = "git+https://github.com/OctoKeights/Monorok?rev=4b324c3805f467ab18bdeb174a35e717caacc81f#4b324c3805f467ab18bdeb174a35e717caacc81f"
+source = "git+https://github.com/OctoKeights/Monorok?rev=343b21a43b73690181adaddfbf103d82cb21ca19#343b21a43b73690181adaddfbf103d82cb21ca19"
 dependencies = [
  "monorok-core",
 ]
@@ -84,7 +84,7 @@ dependencies = [
 [[package]]
 name = "monorok-physics"
 version = "0.2.0"
-source = "git+https://github.com/OctoKeights/Monorok?rev=4b324c3805f467ab18bdeb174a35e717caacc81f#4b324c3805f467ab18bdeb174a35e717caacc81f"
+source = "git+https://github.com/OctoKeights/Monorok?rev=343b21a43b73690181adaddfbf103d82cb21ca19#343b21a43b73690181adaddfbf103d82cb21ca19"
 dependencies = [
  "monorok-core",
  "monorok-ecs",
@@ -93,7 +93,7 @@ dependencies = [
 [[package]]
 name = "monorok-platform"
 version = "0.2.0"
-source = "git+https://github.com/OctoKeights/Monorok?rev=4b324c3805f467ab18bdeb174a35e717caacc81f#4b324c3805f467ab18bdeb174a35e717caacc81f"
+source = "git+https://github.com/OctoKeights/Monorok?rev=343b21a43b73690181adaddfbf103d82cb21ca19#343b21a43b73690181adaddfbf103d82cb21ca19"
 dependencies = [
  "monorok-core",
  "monorok-input",
@@ -102,7 +102,7 @@ dependencies = [
 [[package]]
 name = "monorok-render"
 version = "0.2.0"
-source = "git+https://github.com/OctoKeights/Monorok?rev=4b324c3805f467ab18bdeb174a35e717caacc81f#4b324c3805f467ab18bdeb174a35e717caacc81f"
+source = "git+https://github.com/OctoKeights/Monorok?rev=343b21a43b73690181adaddfbf103d82cb21ca19#343b21a43b73690181adaddfbf103d82cb21ca19"
 dependencies = [
  "monorok-core",
  "monorok-ecs",
@@ -113,7 +113,7 @@ dependencies = [
 [[package]]
 name = "monorok-rhi"
 version = "0.2.0"
-source = "git+https://github.com/OctoKeights/Monorok?rev=4b324c3805f467ab18bdeb174a35e717caacc81f#4b324c3805f467ab18bdeb174a35e717caacc81f"
+source = "git+https://github.com/OctoKeights/Monorok?rev=343b21a43b73690181adaddfbf103d82cb21ca19#343b21a43b73690181adaddfbf103d82cb21ca19"
 dependencies = [
  "monorok-core",
 ]
@@ -121,7 +121,7 @@ dependencies = [
 [[package]]
 name = "monorok-rhi-vk"
 version = "0.2.0"
-source = "git+https://github.com/OctoKeights/Monorok?rev=4b324c3805f467ab18bdeb174a35e717caacc81f#4b324c3805f467ab18bdeb174a35e717caacc81f"
+source = "git+https://github.com/OctoKeights/Monorok?rev=343b21a43b73690181adaddfbf103d82cb21ca19#343b21a43b73690181adaddfbf103d82cb21ca19"
 dependencies = [
  "monorok-core",
  "monorok-rhi",
@@ -130,7 +130,7 @@ dependencies = [
 [[package]]
 name = "monorok-scene"
 version = "0.2.0"
-source = "git+https://github.com/OctoKeights/Monorok?rev=4b324c3805f467ab18bdeb174a35e717caacc81f#4b324c3805f467ab18bdeb174a35e717caacc81f"
+source = "git+https://github.com/OctoKeights/Monorok?rev=343b21a43b73690181adaddfbf103d82cb21ca19#343b21a43b73690181adaddfbf103d82cb21ca19"
 dependencies = [
  "monorok-core",
  "monorok-ecs",
@@ -139,7 +139,7 @@ dependencies = [
 [[package]]
 name = "monorok-shader"
 version = "0.2.0"
-source = "git+https://github.com/OctoKeights/Monorok?rev=4b324c3805f467ab18bdeb174a35e717caacc81f#4b324c3805f467ab18bdeb174a35e717caacc81f"
+source = "git+https://github.com/OctoKeights/Monorok?rev=343b21a43b73690181adaddfbf103d82cb21ca19#343b21a43b73690181adaddfbf103d82cb21ca19"
 dependencies = [
  "monorok-core",
 ]
@@ -147,7 +147,7 @@ dependencies = [
 [[package]]
 name = "monorok-ui"
 version = "0.2.0"
-source = "git+https://github.com/OctoKeights/Monorok?rev=4b324c3805f467ab18bdeb174a35e717caacc81f#4b324c3805f467ab18bdeb174a35e717caacc81f"
+source = "git+https://github.com/OctoKeights/Monorok?rev=343b21a43b73690181adaddfbf103d82cb21ca19#343b21a43b73690181adaddfbf103d82cb21ca19"
 dependencies = [
  "monorok-core",
 ]
