@@ -732,13 +732,19 @@ impl ActiveLevel {
         let mut texture_ids = vec![u32::MAX; img_count];
         for idx in ranked_imgs {
             if let Some(tex) = staged_images[idx].take() {
-                texture_ids[idx] = crate::textures::register_texture_capped(
-                    &mut ctx.assets,
-                    tex.width,
-                    tex.height,
-                    tex.rgba8,
-                    860,
-                )
+                texture_ids[idx] = if tex.width > crate::textures::MAX_SCENE_TEXTURE_SIDE
+                    || tex.height > crate::textures::MAX_SCENE_TEXTURE_SIDE
+                {
+                    crate::textures::register_hero_or_atlas_texture(&mut ctx.assets, tex, 108, 860)
+                } else {
+                    crate::textures::register_texture_capped(
+                        &mut ctx.assets,
+                        tex.width,
+                        tex.height,
+                        tex.rgba8,
+                        860,
+                    )
+                }
                 .unwrap_or(u32::MAX);
             }
         }
@@ -953,11 +959,15 @@ impl ActiveLevel {
             }
         });
 
-        let environment = LevelEnvironment::load(&choice.game_dir, shell, None);
+        let mut environment = LevelEnvironment::load(&choice.game_dir, shell, None);
         ctx.environment.sun_direction = scene.sun;
         ctx.environment.sun_color = Vec3::ONE;
         ctx.environment.sun_illuminance_lux = SUN_LUX;
         environment::apply_post_settings(shell, &mut ctx.environment);
+        if let Some(ref mut env) = environment {
+            env.step(0.0, true, shell, &mut ctx.environment);
+            env.sync_sky_assets(&mut ctx.assets);
+        }
 
         let mut player = LevelPlayer::new(
             scene.player_start,
@@ -1244,6 +1254,7 @@ impl ActiveLevel {
 
         if let Some(ref mut env) = self.environment {
             env.step(dt, paused, shell, &mut ctx.environment);
+            env.sync_sky_assets(&mut ctx.assets);
         } else {
             ctx.environment.sun_direction = self.sun;
             ctx.environment.sun_illuminance_lux = SUN_LUX;
@@ -1273,6 +1284,8 @@ impl ActiveLevel {
     /// Despawns all entities belonging to this level when returning to the menu
     /// or switching levels.
     pub fn despawn_all(mut self, sound_sys: &mut SoundSystem, ctx: &mut EngineContext) {
+        ctx.assets.clear_sky_cubemaps();
+        ctx.assets.clear_sky_clouds();
         self.torch.despawn(ctx);
         self.anomalies.clear(sound_sys, ctx);
         self.particles.clear(ctx);

@@ -11,12 +11,24 @@ use std::sync::OnceLock;
 
 use monorok::RuntimeTextureAsset;
 use noolith_data::texture_enhance::{
-    DecodedMipTexture, decode_ntex_capped, decode_ntex_from_reader,
+    DecodedCubeMipTexture, DecodedMipTexture, decode_cube_ntex_capped,
+    decode_cube_ntex_from_reader, decode_ntex_capped, decode_ntex_from_reader,
 };
 
-/// Maximum width/height retained on CPU for 3D scene `.ntex` uploads into
-/// Monorok's `256x256`-per-tile `PbrAtlasPacker`.
+/// Maximum width/height retained on CPU for standard 3D scene `.ntex` uploads
+/// into Monorok's `256x256`-per-tile `PbrAtlasPacker`.
 pub const MAX_SCENE_TEXTURE_SIDE: u32 = 256;
+
+/// Maximum width/height retained on CPU for hero 3D material `.ntex` uploads
+/// (terrain splats, brick/concrete/wood walls, hands, weapons, and NPC outfits)
+/// into Monorok's `512x512` hardware-wrap mipmapped `gHiResPbrArray`.
+pub const MAX_HERO_TEXTURE_SIDE: u32 = 512;
+
+/// Maximum `gHiResPbrArray` layers registered in `EngineAssetStore` (`< 160`).
+pub const MAX_HIRES_3D_TEXTURES: usize = 156;
+
+/// Maximum per-face resolution for decoded weather skybox cubemaps (`6x1` strip).
+pub const MAX_SKY_CUBE_FACE_SIDE: u32 = 256;
 
 /// Maximum width/height retained on CPU for 2D UI `.ntex` sprite sheets and
 /// bitmap font atlases uploaded into Monorok's `1024x1024`-per-tile high-res
@@ -43,6 +55,25 @@ pub fn register_texture_capped(
         return None;
     }
     Some(assets.register_rgba8_texture(width, height, rgba8))
+}
+
+/// Registers a high-frequency 3D texture into Monorok's `512x512` hardware-wrap
+/// `gHiResPbrArray` while below `hires_limit`, seamlessly downsampling and
+/// falling back to `gPbrAtlas` (`256x256`) once the hero array budget is full.
+pub fn register_hero_or_atlas_texture(
+    assets: &mut monorok::EngineAssetStore,
+    mut tex: RuntimeTextureAsset,
+    hires_limit: usize,
+    atlas_cap: usize,
+) -> Option<u32> {
+    let hi_cap = hires_limit.min(MAX_HIRES_3D_TEXTURES);
+    if assets.hires_3d_texture_count() < hi_cap {
+        return Some(assets.register_hires_3d_rgba8_texture(tex.width, tex.height, tex.rgba8));
+    }
+    while tex.width > MAX_SCENE_TEXTURE_SIDE || tex.height > MAX_SCENE_TEXTURE_SIDE {
+        tex = downsample_2x(&tex);
+    }
+    register_texture_capped(assets, tex.width, tex.height, tex.rgba8, atlas_cap)
 }
 
 /// Converts a single 8-bit sRGB channel (`0..=255`) to 8-bit linear reflectance
@@ -150,6 +181,101 @@ pub fn decode_ntex_file_srgb_to_linear_rgba8(
     let (mut tex, _) = decode_ntex_file_with_orig_size(path, max_side)?;
     linearize_rgba8_in_place(&mut tex.rgba8);
     Some(tex)
+}
+
+fn finish_decoded_cubemap_strip(
+    cube: DecodedCubeMipTexture,
+    max_face_side: u32,
+) -> Option<RuntimeTextureAsset> {
+    if cube.face_side == 0 {
+        return None;
+    }
+    let cap = max_face_side.max(1);
+    let mut faces: Vec<RuntimeTextureAsset> = cube
+        .faces_bgra
+        .into_iter()
+        .map(|bgra| {
+            let mut rgba8: Vec<u8> = bgra
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .flat_map(|p| [p[2], p[1], p[0], p[3]])
+                .collect();
+            if cube.srgb {
+                linearize_rgba8_in_place(&mut rgba8);
+            }
+            let mut tex = RuntimeTextureAsset {
+                width: cube.face_side,
+                height: cube.face_side,
+                rgba8,
+            };
+            while tex.width > cap || tex.height > cap {
+                tex = downsample_2x(&tex);
+            }
+            tex
+        })
+        .collect();
+    if faces.len() != 6 {
+        return None;
+    }
+    let side = faces[0].width.max(1);
+    let strip_w = side * 6;
+    let mut strip = vec![0u8; (strip_w as usize) * (side as usize) * 4];
+    // Reorient X-Ray's left-handed DirectX DDS cubemap `[+X, -X, +Y, -Y, +Z_xr, -Z_xr]`
+    // into Monorok's right-handed `[+X, -X, +Y, -Y, +Z, -Z]` horizontal `6x1` strip
+    // (`(x, y, z_xr) = (d.x, d.y, -d.z)`):
+    //   Mono 0 (+X) <- DDS 0 (+X) flip H
+    //   Mono 1 (-X) <- DDS 1 (-X) flip H
+    //   Mono 2 (+Y) <- DDS 2 (+Y) flip V
+    //   Mono 3 (-Y) <- DDS 3 (-Y) flip V
+    //   Mono 4 (+Z) <- DDS 5 (-Z_xr) flip H
+    //   Mono 5 (-Z) <- DDS 4 (+Z_xr) flip H
+    let mapping: [(usize, bool, bool); 6] = [
+        (0, true, false),
+        (1, true, false),
+        (2, false, true),
+        (3, false, true),
+        (5, true, false),
+        (4, true, false),
+    ];
+    for (dst_face, &(src_face, flip_h, flip_v)) in mapping.iter().enumerate() {
+        let src = &faces[src_face];
+        for y in 0..side {
+            let sy = if flip_v { side - 1 - y } else { y };
+            for x in 0..side {
+                let sx = if flip_h { side - 1 - x } else { x };
+                let s_idx = ((sy * side + sx) as usize) * 4;
+                let d_idx = ((y * strip_w + dst_face as u32 * side + x) as usize) * 4;
+                strip[d_idx..d_idx + 4].copy_from_slice(&src.rgba8[s_idx..s_idx + 4]);
+            }
+        }
+    }
+    faces.clear();
+    Some(RuntimeTextureAsset {
+        width: strip_w,
+        height: side,
+        rgba8: strip,
+    })
+}
+
+/// Decodes a `TextureKind::Cube` `.ntex` skybox slice into a right-handed `6x1`
+/// linear-light `RGBA8` horizontal cubemap strip for Monorok's `gSkyCubemapStripA/B`.
+#[must_use]
+pub fn decode_ntex_cubemap_strip(bytes: &[u8], max_face_side: u32) -> Option<RuntimeTextureAsset> {
+    let cube = decode_cube_ntex_capped(bytes, max_face_side).ok()?;
+    finish_decoded_cubemap_strip(cube, max_face_side)
+}
+
+/// Decodes a `TextureKind::Cube` `.ntex` skybox file on disk into a right-handed
+/// `6x1` linear-light `RGBA8` horizontal cubemap strip.
+#[must_use]
+pub fn decode_ntex_cubemap_file_strip(
+    path: &Path,
+    max_face_side: u32,
+) -> Option<RuntimeTextureAsset> {
+    let mut file = File::open(path).ok()?;
+    let cube = decode_cube_ntex_from_reader(&mut file, max_face_side).ok()?;
+    finish_decoded_cubemap_strip(cube, max_face_side)
 }
 
 /// Decodes a `.ntex` buffer into a Monorok [`RuntimeTextureAsset`] (`RGBA8`),
@@ -306,5 +432,53 @@ mod tests {
         assert!(nrm.rgba8[1].abs_diff(128) <= 2);
         assert!(nrm.rgba8[2] >= 250);
         assert_eq!(nrm.rgba8[3], 255);
+    }
+
+    #[test]
+    fn cube_ntex_reorients_left_handed_dds_faces_into_right_handed_6x1_strip() {
+        let mut data = Vec::new();
+        // 6 faces of 2x2 Rgba8: tag each face (0..6) in R, x in G, y in B.
+        for face in 0u8..6 {
+            for y in 0u8..2 {
+                for x in 0u8..2 {
+                    data.extend_from_slice(&[face * 20, x * 100, y * 100, 255]);
+                }
+            }
+        }
+        let img = TextureImage {
+            kind: TextureKind::Cube,
+            format: PixelFormat::Rgba8,
+            width: 2,
+            height: 2,
+            depth: 1,
+            faces: 6,
+            has_alpha: false,
+            mips: vec![NtexMip {
+                width: 2,
+                height: 2,
+                depth: 1,
+                reserved: 0,
+                data_size: 6 * 2 * 2 * 4,
+            }],
+            data,
+            ..TextureImage::default()
+        };
+        // Role Mask keeps linear bytes (no sRGB LUT) so exact channel tags are easy to assert.
+        let bytes = write_ntex(&img, TextureRole::Mask);
+        let strip = decode_ntex_cubemap_strip(&bytes, 4).expect("6x1 cubemap strip");
+        assert_eq!((strip.width, strip.height), (12, 2));
+
+        let px = |fx: u32, x: u32, y: u32| -> [u8; 4] {
+            let i = ((y * 12 + fx * 2 + x) as usize) * 4;
+            strip.rgba8[i..i + 4].try_into().unwrap()
+        };
+        // Mono face 0 (+X) <- DDS face 0 flipped horizontally (x=0 reads sx=1 -> G=100).
+        assert_eq!(px(0, 0, 0), [0, 100, 0, 255]);
+        // Mono face 2 (+Y) <- DDS face 2 flipped vertically (y=0 reads sy=1 -> B=100).
+        assert_eq!(px(2, 0, 0), [40, 0, 100, 255]);
+        // Mono face 4 (+Z) <- DDS face 5 (-Z_xr, R=100) flipped horizontally.
+        assert_eq!(px(4, 0, 0), [100, 100, 0, 255]);
+        // Mono face 5 (-Z) <- DDS face 4 (+Z_xr, R=80) flipped horizontally.
+        assert_eq!(px(5, 0, 0), [80, 100, 0, 255]);
     }
 }

@@ -824,6 +824,31 @@ pub struct DecodedMipTexture {
     pub has_alpha: bool,
 }
 
+/// Converts an IEEE 754 binary16 (`f16`) half-precision float to `f32`.
+fn f16_to_f32(bits: u16) -> f32 {
+    let sign = u32::from(bits >> 15) << 31;
+    let exp = u32::from((bits >> 10) & 0x1F);
+    let mant = u32::from(bits & 0x03FF);
+    let f_bits = if exp == 0 {
+        if mant == 0 {
+            sign
+        } else {
+            let mut m = mant;
+            let mut e = 127u32 - 14;
+            while (m & 0x0400) == 0 {
+                m <<= 1;
+                e -= 1;
+            }
+            sign | (e << 23) | ((m & 0x03FF) << 13)
+        }
+    } else if exp == 31 {
+        sign | 0x7F80_0000 | (mant << 13)
+    } else {
+        sign | ((exp + (127 - 15)) << 23) | (mant << 13)
+    };
+    f32::from_bits(f_bits)
+}
+
 fn decode_mip_to_bgra(
     format: PixelFormat,
     width: u32,
@@ -836,7 +861,7 @@ fn decode_mip_to_bgra(
     let supported = is_block(format)
         || matches!(
             format,
-            PixelFormat::Bgra8 | PixelFormat::Rgba8 | PixelFormat::G8
+            PixelFormat::Bgra8 | PixelFormat::Rgba8 | PixelFormat::G8 | PixelFormat::Rgba16F
         );
     if !supported {
         return Err(EnhanceError::UnsupportedFormat);
@@ -860,6 +885,20 @@ fn decode_mip_to_bgra(
         PixelFormat::G8 => {
             for (dst, &v) in bgra.as_chunks_mut::<4>().0.iter_mut().zip(src) {
                 *dst = [v, v, v, 255];
+            }
+        }
+        PixelFormat::Rgba16F => {
+            for (dst, p) in bgra
+                .as_chunks_mut::<4>()
+                .0
+                .iter_mut()
+                .zip(src.as_chunks::<8>().0)
+            {
+                let r = to_byte(f16_to_f32(u16::from_le_bytes([p[0], p[1]])));
+                let g = to_byte(f16_to_f32(u16::from_le_bytes([p[2], p[3]])));
+                let b = to_byte(f16_to_f32(u16::from_le_bytes([p[4], p[5]])));
+                let a = to_byte(f16_to_f32(u16::from_le_bytes([p[6], p[7]])));
+                *dst = [b, g, r, a];
             }
         }
         _ => {
@@ -1002,6 +1041,127 @@ pub fn decode_ntex_from_reader<R: Read + Seek>(
 pub fn decode_ntex_capped(ntex: &[u8], max_side: u32) -> Result<DecodedMipTexture, EnhanceError> {
     let mut cursor = Cursor::new(ntex);
     decode_ntex_from_reader(&mut cursor, max_side)
+}
+
+/// Six decoded cube-map faces (`+X, -X, +Y, -Y, +Z, -Z` in DirectX DDS order)
+/// from a `TextureKind::Cube` `.ntex` file.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DecodedCubeMipTexture {
+    pub face_side: u32,
+    pub faces_bgra: [Vec<u8>; 6],
+    pub srgb: bool,
+}
+
+/// Seeks directly to the first cubemap mip in `reader` whose face width/height
+/// fits within `max_side` (or the smallest mip when all mips exceed `max_side`)
+/// and decodes all 6 contiguous faces into 8-bit BGRA.
+pub fn decode_cube_ntex_from_reader<R: Read + Seek>(
+    reader: &mut R,
+    max_side: u32,
+) -> Result<DecodedCubeMipTexture, EnhanceError> {
+    let mut header = [0u8; NTEX_HEADER_SIZE];
+    reader
+        .read_exact(&mut header)
+        .map_err(|_| EnhanceError::NotNtex)?;
+    let words = header.as_chunks::<4>().0;
+    let field = |index: usize| u32::from_le_bytes(words[index]);
+    let (magic, version, format, kind, faces, mip_count, flags, role) = (
+        field(0),
+        field(1),
+        field(2),
+        field(3),
+        field(7),
+        field(8),
+        field(9),
+        field(10),
+    );
+    if magic != NTEX_MAGIC || version != NTEX_VERSION {
+        return Err(EnhanceError::OtherNtexVersion);
+    }
+    if kind != TextureKind::Cube as u32 || faces != 6 || mip_count == 0 || mip_count > 32 {
+        return Err(EnhanceError::NotTexture2D);
+    }
+    let _ = TextureRole::from_u32(role).ok_or(EnhanceError::UnknownRole)?;
+    let fmt = PixelFormat::from_u32(format).unwrap_or(PixelFormat::Unknown);
+
+    let mut table = vec![0u8; (mip_count as usize) * NTEX_MIP_SIZE];
+    reader
+        .read_exact(&mut table)
+        .map_err(|_| EnhanceError::TruncatedNtex)?;
+    let mut mips = Vec::with_capacity(mip_count as usize);
+    for entry in table.as_chunks::<NTEX_MIP_SIZE>().0 {
+        let mw = entry.as_chunks::<4>().0;
+        let word = |index: usize| u32::from_le_bytes(mw[index]);
+        mips.push(NtexMip {
+            width: word(0),
+            height: word(1),
+            depth: word(2),
+            reserved: word(3),
+            data_size: u64::from(word(4)) | (u64::from(word(5)) << 32),
+        });
+    }
+
+    let cap = max_side.max(1);
+    let chosen_idx = mips
+        .iter()
+        .position(|m| m.width <= cap && m.height <= cap)
+        .unwrap_or(mips.len() - 1);
+    let mut skip_bytes = 0u64;
+    for m in &mips[..chosen_idx] {
+        skip_bytes = skip_bytes
+            .checked_add(m.data_size)
+            .ok_or(EnhanceError::TruncatedMip)?;
+    }
+    if skip_bytes > 0 {
+        let offset = i64::try_from(skip_bytes).map_err(|_| EnhanceError::TruncatedMip)?;
+        reader
+            .seek(SeekFrom::Current(offset))
+            .map_err(|_| EnhanceError::TruncatedMip)?;
+    }
+
+    let chosen = &mips[chosen_idx];
+    let face_bytes = mip_data_size(fmt, chosen.width, chosen.height);
+    let total_needed = face_bytes
+        .checked_mul(6)
+        .ok_or(EnhanceError::TruncatedMip)?;
+    if chosen.width == 0
+        || chosen.width != chosen.height
+        || chosen.data_size < total_needed
+        || chosen.data_size > 256 * 1024 * 1024
+    {
+        return Err(EnhanceError::TruncatedMip);
+    }
+    let mut mip_bytes = vec![0u8; total_needed as usize];
+    reader
+        .read_exact(&mut mip_bytes)
+        .map_err(|_| EnhanceError::TruncatedMip)?;
+    let fb = face_bytes as usize;
+    let mut faces_vec: Vec<Vec<u8>> = Vec::with_capacity(6);
+    for f in 0..6 {
+        faces_vec.push(decode_mip_to_bgra(
+            fmt,
+            chosen.width,
+            chosen.height,
+            &mip_bytes[f * fb..(f + 1) * fb],
+        )?);
+    }
+    let faces_bgra: [Vec<u8>; 6] = faces_vec
+        .try_into()
+        .map_err(|_| EnhanceError::TruncatedMip)?;
+    Ok(DecodedCubeMipTexture {
+        face_side: chosen.width,
+        faces_bgra,
+        srgb: flags & NTEX_FLAG_SRGB != 0,
+    })
+}
+
+/// Decodes a `TextureKind::Cube` `.ntex` slice into 6 BGRA8 faces capped at `max_side`.
+pub fn decode_cube_ntex_capped(
+    ntex: &[u8],
+    max_side: u32,
+) -> Result<DecodedCubeMipTexture, EnhanceError> {
+    let mut cursor = Cursor::new(ntex);
+    decode_cube_ntex_from_reader(&mut cursor, max_side)
 }
 
 #[cfg(test)]

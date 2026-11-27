@@ -225,19 +225,26 @@ pub fn apply_post_effectors(
         return;
     };
 
-    let base_luma =
-        (info.color_base[0] * 2.0 + info.color_base[1] * 2.0 + info.color_base[2] * 2.0) / 3.0;
+    env.ppe_color_base =
+        monorok::core::Vec3::new(info.color_base[0], info.color_base[1], info.color_base[2]);
+    env.ppe_gray = info.gray.clamp(0.0, 1.0);
+    env.ppe_color_gray =
+        monorok::core::Vec3::new(info.color_gray[0], info.color_gray[1], info.color_gray[2]);
+    env.ppe_color_add =
+        monorok::core::Vec3::new(info.color_add[0], info.color_add[1], info.color_add[2]);
+    env.ppe_duality = [info.duality_h, info.duality_v];
+    env.ppe_noise = [
+        info.noise_intensity.clamp(0.0, 1.0),
+        info.noise_grain.max(1.0),
+        info.noise_fps.max(1.0),
+    ];
+    env.ppe_blur = info.blur.clamp(0.0, 1.0);
+
     let add_luma = (info.color_add[0] + info.color_add[1] + info.color_add[2]) / 3.0;
-    let gain = (base_luma + add_luma).max(0.05);
-    env.exposure_ev100 -= gain.log2();
     env.bloom_intensity =
-        (env.bloom_intensity + add_luma.max(0.0) * 0.75 + info.blur * 0.35).clamp(0.0, 1.8);
+        (env.bloom_intensity + add_luma.max(0.0) * 0.40 + info.blur * 0.18).clamp(0.0, 1.4);
     let duality = info.duality_h.hypot(info.duality_v);
-    env.chromatic_aberration =
-        (env.chromatic_aberration + duality * 0.18 + info.gray * 0.004).clamp(0.0, 0.06);
-    env.film_grain = (env.film_grain + info.noise_intensity * 0.08).clamp(0.0, 0.15);
-    env.vignette_intensity = (env.vignette_intensity + info.gray * 0.25).clamp(0.0, 0.75);
-    env.saturation = (env.saturation * (1.0 - info.gray.clamp(0.0, 1.0))).clamp(0.0, 2.5);
+    env.chromatic_aberration = (env.chromatic_aberration + duality * 0.12).clamp(0.0, 0.05);
 }
 
 /// Active script sound ownership bridge mapping `SoundBoard` handles to
@@ -365,11 +372,21 @@ mod tests {
             color_add: [0.0, 0.35, 0.0],
             noise_intensity: 0.5,
             duality_h: 0.02,
+            blur: 0.25,
             ..PostProcessInfo::default()
         };
         apply_post_effectors(Some(&nv), None, &shell, &mut tested);
-        assert!(tested.exposure_ev100 < baseline.exposure_ev100);
-        assert!(tested.film_grain > baseline.film_grain);
+        assert_eq!(
+            tested.ppe_color_add,
+            monorok::core::Vec3::new(0.0, 0.35, 0.0)
+        );
+        assert!((tested.ppe_noise[0] - 0.5).abs() < 1e-5);
+        assert!((tested.ppe_duality[0] - 0.02).abs() < 1e-5);
+        assert!((tested.ppe_blur - 0.25).abs() < 1e-5);
+        assert!(tested.bloom_intensity > baseline.bloom_intensity);
         assert!(tested.chromatic_aberration > baseline.chromatic_aberration);
+
+        apply_post_effectors(None, None, &shell, &mut tested);
+        assert_eq!(tested, baseline);
     }
 }

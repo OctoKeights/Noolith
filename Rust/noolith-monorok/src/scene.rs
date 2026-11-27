@@ -408,6 +408,17 @@ impl ImageJobKind {
     }
 }
 
+fn is_hero_albedo_key(key: &str) -> bool {
+    let norm = key.replace('\\', "/").to_ascii_lowercase();
+    let rel = norm.strip_prefix("textures/").unwrap_or(&norm);
+    [
+        "detail/", "terrain/", "grnd/", "act/", "wpn/", "item/", "brick/", "crete/", "wood/",
+        "mtl/", "ston/", "tile/", "roof/", "wall/",
+    ]
+    .iter()
+    .any(|prefix| rel.starts_with(prefix))
+}
+
 struct Builder<'a> {
     root: &'a Path,
     texture_index: &'a TextureIndex,
@@ -607,7 +618,12 @@ impl Builder<'_> {
             parallel_map(&jobs, |(kind, _), _| match kind {
                 ImageJobKind::SrgbAlbedo(key) => {
                     let path = root.join(format!("{key}.ntex"));
-                    textures::decode_ntex_file_srgb_to_linear_rgba8(&path, MAX_SCENE_TEXTURE_SIDE)
+                    let max_side = if is_hero_albedo_key(key) {
+                        textures::MAX_HERO_TEXTURE_SIDE
+                    } else {
+                        MAX_SCENE_TEXTURE_SIDE
+                    };
+                    textures::decode_ntex_file_srgb_to_linear_rgba8(&path, max_side)
                 }
                 ImageJobKind::LinearMask(masks) => masks.iter().find_map(|key| {
                     let path = root.join(format!("{key}.ntex"));

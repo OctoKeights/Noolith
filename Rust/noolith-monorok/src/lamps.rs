@@ -18,9 +18,11 @@ use noolith_game::lamps::Lamp;
 use crate::space;
 
 /// Maximum punctual lights kept active in `world.point_lights` + `world.spot_lights`
-/// so `aaaa_pbr_gi_post.slang` always takes its deterministic `lightCount <= 6`
-/// per-pixel path (even alongside the player's torch) with zero RIS firefly speckles.
-pub const ACTIVE_LIGHT_BUDGET: usize = 6;
+/// so `aaaa_pbr_gi_post.slang` evaluates all room, corridor, campfire, and
+/// street lamps within its deterministic `lightCount <= 64` direct-light path
+/// while leaving 16 slots of headroom for the player's torch, muzzle flash,
+/// detector, and anomalies.
+pub const ACTIVE_LIGHT_BUDGET: usize = 48;
 
 /// Custom ECS component attached to spawned static and hanging level lamps.
 #[derive(Clone, Debug)]
@@ -200,7 +202,7 @@ mod tests {
     }
 
     #[test]
-    fn fade_lamps_culls_distant_lights_to_deterministic_six_light_budget() {
+    fn fade_lamps_culls_distant_lights_to_deterministic_forty_eight_light_budget() {
         let mut world = World::new();
         let make = || {
             let light = LevelLight {
@@ -210,11 +212,11 @@ mod tests {
             };
             Lamp::new(0, &light, LampSettings::default(), 1.0, true)
         };
-        for i in 0..(ACTIVE_LIGHT_BUDGET + 4) {
+        for i in 0..(ACTIVE_LIGHT_BUDGET + 6) {
             let ent = world.spawn();
             world
                 .transforms
-                .insert(ent, Transform::from_xyz((i as f32 + 1.0) * 3.0, 0.0, 0.0));
+                .insert(ent, Transform::from_xyz((i as f32 + 1.0) * 0.5, 0.0, 0.0));
             world.insert_custom(
                 ent,
                 LevelLamp {

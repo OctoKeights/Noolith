@@ -3,16 +3,19 @@
 //! (`NoolithEnvironment.cpp` on `unreal-last`) and `environment.rs` (on
 //! `bevy-last`).
 
-use std::path::Path;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use monorok::core::Vec3;
-use monorok::{DisplayTonemap, SceneEnvironment, WeatherMode};
+use monorok::{
+    DisplayTonemap, EngineAssetStore, RuntimeTextureAsset, SceneEnvironment, WeatherMode,
+};
 use noolith_data::weather::{WeatherSoundChannel, WeatherVec3};
 use noolith_game::environment::{ClockSettings, Environment};
 
 use crate::shell::Shell;
-use crate::{log_debug, log_info, log_warn, space};
+use crate::{log_debug, log_info, log_warn, space, textures};
 
 /// Calibrated midday sun illuminance (`56_000.0` lux -> `sun_scale = 1.75`
 /// for weather sun colour `1.0`) balanced for X-Ray diffuse albedo ranges,
@@ -77,10 +80,18 @@ fn clock_settings(shell: &Shell) -> ClockSettings {
     }
 }
 
-/// Active game clock and weather state driving [`SceneEnvironment`].
+/// Active game clock and weather state driving [`SceneEnvironment`] and
+/// streaming dual `sky2` cubemap strips + scrolling cloud textures.
 pub struct LevelEnvironment {
+    game_dir: PathBuf,
     environment: Environment,
     seconds: f32,
+    sky_cache: HashMap<String, Option<RuntimeTextureAsset>>,
+    clouds_cache: HashMap<String, Option<RuntimeTextureAsset>>,
+    uploaded_sky: [String; 2],
+    uploaded_clouds: String,
+    pending_sky: [String; 2],
+    pending_clouds: String,
 }
 
 impl LevelEnvironment {
@@ -103,8 +114,15 @@ impl LevelEnvironment {
         }
         log_info!("Noolith: {}", environment.describe(clock_settings(shell)));
         Some(Self {
+            game_dir: game_dir.to_path_buf(),
             environment,
             seconds: 0.0,
+            sky_cache: HashMap::new(),
+            clouds_cache: HashMap::new(),
+            uploaded_sky: [String::new(), String::new()],
+            uploaded_clouds: String::new(),
+            pending_sky: [String::new(), String::new()],
+            pending_clouds: String::new(),
         })
     }
 
@@ -254,7 +272,119 @@ impl LevelEnvironment {
         env.weather_mode = w_mode;
         env.weather_intensity = w_int;
 
+        let inv_sky_int = 1.0 / env.sky_intensity.max(0.18);
+        env.sky_blend = mix.blend.clamp(0.0, 1.0);
+        env.sky_rotation_rad = [-mix.sky_rotation, -mix.sky_rotation];
+        env.sky_tint = Vec3::new(mix.sky_color.x, mix.sky_color.y, mix.sky_color.z).max(Vec3::ZERO)
+            * (2.15 * inv_sky_int);
+        env.clouds_rotation_rad = -mix.clouds_rotation;
+        env.clouds_color = Vec3::new(mix.clouds_color.x, mix.clouds_color.y, mix.clouds_color.z)
+            .max(Vec3::ZERO)
+            * (2.0 * inv_sky_int);
+        env.clouds_alpha = mix.clouds_color.w.clamp(0.0, 1.0);
+        env.clouds_offset = [
+            (self.seconds * 0.0035).fract(),
+            (self.seconds * 0.0018).fract(),
+        ];
+
+        self.pending_sky = mix.sky_texture;
+        let [c0, c1] = mix.clouds_texture;
+        self.pending_clouds = if mix.blend < 0.5 || c1.is_empty() {
+            c0
+        } else {
+            c1
+        };
+
         apply_post_settings(shell, env);
+    }
+
+    fn resolve_sky_ntex_path(game_dir: &Path, raw_key: &str) -> Option<PathBuf> {
+        let norm = raw_key
+            .trim()
+            .trim_end_matches(".dds")
+            .trim_end_matches(".ntex")
+            .replace('\\', "/");
+        if norm.is_empty() {
+            return None;
+        }
+        let base = norm.strip_suffix("#small").unwrap_or(&norm);
+        [
+            game_dir.join("textures").join(format!("{base}.ntex")),
+            game_dir.join(format!("{base}.ntex")),
+            game_dir.join("textures").join(format!("{norm}.ntex")),
+            game_dir.join(format!("{norm}.ntex")),
+        ]
+        .into_iter()
+        .find(|candidate| candidate.is_file())
+    }
+
+    /// Streams changed weather skybox cubemaps (`gSkyCubemapStripA/B`) and
+    /// 2D cloud dome textures (`gSkyCloudsTex`) into `assets` without rebuilding BLASes.
+    pub fn sync_sky_assets(&mut self, assets: &mut EngineAssetStore) {
+        let mut any_missing_cube = false;
+        for slot in 0..2 {
+            let key = self.pending_sky[slot].trim().to_ascii_lowercase();
+            if key.is_empty() {
+                any_missing_cube = true;
+                continue;
+            }
+            if self.uploaded_sky[slot] == key && assets.sky_cubemap_strip(slot).is_some() {
+                continue;
+            }
+            if !self.sky_cache.contains_key(&key) {
+                let decoded = Self::resolve_sky_ntex_path(&self.game_dir, &self.pending_sky[slot])
+                    .and_then(|p| {
+                        textures::decode_ntex_cubemap_file_strip(
+                            &p,
+                            textures::MAX_SKY_CUBE_FACE_SIDE,
+                        )
+                    });
+                self.sky_cache.insert(key.clone(), decoded);
+            }
+            if let Some(Some(tex)) = self.sky_cache.get(&key) {
+                if assets.set_sky_cubemap_strip(slot, tex.width, tex.height, tex.rgba8.clone()) {
+                    self.uploaded_sky[slot] = key;
+                } else {
+                    any_missing_cube = true;
+                }
+            } else {
+                any_missing_cube = true;
+            }
+        }
+        if any_missing_cube {
+            assets.clear_sky_cubemaps();
+            self.uploaded_sky = [String::new(), String::new()];
+        }
+
+        let c_key = self.pending_clouds.trim().to_ascii_lowercase();
+        if c_key.is_empty() {
+            if assets.sky_clouds_texture().is_some() {
+                assets.clear_sky_clouds();
+            }
+            self.uploaded_clouds.clear();
+            return;
+        }
+        if self.uploaded_clouds == c_key && assets.sky_clouds_texture().is_some() {
+            return;
+        }
+        if !self.clouds_cache.contains_key(&c_key) {
+            let decoded = Self::resolve_sky_ntex_path(&self.game_dir, &self.pending_clouds)
+                .and_then(|p| {
+                    textures::decode_ntex_file_srgb_to_linear_rgba8(
+                        &p,
+                        textures::MAX_SCENE_TEXTURE_SIDE,
+                    )
+                });
+            self.clouds_cache.insert(c_key.clone(), decoded);
+        }
+        if let Some(Some(tex)) = self.clouds_cache.get(&c_key) {
+            if assets.set_sky_clouds_rgba8(tex.width, tex.height, tex.rgba8.clone()) {
+                self.uploaded_clouds = c_key;
+            }
+        } else {
+            assets.clear_sky_clouds();
+            self.uploaded_clouds.clear();
+        }
     }
 }
 
@@ -285,6 +415,13 @@ pub fn apply_post_settings(shell: &Shell, env: &mut SceneEnvironment) {
     env.film_grain = 0.0;
     env.motion_blur_strength = 0.0;
     env.tonemap_mode = DisplayTonemap::AgxPunchy;
+    env.ppe_color_base = Vec3::splat(0.5);
+    env.ppe_gray = 0.0;
+    env.ppe_color_gray = Vec3::new(0.333, 0.333, 0.333);
+    env.ppe_color_add = Vec3::ZERO;
+    env.ppe_duality = [0.0, 0.0];
+    env.ppe_noise = [0.0, 1.0, 30.0];
+    env.ppe_blur = 0.0;
 }
 
 #[cfg(test)]
