@@ -29,18 +29,22 @@
   8. particles;
   9. tools.
 
-  As of 25 November 2026, all nine stages (1 to 9) of the Bevy port and all five post-port game
-  and polish stages (*Call of Pripyat*, *Clear Sky*, *Shadow of Chernobyl*, *Anomaly* and physics
-  / world polish) are in place: the game shell, levels and Solari path tracing, skinned models and
-  Avian physics with `gamemtl.xr` friction, bounce, impact sounds/marks, breakable joints,
-  `O_BRKBL` shattering glass panes and `CPHDestroyable` crates, the player, weapons, custom
-  `wallmark.wesl` static/dynamic decals, `level.hom` view occlusion and `level.som` 3D sound
-  occlusion with reverb, LuaJIT scripting across all three trilogy games and Anomaly, persistent
-  A-Life across level changers, SavedGame v2 serialization, online NPC and monster AI, anomalies,
-  detectors, bolts, hand and launched grenades, technician upgrades, the games' UI, videos, GPU
-  compute / CPU fallback particles, and Stage 9's developer console, `ShowTexture` viewer,
-  unattended `noolith.Test` runner, `LoadTimes` and WGSL GPU texture enhancing. Full end-to-end
-  in-game playthrough testing across the trilogy and Anomaly comes next.
+  As of 28 November 2026, all nine front-end stages (1 to 9) and all five post-port game and
+  polish stages (*Call of Pripyat*, *Clear Sky*, *Shadow of Chernobyl*, *Anomaly* and physics /
+  world polish) run natively on the **Monorok Engine** (`Rust/noolith-monorok`, zero crates.io
+  dependencies): the game shell, levels and Vulkan 1.3 ray-traced lighting (`gHiResPbrArray`
+  `512x512` hardware-wrap textures, dual `sky2` weather cubemaps + scrolling clouds, 4-channel
+  terrain splatting + triplanar cliffs, SVGF-safe `*_bump` + `*_bump#` normal maps, and `48`
+  deterministic punctual lamps), zero-readback GPU compute skeletal skinning (`csSkinVerticesBatch`)
+  and `JoltWorld` physics with `gamemtl.xr` friction/bounce/impacts, breakable joints, `O_BRKBL`
+  shattering glass panes and `CPHDestroyable` crates, the player (`CharacterVirtual`), weapons,
+  static/dynamic wallmarks, `level.hom` view occlusion and `level.som` 3D sound occlusion with FDN
+  reverb, LuaJIT scripting across all three trilogy games and Anomaly, persistent A-Life across
+  level changers, `SavedGame` v2 serialization, online NPC and monster AI, anomalies, GPU `.ppe`
+  post-process curves, detectors, bolts, hand and launched grenades, technician upgrades, the
+  games' `1024x1024`-atlas UI (with rotated/quarter-turned/additive sprites and `.ogm` videos),
+  multi-threaded particles, and Stage 9's developer console, `ShowTexture` viewer, unattended
+  `noolith.Test` runner and `--benchmark` profiler.
 
 ## What the Unreal version had (to 19 November 2026)
 

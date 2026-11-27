@@ -5,29 +5,53 @@ current: move items to **Fixed** as they're done, and add new ones as they're fo
 
 ## Contents
 
+- [Review of 26–28 November 2026: the Monorok front end](#review-of-2628-november-2026-the-monorok-front-end)
 - [Review of 22 November 2026: the Rust and Bevy code](#review-of-22-november-2026-the-rust-and-bevy-code)
-  - [Open](#open)
   - [Fixed during the Bevy port](#fixed-during-the-bevy-port)
 - [Review of 6 November 2026: the Unreal version](#review-of-6-november-2026-the-unreal-version)
+
+## Review of 26–28 November 2026: the Monorok front end
+
+**Scope.** `Rust/noolith-monorok` (`#![forbid(unsafe_code)]`) and its upstream integration in
+`OctoKeights/Monorok` (`1581657e`), replacing Bevy/Solari/Avian (`bevy-last` at `9b8f60b`).
+
+### Fixed
+
+- **UI crispness, ultrawide aspect ratio, and sprite rotation/turn/additive parity:**
+  - Moved 2D UI `.ntex` sprite sheets and bitmap fonts from `256x256` `gPbrAtlas` tiles onto
+    Monorok's dedicated `1024x1024`-per-tile `gUiHiResAtlas`, locked HUD/menu scaling to `16:9`
+    with corner anchoring on ultrawide displays, chord-clipped CoP's circular radar map,
+    honoured Enhanced Edition `ng_use="1"` / `ng_ratio` `4x` UI texture descriptor scaling
+    without inflating `1024x768` control sizes, and wired GPU per-quad `rotation_rad`,
+    clockwise `uv_turn` (`0..3`), and `additive` blending in `ui_msdf_composite.slang` +
+    `game_ui.rs`.
+- **Dual-cubemap `sky2` weather skyboxes, `512x512` `2D_ARRAY` materials, `.ppe` curves, and `48`-lamp lighting:**
+  - Added `TextureKind::Cube` `.ntex` decoding (`BC1`–`BC7`, `RGBA8`, `BGRA8`, `G8`, `RGBA16F`)
+    reoriented from left-handed DirectX DDS faces into right-handed `6x1` strips (`gSkyCubemapStripA/B`)
+    plus scrolling `gSkyCloudsTex` clouds in `evalPhysicalSky`.
+  - Added `156`-layer `512x512` hardware-wrap mipmapped `gHiResPbrArray` (`VK_IMAGE_VIEW_TYPE_2D_ARRAY`)
+    for terrain detail splats, repeating brick/concrete/wood surfaces, first-person hands/weapons,
+    and NPC outfits.
+  - Wired X-Ray's `.ppe` `color_base`, `color_gray` + `gray`, `color_add`, `duality_h/v`,
+    `noise_intensity/grain/fps`, and `blur` parameters directly into `csAaaaSvgfTemporalAndCinematicPost`,
+    and raised `ACTIVE_LIGHT_BUDGET` from `6` to `48` on Monorok's deterministic `<= 64` direct-light path.
+- **Level load times, spawn ground placement, GPU skeletal skinning, and parallel particles:**
+  - Pre-merged static level pieces (`merge_static_pieces`, `260` chunks) on the background loader
+    thread, bounded initial Lua warm-up, guarded zero `[0, 0, 0]` `level_changer` arrivals (fixing
+    inverted underground spawn on `jupiter`), swept `LevelPlayer` initial ground placement across
+    full level height, offloaded skeletal skinning to `csSkinVerticesBatch` (`register_gpu_skin_stream`
+    + `update_gpu_skin_bones`), and parallelized multi-emitter `ParticlePlayer` stepping across `20`
+    `256`-quad deformable pool slots.
 
 ## Review of 22 November 2026: the Rust and Bevy code
 
 **Scope.** The Rust code in `Rust/`, with the closest reading given to the Bevy front end
-(`noolith-bevy`) and the core code added for it in stages 4 to 6: people and their health,
-bullets, anomalies, the scripts' sounds and effects, sound, runtime models and physics. The
-rest of the core was scanned for common hazards rather than read line by line; it is ported
-from the C++ and checked against it on the games' own files (`Rust/parity.sh`), which catches
-most of what a review would. The C++ reference in `Converter/` was not reviewed: it gets fixes
-only.
-
-### Open
-
-#### Performance
-
-- **Under `--raster`, Zaton's remaining frame time** is to be re-measured on hardware now that
-  `O_HLAMP` hanging lamps fade by distance and share the 8-lamp shadow cap, `SolariPlugins` is
-  left out under `--raster`, sky and IBL compute run only when the sky changes, skinned models
-  skip ray-tracing BLASes, and terrain skips unused triplanar and bump taps.
+(`noolith-bevy`, now preserved on `bevy-last`) and the core code added for it in stages 4 to 6:
+people and their health, bullets, anomalies, the scripts' sounds and effects, sound, runtime
+models and physics. The rest of the core was scanned for common hazards rather than read line by
+line; it is ported from the C++ and checked against it on the games' own files (`Rust/parity.sh`),
+which catches most of what a review would. The C++ reference in `Converter/` was not reviewed: it
+gets fixes only.
 
 ### Fixed during the Bevy port
 

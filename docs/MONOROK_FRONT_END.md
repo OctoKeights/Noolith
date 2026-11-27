@@ -14,8 +14,7 @@ the entire Noolith repository **zero crates.io dependencies**.
   - Never commit to `bevy-last` or `unreal-last`.
 - **Unified workspace:** because Monorok has zero crates.io dependencies, `Rust/noolith-monorok`
   is a member of the single `Rust/Cargo.toml` workspace alongside `noolith-data`,
-  `noolith-script`, `noolith-game`, `noolith-converter`, `noolith-script-harness` and
-  `noolith-parity`.
+  `noolith-script`, `noolith-game`, `noolith-converter` and `noolith-parity`.
 
 ## Rules of the port
 
@@ -52,66 +51,61 @@ the entire Noolith repository **zero crates.io dependencies**.
 | `menu.rs`, `game_menu.rs`, `loading.rs` | `NoolithMenuGameMode`, `NoolithLevelMenu`, `NoolithLoadingScreen` | Launcher (`Play`, `Install`, `Settings`, `Quit`), in-level settings overlay, background `LevelScene` loader & fade-in |
 | `console.rs` | `NoolithDebugHUD`, `NoolithTestBootstrap`, `console.rs` | Interactive `` ` `` console, `ArrowUp`/`ArrowDown` history, Tab completion, `noolith.*` commands/settings, `ShownTexture` preview |
 | `test_run.rs`, `benchmark.rs` | `test_run.rs`, `benchmark.rs` | `--screenshot`, `noolith.Shot`, unattended `noolith.Test` level sequences, `--benchmark` frame timing |
-| `textures.rs`, `materials.rs` | `NoolithTextureLoader`, `NoolithMaterialBuilder` | `.ntex` -> linear/sRGB `RGBA8` mip-seek decode (`1,008`-tile budget), `*_bump` + `*_bump#` normal maps, 4-layer terrain splats + triplanar cliffs, `RuntimeMaterialDesc` optical lobes |
-| `scene.rs`, `level.rs` | `NoolithLevelActor`, `NoolithMeshLoader` | `.nmesh` static/skinned/collision parsing, `ActiveLevel` entities, `HomRasterizer` (`level.hom`) view occlusion |
+| `textures.rs`, `materials.rs` | `NoolithTextureLoader`, `NoolithMaterialBuilder` | `.ntex` -> linear/sRGB `RGBA8` mip-seek decode (`1,008`-tile `256x256` `gPbrAtlas` + `156`-layer `512x512` hardware-wrap `gHiResPbrArray`), `TextureKind::Cube` right-handed `6x1` sky cubemap strips, `*_bump` + `*_bump#` normal maps, 4-layer terrain splats + triplanar cliffs, `RuntimeMaterialDesc` optical lobes |
+| `scene.rs`, `level.rs` | `NoolithLevelActor`, `NoolithMeshLoader` | `.nmesh` static/skinned/collision parsing, worker-thread `merge_static_pieces` (`260` static chunks), `ActiveLevel` entities, `HomRasterizer` (`level.hom`) view occlusion |
 | `grass.rs` | `NoolithGrass` | Pre-allocated deformable `level.details` pools (`warm_up` + worker-thread 16 m block streaming with zero `topology_generation` churn) |
-| `lamps.rs`, `torch.rs` | `NoolithLamp`, `NoolithTorch` | Ray-traced `PointLight` & `SpotLight` spawning, irradiance-sorted `ACTIVE_LIGHT_BUDGET = 6`, head-mounted player `[torch_definition]` |
-| `environment.rs` | `NoolithEnvironment`, `sky.rs`, `fog.rs`, `exposure.rs` | Weather & day-night cycle mapped onto `SceneEnvironment` sun, sky intensity, volumetric fog, `AgxNeutral` tonemap & manual `EV100` |
-| `models.rs` | `NoolithSkeletal`, `models.rs` | Async `RuntimeModels` loader, `Animator` skeletal poses, budgeted CPU skinning into deformable `BLAS` meshes, hidden-addon culling |
+| `lamps.rs`, `torch.rs` | `NoolithLamp`, `NoolithTorch` | Ray-traced `PointLight` & `SpotLight` spawning, irradiance-sorted `ACTIVE_LIGHT_BUDGET = 48` (deterministic `<= 64` direct-light path), head-mounted player `[torch_definition]` |
+| `environment.rs` | `NoolithEnvironment`, `sky.rs`, `fog.rs`, `exposure.rs` | Weather & day-night cycle mapped onto `SceneEnvironment` sun, dual `sky2` cubemaps (`gSkyCubemapStripA/B`) + scrolling `clouds2` dome (`gSkyCloudsTex`), fog, `AgxPunchy` tonemap & manual `EV100` |
+| `models.rs` | `NoolithSkeletal`, `models.rs` | Async `RuntimeModels` loader, `Animator` skeletal poses, zero-readback GPU compute skinning (`csSkinVerticesBatch`) + inline `BLAS` refits (`MAX_BLAS_REFITS_PER_FRAME = 96`), hidden-addon culling |
 | `physics.rs` | `NoolithPhysics`, `physics.rs` | `JoltWorld` static `TriMesh` cells, multi-body `Shell` ragdolls/doors/hanging lamps, breakable joints, `O_BRKBL` panes, `CPHDestroyable` crates |
-| `player.rs` | `NoolithCharacter`, `player.rs` | `CharacterVirtual` first-person movement, crouch overhead probe, stair step-up, crate pushing, wading, fly/noclip, `.anm` camera effectors |
+| `player.rs` | `NoolithCharacter`, `player.rs` | `CharacterVirtual` first-person movement, full-height ground placement sweep, crouch overhead probe, stair step-up, crate pushing, wading, fly/noclip, `.anm` camera effectors |
 | `sound.rs` | `NoolithSound`, `sound.rs` | `.ogg` Vorbis decode -> 48 kHz mono PCM, `level.som` occlusion, `senvironment.xr` / raycast `ReverbZone3D`, footsteps, `level.snd_static`, weather ambient |
-| `scripts.rs`, `script_effects.rs` | `NoolithScripting`, `NoolithScriptEffects` | LuaJIT `Engine` + `GameHost`, `all.spawn` A-Life, cross-level `LevelChange`, `SoundBoard`, `ParticleBoard`, `.ppe` post-effectors |
+| `scripts.rs`, `script_effects.rs` | `NoolithScripting`, `NoolithScriptEffects` | LuaJIT `Engine` + `GameHost`, `all.spawn` A-Life, cross-level `LevelChange`, `SoundBoard`, `ParticleBoard`, GPU `.ppe` post-effectors (`color_base`, `color_gray` + `gray`, `color_add`, `duality_h/v`, `noise_*`, `blur`) |
 | `game.rs`, `hands.rs` | `UNoolithGameUiSubsystem::UpdateActor`, `NoolithPlayerHud` | `PlayerGame` actor stamina/condition/weapons, `[actor_hud]` arms + weapon + left-hand detector, muzzle & detector lights |
 | `items.rs`, `people.rs`, `bullets.rs`, `anomalies.rs` | `NoolithItems`, `NoolithCombat`, `NoolithAnomalies` | Lying world items & raycast pickup, online A-Life creatures & ragdoll corpses, ballistic `Flights`/bolts/grenades/wallmarks/tracers, anomalous zones & telekinesis |
-| `game_ui.rs` | `NoolithGameUi` | `1024x768` HUD, inventory, PDA, talk/trade/search/upgrade dialogs, `.ogm` `TheoraVideo`, analytical scissor clipping on `SpriteBatcher`, `SavedGame` v2 |
-| `particles.rs` | `NoolithParticles` | `particles.xr` `ParticlePlayer` simulation, `Surfaces` level collision ray-picks, camera/path-aligned `SpriteBatch` draws per `SpriteLook` |
+| `game_ui.rs` | `NoolithGameUi` | `1024x768` HUD (`1024x1024` `gUiHiResAtlas`, 16:9 ultrawide aspect lock & corner anchoring, chord-clipped circular CoP radar, arbitrary-angle rotated sprites, quarter-turned UVs, additive blending), inventory, PDA, talk/trade/search/upgrade dialogs, `.ogm` `TheoraVideo`, `SavedGame` v2 |
+| `particles.rs` | `NoolithParticles` | Multi-threaded `particles.xr` `ParticlePlayer` simulation, `Surfaces` level collision ray-picks, camera/path-aligned `SpriteBatch` draws across `20` pre-warmed `256`-quad deformable pool slots |
 
 ## Engine integration & remaining upstream roadmap
 
-`noolith-monorok` currently pins Monorok `aae2333`, which moved the core RHI, material, input, and
-audio capabilities upstream into `OctoKeights/Monorok`:
+`noolith-monorok` currently pins Monorok `1581657e`, with the RHI, ray-tracing, UI, skinning,
+sky, post-process, input, and audio capabilities integrated upstream in `OctoKeights/Monorok`:
 
-1. **Completed upstream in Monorok (`aae2333`):**
-   - **Zero-stall inline GPU ring updates (`monorok-rhi-vk`, `monorok`):** deformable `BLAS` refits
-     (`queue_deformable_blas_refit`) and dirty PBR/video `.ogm` atlas tile sub-uploads
-     (`queue_pbr_atlas_tile_update`) record directly into `VulkanAaaaPipeline`'s per-frame ring
-     command buffer using persistent host-visible upload + BDA scratch buffers (`0` per-frame
-     `vkAllocateMemory` / `vkQueueWaitIdle` stalls, `0` `topology_generation` rebuilds for `.ogm`
-     menu and tutorial videos).
-   - **Expanded `8192x8192` PBR/UI atlas & peak-memory teardown (`monorok`):** `WindowedPersistentGpuCache`
-     drops the previous `VulkanAaaaPipeline` before allocating its replacement, caps `tile_px` cleanly
-     within `8192x8192` (`32x32 = 1,024` `256x256` tiles -> `MAX_ATLAS_TEXTURES = 1_008`), and raises
-     `MAX_RING_INSTANCES` to `8,192`.
-   - **Per-mesh `VK_GEOMETRY_OPAQUE_BIT_KHR` & shadow ray masks (`monorok-rhi-vk`, `aaaa_pbr_gi_post.slang`):**
-     opaque geometries skip shader RayQuery alpha loops in hardware while masked foliage/fences
-     stay non-opaque, and `Renderable::cast_shadows` sets `VkAsInstanceKHR` visibility masks (`0x03`
-     vs `0x01`) so HUD weapons, wallmarks, particles, and lamp cages never cast self-occluding shadows.
-   - **4-channel terrain splatting & SVGF-safe normal mapping (`aaaa_pbr_gi_post.slang`, `materials.rs`):**
-     `evalTerrainSplatAlbedo` blends X-Ray's `R/G/B/A`-masked detail textures (`2 * gamma(base) * detail`)
-     with `pow(abs(nGeom), 6)` triplanar cliff projection, while `Surface` materials shade direct sun,
-     punctual lamps, GI, and reflections with reconstructed UV-tangent `*_bump` + `*_bump#` normal maps
-     (`nWorld`) while writing smooth geometric normals (`nGeom`) into the G-buffer and SHARC octants
-     for speckle-free SVGF denoising.
-   - **Complete 100-key physical `KeyCode`s & 5-button mouse (`monorok-input`, `monorok-platform`):**
-     Win32 scan/extended virtual-key translation (`KeyA`–`KeyZ`, `Digit0`–`Digit9`, `F1`–`F12`,
-     `Numpad*`, `Arrow*`, Left/Right `Shift`/`Ctrl`/`Alt`, punctuation, `WM_XBUTTONDOWN` `MOUSE4`/`MOUSE5`,
-     and `WM_KILLFOCUS` release), powering all X-Ray `DIK_*` bindings plus `ArrowUp`/`ArrowDown`
-     console command history.
-   - **Pre-buffered WASAPI & live spatial voice sync (`monorok-audio`, `monorok-platform`, `monorok`):**
-     `16,384`-sample lock-free ring with a `40 ms` initial pre-fill cushion, strict `<=` priority
-     guard against equal-priority voice thrashing, and per-frame `emitter.gain_db` + `attenuation` +
-     stolen-slot recovery in `LiveAudioBridge`.
-2. **Future upstream enhancements (`OctoKeights/Monorok`):**
-   - **Native `BC1`–`BC7` bindless `VkImage` mip chains & `sky2` cubemaps:** upload full `2K`–`4K`
-     `.ntex` block-compressed mip chains and dual-cubemap + scrolling cloud skyboxes directly to
-     bindless Vulkan descriptors without `256x256` `RGBA8` tile unpacking.
-   - **GPU skeletal bone-palette skinning & GPU compute particles:** bind `gpu_skinning.slang`
-     per-instance bone palettes so many stalkers share one static mesh, add per-vertex RGBA color
-     attributes, and hook `noolith_data::particles_gpu` into a Monorok compute pass.
-   - **Exact `.ppe` color-matrix / double-vision post-processing & >6-light ReSTIR DI:** add custom
-     post-process uniforms, hardware per-batch UI blend modes, upward sky-ray wetness gating, and
-     spatiotemporal ReSTIR DI reservoirs when `lightCount > 6`.
+1. **Completed upstream in Monorok (`1581657e`):**
+   - **Zero-stall inline GPU ring updates & GPU batch skinning (`monorok-rhi-vk`, `gpu_skinning.slang`):**
+     deformable `BLAS` refits (`queue_deformable_blas_refit`), dirty PBR/UI/HiRes3D texture updates,
+     and single-dispatch zero-readback GPU skeletal skinning (`csSkinVerticesBatch` writing directly
+     into `verts_buf` and `deform_gpu_pos_buf` from compact `4x4` bone palettes) record inline into
+     `VulkanAaaaPipeline`'s per-frame ring command buffer with zero `vkQueueWaitIdle` stalls.
+   - **Dedicated `1024x1024` UI atlas + rotated/turned/additive sprites (`ui_msdf_composite.slang`):**
+     `gUiHiResAtlas` keeps HUD/menu/font sheets razor-sharp at native texel density alongside
+     anti-aliased arbitrary-angle quad rotation (`rotation_rad`), exact `90/180/270` clockwise UV
+     quarter turns (`uv_turn`), and additive UI blending (`hud\add-alpha`).
+   - **Dedicated `512x512` hardware-wrap `gHiResPbrArray` & `8192x8192` `gPbrAtlas`:**
+     `160` mipmapped `512x512` `VK_IMAGE_VIEW_TYPE_2D_ARRAY` layers (`VK_SAMPLER_ADDRESS_MODE_REPEAT`,
+     5 mip levels) render terrain detail splats, repeating brick/concrete/wood walls, first-person
+     weapons/hands, and NPC outfits at `4x` texel density with zero cross-tile seam bleeding,
+     backed by `1,024` `256x256` tiles in `gPbrAtlas` and `MAX_RING_INSTANCES = 8,192`.
+   - **Dual-cubemap `sky2` weather dome, `48`-lamp deterministic lighting, & `.ppe` curves (`aaaa_pbr_gi_post.slang`):**
+     `evalPhysicalSky` blends rotated `gSkyCubemapStripA` / `gSkyCubemapStripB` cubemap strips and
+     scrolling `gSkyCloudsTex` clouds across primary rays, glass/water reflections, ReSTIR GI, and
+     horizon fog; direct lighting evaluates up to `64` range-culled punctual lights deterministically
+     per pixel (`ACTIVE_LIGHT_BUDGET = 48` + torch/anomalies); and `csAaaaSvgfTemporalAndCinematicPost`
+     evaluates X-Ray's `.ppe` `color_base * 2`, `color_gray` + `gray`, `color_add`, `duality_h/v`,
+     animated `noise_intensity/grain/fps`, and spatial `blur` curves.
+   - **4-channel terrain splatting, SVGF-safe normal mapping, & `VK_GEOMETRY_OPAQUE_BIT_KHR`:**
+     `evalTerrainSplatAlbedo` blends `R/G/B/A`-masked detail layers (`2 * gamma(base) * detail`) with
+     `pow(abs(nGeom), 6)` triplanar cliffs; `Surface` materials shade with reconstructed `*_bump` +
+     `*_bump#` tangent normals while keeping smooth `nGeom` in the G-buffer for speckle-free SVGF;
+     and `VkAsInstanceKHR` visibility masks (`0x03` vs `0x01`) prevent HUD/lamp-cage self-shadowing.
+   - **Complete 100-key physical `KeyCode`s, 5-button mouse, & pre-buffered WASAPI audio:**
+     full Win32 scan/extended VK translation (`DIK_*` + console history) and `16,384`-sample lock-free
+     WASAPI ring with live spatial `gain_db` / `attenuation` / stolen-voice recovery.
+2. **Optional future upstream enhancements (`OctoKeights/Monorok`):**
+   - **Native `BC1`–`BC7` `2K`–`4K` bindless mip streaming:** stream block-compressed `.ntex` mip
+     chains directly into bindless `VK_FORMAT_BC*_UNORM_BLOCK` descriptors without CPU `RGBA8` unpack.
+   - **GPU compute particle simulation:** hook `noolith_data::particles_gpu` directly into a Monorok
+     compute pass for 50k+ GPU-driven particle sprites with per-vertex RGBA color attributes.
    - **Linux windowing & headless `lavapipe` Vulkan readback:** add X11/Wayland + off-screen Vulkan
      screenshot capture on Ubuntu CI without `Win32Window`.
 
