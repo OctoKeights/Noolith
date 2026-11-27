@@ -258,14 +258,21 @@ impl LevelEnvironment {
     }
 }
 
-/// Applies Noolith camera, exposure, bloom, contrast, saturation, and tonemap
-/// settings to `env` (shared between games with and without weather configs).
+/// Applies Noolith exposure, bloom, contrast, saturation, and tonemap settings
+/// to `env` (shared between games with and without weather configs).
+///
+/// Camera vertical FOV (`env.fov_y_degrees`) is intentionally NOT touched here:
+/// [`crate::player::LevelPlayer::sync_camera`] converts X-Ray's 4:3 horizontal
+/// `noolith.FOV` (and any active weapon ADS/scope zoom or `.anm` camera
+/// effector) into aspect-correct vertical FOV every frame.
 pub fn apply_post_settings(shell: &Shell, env: &mut SceneEnvironment) {
-    env.fov_y_degrees = shell.settings.get("noolith.FOV").clamp(45.0, 120.0);
     // Keep manual `EV100` active: Monorok's luminance-histogram auto-exposure
     // (`targetEv = avgLog + 1.45`) boosts dim S.T.A.L.K.E.R. bunkers/shade by
     // up to 4x and blows out lamps, windows, and skies.
     env.auto_exposure = false;
+    // Disable sub-pixel primary-ray Halton jitter so thin wires, window frames,
+    // and alpha-cutout foliage stay rock-steady without 1-px temporal crawl.
+    env.enable_taa_jitter = false;
     // In `noolith.Exposure`, positive stops brighten the picture (lower EV100).
     env.exposure_ev100 = EV100 - shell.settings.get("noolith.Exposure");
     env.bloom_intensity = (shell.settings.get("noolith.Bloom") * 0.35).clamp(0.0, 0.25);
@@ -319,11 +326,17 @@ mod tests {
     #[test]
     fn post_settings_apply_punchy_tonemap_contrast_and_vibrance() {
         let shell = Shell::new(None, std::path::PathBuf::from("/tmp/noolith_env"));
-        let mut env = SceneEnvironment::default();
+        let mut env = SceneEnvironment {
+            fov_y_degrees: 54.8,
+            ..SceneEnvironment::default()
+        };
         apply_post_settings(&shell, &mut env);
         assert_eq!(env.tonemap_mode, DisplayTonemap::AgxPunchy);
         assert!(env.contrast > 1.0 && env.contrast <= 2.0);
         assert!(env.saturation > 1.0 && env.saturation <= 2.5);
         assert!(!env.auto_exposure);
+        assert!(!env.enable_taa_jitter);
+        // Must preserve vertical FOV computed by `LevelPlayer::sync_camera`!
+        assert!((env.fov_y_degrees - 54.8).abs() < 1e-4);
     }
 }

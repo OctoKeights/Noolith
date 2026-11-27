@@ -334,6 +334,11 @@ impl PeopleState {
                 }
             }
         }
+        crate::log_info!(
+            "Noolith: spawned {} initial online A-Life creatures ({} meshes in store)",
+            self.online.len(),
+            ctx.assets.mesh_count()
+        );
     }
 
     #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
@@ -714,7 +719,7 @@ impl PeopleState {
             // `topology_generation` GPU pipeline build instead of rebuilding per NPC.
             if !self.waiting.is_empty()
                 && !runtime_models.has_pending_reads()
-                && (self.quiet_frames >= 45 || self.waiting.len() >= 64)
+                && (self.quiet_frames >= 12 || self.waiting.len() >= 64)
             {
                 self.quiet_frames = 0;
                 let eye = ctx.environment.camera_eye;

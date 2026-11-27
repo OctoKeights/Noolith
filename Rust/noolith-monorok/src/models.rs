@@ -177,18 +177,18 @@ pub struct SkinnedPart {
     pub skin: Option<Arc<Skin>>,
 }
 
-/// Hard ceiling on `EngineAssetStore` meshes leaving headroom above `260`
+/// Hard ceiling on `EngineAssetStore` meshes leaving generous headroom above
 /// static world chunks + placed physics props for HUD weapons and online NPCs.
-pub const MAX_STORE_MESHES: usize = 520;
+pub const MAX_STORE_MESHES: usize = 4_096;
 
 /// Mesh slots reserved at the top of [`MAX_STORE_MESHES`] exclusively for the
 /// player's first-person `[actor_hud]` hands, active weapon, and detector.
-pub const RESERVED_HUD_MESHES: usize = 16;
+pub const RESERVED_HUD_MESHES: usize = 64;
 
 /// Global per-frame ceiling on CPU skeletal skinning + inline deformable `BLAS`
 /// refits across NPCs, idle hands, and physics shells (`queue_deformable_blas_refit`
 /// records into the frame's async ring command buffer with zero GPU stalls).
-const MAX_BLAS_REFITS_PER_FRAME: usize = 12;
+const MAX_BLAS_REFITS_PER_FRAME: usize = 24;
 static FRAME_SKIN_PARTS_USED: std::sync::atomic::AtomicUsize =
     std::sync::atomic::AtomicUsize::new(0);
 

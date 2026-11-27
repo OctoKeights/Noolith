@@ -1418,6 +1418,10 @@ impl MonorokGame for NoolithApp {
                             ctx,
                         );
                     }
+                    spawned.physics.sync_scripted(0.0, sc, ctx);
+                    spawned
+                        .physics
+                        .sync_visuals(self.shell.settings.is_on("noolith.ShowProps"), ctx);
                     spawned.people.warm_up_initial(
                         &cur_choice.game_dir,
                         &self.shell,
@@ -1610,6 +1614,8 @@ impl MonorokGame for NoolithApp {
                 if maybe_lc.is_some() {
                     triggered_level_change = maybe_lc;
                 }
+                lvl.physics
+                    .sync_scripted(if paused { 0.0 } else { frame_dt }, sc, ctx);
             }
 
             // Step actor condition, weapon firing/recoil/zoom, items, bullets, anomalies, people, hands.

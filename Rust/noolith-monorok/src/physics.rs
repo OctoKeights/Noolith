@@ -21,12 +21,12 @@ use monorok::physics::{
 use noolith_data::game::combat::{Hit, HitType};
 use noolith_data::game_materials::GameMaterialLibrary;
 use noolith_data::level::LevelLight;
-use noolith_game::animation::{Key, Skeleton};
+use noolith_game::animation::{AnimSet, Animator, Key, Skeleton};
 use noolith_game::lamps::{Lamp, LampSettings};
 use noolith_game::physics::{
     AxisMotion, BodyShape, DestroyableConfig, HangingLampState, PhysicsLibrary, Shell, ShellJoint,
     ShellSettings, bind_pose, breaking_effects, collision_impact, lamp as lamp_flags,
-    material_physics, material_physics_at, relative,
+    material_physics, material_physics_at, posed, relative,
 };
 use noolith_game::spawn::BreakableSpawn;
 
@@ -34,6 +34,7 @@ use crate::lamps::LevelLamp;
 use crate::materials::DrawSettings;
 use crate::models::{self, RuntimeModel, RuntimeModels, SkinnedPart, bone_transform};
 use crate::scene::{Look, PhysicModel, PlacedPhysic, Skin, StaticColliderShape};
+use crate::scripts::Scripts;
 use crate::space;
 
 /// Collision layer bit for static world geometry and blocking prop boxes.
@@ -181,6 +182,52 @@ struct DebrisEntry {
     entities: Vec<Entity>,
 }
 
+/// Hinged or sliding leaf body of a scripted door (`ph_door`).
+#[derive(Clone, Debug)]
+struct DoorLeaf {
+    body: BodyHandle,
+    joint: ShellJoint,
+    parent_bind: Key,
+    child_bind: Key,
+}
+
+/// Animated skeleton + colliders of a scripted physics prop (`bind_door_labx8`, `ph_button`).
+struct AnimatedPhysic {
+    skeleton: Arc<Skeleton>,
+    sets: Vec<Arc<AnimSet>>,
+    animator: Animator,
+    bodies: Vec<(usize, BodyHandle)>,
+    child_bones: Vec<(usize, usize)>,
+    stay_bones: Vec<usize>,
+    last_cycle: String,
+}
+
+/// Links a spawned `PlacedPhysic` prop to its online `WorldObjectState` in `noolith-script`.
+struct ScriptedPhysicEntry {
+    xray_pos: [f32; 3],
+    root_transform: Transform,
+    root_body: Option<BodyHandle>,
+    rigid_entities: Vec<(Entity, Transform)>,
+    matched_id: Option<u16>,
+    door_leaf: Option<DoorLeaf>,
+    animated: Option<AnimatedPhysic>,
+    skinned_index: Option<usize>,
+    lamp_lights: Vec<Entity>,
+    lamp_on: bool,
+    breakable_shell: bool,
+    broken: bool,
+    break_blocked: bool,
+    state_synced: bool,
+}
+
+struct PendingWorldDamage {
+    prop_index: usize,
+    damage: f32,
+    direction: [f32; 3],
+    who_id: u16,
+    broken_now: bool,
+}
+
 /// Identifiers returned when spawning one [`PlacedPhysic`] prop or lying item.
 #[derive(Clone, Debug, Default)]
 pub struct SpawnedPhysicProp {
@@ -203,6 +250,9 @@ pub struct LevelPhysics {
     skinned_shells: Vec<SkinnedShellVisual>,
     breakable_joints: Vec<BreakableJointEntry>,
     damageables: Vec<DamageablePropEntry>,
+    scripted: Vec<ScriptedPhysicEntry>,
+    scripted_of_prop: HashMap<usize, usize>,
+    pending_world_damage: Vec<PendingWorldDamage>,
     debris: Vec<DebrisEntry>,
     expired_entities: Vec<Entity>,
     debris_library: Option<Option<Arc<PhysicsLibrary>>>,
@@ -235,6 +285,9 @@ impl LevelPhysics {
             skinned_shells: Vec::new(),
             breakable_joints: Vec::new(),
             damageables: Vec::new(),
+            scripted: Vec::new(),
+            scripted_of_prop: HashMap::new(),
+            pending_world_damage: Vec::new(),
             debris: Vec::new(),
             expired_entities: Vec::new(),
             debris_library: None,
@@ -742,8 +795,11 @@ impl LevelPhysics {
                     rotation: b.orientation,
                     scale: Vec3::ONE,
                 });
-        let rigid_single_body =
-            shell.bodies.len() == 1 && object.pose.is_none() && shell.joints.is_empty();
+        let rigid_single_body = shell.bodies.len() == 1
+            && object.pose.is_none()
+            && shell.joints.is_empty()
+            && model.sets.is_empty();
+        let mut rigid_entities_for_script = Vec::new();
         let mut parts = Vec::with_capacity(if rigid_single_body {
             0
         } else {
@@ -787,6 +843,7 @@ impl LevelPhysics {
                         local_offset,
                     });
                 }
+                rigid_entities_for_script.push((ent, local_offset));
                 render_entities.push(ent);
             }
         } else {
@@ -919,6 +976,67 @@ impl LevelPhysics {
             destroyable: model.destroyable.clone(),
             lamp_damageable,
         });
+
+        let door_leaf = shell
+            .joints
+            .iter()
+            .find(|j| shell.bodies[j.parent].fixed && !shell.bodies[j.body].fixed)
+            .map(|j| DoorLeaf {
+                body: bodies[j.body],
+                joint: j.clone(),
+                parent_bind: bind[shell.bodies[j.parent].bone],
+                child_bind: bind[shell.bodies[j.body].bone],
+            });
+        let animated = (!model.sets.is_empty()).then(|| {
+            let sk_arc = Arc::new(skeleton.clone());
+            let animator = Animator::new(sk_arc.clone(), model.sets.clone());
+            let body_pairs: Vec<(usize, BodyHandle)> = shell
+                .bodies
+                .iter()
+                .enumerate()
+                .map(|(idx, b)| (b.bone, bodies[idx]))
+                .collect();
+            let mut child_bones = Vec::new();
+            let mut stay_bones = Vec::new();
+            for bone in 0..skeleton.len() {
+                match shell.body_of_bone[bone] {
+                    Some(b_idx) => {
+                        let body_bone = shell.bodies[b_idx].bone;
+                        if bone != body_bone {
+                            child_bones.push((bone, body_bone));
+                        }
+                    }
+                    None => stay_bones.push(bone),
+                }
+            }
+            AnimatedPhysic {
+                skeleton: sk_arc,
+                sets: model.sets.clone(),
+                animator,
+                bodies: body_pairs,
+                child_bones,
+                stay_bones,
+                last_cycle: String::new(),
+            }
+        });
+        let scripted_idx = self.scripted.len();
+        self.scripted.push(ScriptedPhysicEntry {
+            xray_pos: space::xray_position(object.transform.position),
+            root_transform: object.transform,
+            root_body: bodies.first().copied(),
+            rigid_entities: rigid_entities_for_script,
+            matched_id: None,
+            door_leaf,
+            animated,
+            skinned_index,
+            lamp_lights: light_entities.clone(),
+            lamp_on: true,
+            breakable_shell: shell.is_breakable(),
+            broken: false,
+            break_blocked: false,
+            state_synced: false,
+        });
+        self.scripted_of_prop.insert(prop_index, scripted_idx);
 
         SpawnedPhysicProp {
             bodies,
@@ -1089,6 +1207,29 @@ impl LevelPhysics {
             lamp_damageable,
         });
 
+        let rigid_entities = render_entities
+            .iter()
+            .map(|&e| (e, local_mesh_offset))
+            .collect();
+        let scripted_idx = self.scripted.len();
+        self.scripted.push(ScriptedPhysicEntry {
+            xray_pos: space::xray_position(object.transform.position),
+            root_transform: object.transform,
+            root_body: Some(handle),
+            rigid_entities,
+            matched_id: None,
+            door_leaf: None,
+            animated: None,
+            skinned_index: None,
+            lamp_lights: light_entities.clone(),
+            lamp_on: true,
+            breakable_shell: false,
+            broken: false,
+            break_blocked: false,
+            state_synced: false,
+        });
+        self.scripted_of_prop.insert(prop_index, scripted_idx);
+
         SpawnedPhysicProp {
             bodies: vec![handle],
             render_entities,
@@ -1208,17 +1349,15 @@ impl LevelPhysics {
                 HitType::Strike | HitType::Wound | HitType::Wound2 | HitType::PhysicStrike => {
                     dest.strike_immunity
                 }
-                _ => 0.0,
+                _ => 0.1,
             };
             damage *= scale;
         } else if let Some(brk) = entry.breakable {
-            damage *= brk.config.immunity_factor;
-            if damage < brk.config.hit_break_threshold
-                && !matches!(
-                    hit.hit.kind,
-                    HitType::Explosion | HitType::Strike | HitType::Wound
-                )
-            {
+            if matches!(hit.hit.kind, HitType::Explosion | HitType::Strike) {
+                damage = entry.health.max(1.0);
+            } else if hit.hit.power >= brk.config.hit_break_threshold {
+                damage = hit.hit.power * brk.config.immunity_factor.max(0.1);
+            } else {
                 return;
             }
         }
@@ -1226,7 +1365,23 @@ impl LevelPhysics {
             return;
         }
         entry.health -= damage;
-        if entry.health > 0.0 {
+        let broken_now = entry.health <= 0.0;
+        let who_id = u16::try_from(hit.hit.who).unwrap_or(0xFFFF);
+        self.pending_world_damage.push(PendingWorldDamage {
+            prop_index: prop_idx,
+            damage,
+            direction: hit.hit.direction,
+            who_id,
+            broken_now,
+        });
+        if broken_now
+            && entry.lamp_damageable
+            && let Some(&sp_idx) = self.scripted_of_prop.get(&prop_idx)
+            && let Some(sp) = self.scripted.get_mut(sp_idx)
+        {
+            sp.lamp_on = false;
+        }
+        if !broken_now {
             return;
         }
         entry.destroyed = true;
@@ -1260,7 +1415,36 @@ impl LevelPhysics {
         let bodies_to_clear = entry.bodies.clone();
         let ents_to_clear = entry.render_entities.clone();
         let lights_to_clear = entry.light_entities.clone();
+        let breakable_opt = entry.breakable;
         let destroyable = entry.destroyable.clone();
+
+        if let Some(brk) = breakable_opt
+            && bodies_to_clear.len() > 1
+        {
+            // Multi-shard `O_BRKBL` window pane: release shards dynamically so glass
+            // fragments scatter and fall before despawning after `remove_time`!
+            let push_dir = space::xray_direction(hit.hit.direction).normalize_or_zero();
+            for (idx, &b_handle) in bodies_to_clear.iter().enumerate() {
+                if let Some(b) = self.jolt.body_mut(b_handle) {
+                    let radial = (b.position - hit.point).normalize_or_zero();
+                    let spin_sign = if idx % 2 == 0 { 1.0 } else { -1.0 };
+                    b.inv_mass = 1.0 / 1.2;
+                    b.sleeping = false;
+                    b.velocity = push_dir * 2.2 + radial * 1.4 + Vec3::Y * 0.4;
+                    b.angular_velocity = Vec3::new(1.8 * spin_sign, 0.9, -1.5 * spin_sign);
+                }
+            }
+            for e in lights_to_clear {
+                ctx.world.despawn(e);
+            }
+            self.debris.push(DebrisEntry {
+                remaining_s: brk.config.remove_time.max(1.5),
+                bodies: bodies_to_clear,
+                entities: ents_to_clear,
+            });
+            self.jolt.rebuild_broadphase();
+            return;
+        }
 
         let root_tf = bodies_to_clear
             .first()
@@ -1402,8 +1586,17 @@ impl LevelPhysics {
 
         // 2. Breakable joint separation / torque checks.
         let mut snapped_children = Vec::new();
+        let mut newly_broken_props = Vec::new();
         for j in &mut self.breakable_joints {
             if j.snapped {
+                continue;
+            }
+            if self
+                .scripted_of_prop
+                .get(&j.prop_index)
+                .and_then(|&si| self.scripted.get(si))
+                .is_some_and(|sp| sp.break_blocked)
+            {
                 continue;
             }
             let (Some(pa), Some(cb)) = (self.jolt.body(j.parent), self.jolt.body(j.child)) else {
@@ -1418,9 +1611,18 @@ impl LevelPhysics {
             let over_torque = j.break_torque.is_some_and(|lim| est_torque > lim);
             if over_force || over_torque {
                 j.snapped = true;
+                newly_broken_props.push(j.prop_index);
                 if j.remove_child {
                     snapped_children.push((j.child, j.prop_index, j.child_body_index));
                 }
+            }
+        }
+        for prop_idx in newly_broken_props {
+            if let Some(&si) = self.scripted_of_prop.get(&prop_idx)
+                && let Some(sp) = self.scripted.get_mut(si)
+            {
+                sp.broken = true;
+                sp.state_synced = false;
             }
         }
         for (child_handle, prop_idx, child_b_idx) in snapped_children {
@@ -1458,6 +1660,241 @@ impl LevelPhysics {
                 }
                 self.expired_entities.extend(ents);
             }
+        }
+    }
+
+    /// Synchronizes scripted doors (`ph_door`), Lab X8 animated doors
+    /// (`bind_door_labx8`), buttons (`ph_button`), hanging lamps (`hanging_lamp`),
+    /// breakable joint locks, and prop damage events with `WorldObjectState`.
+    #[allow(clippy::too_many_lines)]
+    pub fn sync_scripted(&mut self, dt: f32, scripts: &Scripts, ctx: &mut EngineContext) {
+        let core = scripts.engine.core();
+        let syncs = core.world_prop_syncs();
+        if syncs.is_empty() && self.pending_world_damage.is_empty() {
+            return;
+        }
+        let by_id: HashMap<u16, usize> = syncs
+            .iter()
+            .enumerate()
+            .map(|(idx, s)| (s.id, idx))
+            .collect();
+
+        for sp in &mut self.scripted {
+            if sp.matched_id.is_none() {
+                let mut best: Option<(u16, f32)> = None;
+                for s in &syncs {
+                    let d2 = (s.position[0] - sp.xray_pos[0]).powi(2)
+                        + (s.position[1] - sp.xray_pos[1]).powi(2)
+                        + (s.position[2] - sp.xray_pos[2]).powi(2);
+                    if d2 <= 0.64 && best.is_none_or(|(_, b)| d2 < b) {
+                        best = Some((s.id, d2));
+                    }
+                }
+                sp.matched_id = Some(best.map_or(0xFFFF, |(id, _)| id));
+            }
+        }
+
+        for dmg in self.pending_world_damage.drain(..) {
+            if let Some(&si) = self.scripted_of_prop.get(&dmg.prop_index)
+                && let Some(id) = self
+                    .scripted
+                    .get(si)
+                    .and_then(|sp| sp.matched_id)
+                    .filter(|&id| id != 0xFFFF)
+            {
+                core.damage_world_object(id, dmg.damage, dmg.direction, dmg.who_id, dmg.broken_now);
+            }
+        }
+
+        if syncs.is_empty() {
+            return;
+        }
+
+        let twist_axis = space::direction([1.0, 0.0, 0.0]);
+        let tick = ctx.world.tick;
+        let mut moved_kinematic = false;
+
+        for sp in &mut self.scripted {
+            let Some(id) = sp.matched_id.filter(|&id| id != 0xFFFF) else {
+                continue;
+            };
+            let Some(&sync_idx) = by_id.get(&id) else {
+                continue;
+            };
+            let sync = &syncs[sync_idx];
+
+            sp.break_blocked = sync.break_blocked;
+            if !sp.state_synced {
+                core.set_world_physics_break_state(sync.id, sp.breakable_shell, sp.broken);
+                sp.state_synced = true;
+            }
+
+            if sp.lamp_on != sync.lamp_on {
+                sp.lamp_on = sync.lamp_on;
+                for &l_ent in &sp.lamp_lights {
+                    if let Some(ll) = ctx.world.get_custom_mut::<LevelLamp>(l_ent) {
+                        ll.switched_off = !sync.lamp_on;
+                    }
+                }
+            }
+
+            if sync.moved
+                && let Some(rb_handle) = sp.root_body
+            {
+                let next_pos = space::from_xray_position(sync.position);
+                let mut changed = false;
+                if let Some(b) = self.jolt.body_mut(rb_handle)
+                    && ((b.position - next_pos).length_sq() > 1e-6 || b.inv_mass > 0.0)
+                {
+                    b.inv_mass = 0.0;
+                    b.velocity = Vec3::ZERO;
+                    b.angular_velocity = Vec3::ZERO;
+                    b.sleeping = false;
+                    b.position = next_pos;
+                    changed = true;
+                }
+                if changed {
+                    sp.root_transform.position = next_pos;
+                    moved_kinematic = true;
+                    let body_rot = self
+                        .jolt
+                        .body(rb_handle)
+                        .map_or(sp.root_transform.rotation, |b| b.orientation);
+                    let body_tf = Transform {
+                        position: next_pos,
+                        rotation: body_rot,
+                        scale: Vec3::ONE,
+                    };
+                    for &(ent, ref local_off) in &sp.rigid_entities {
+                        ctx.world.transforms.insert_tracked(
+                            ent,
+                            body_tf.mul_transform(local_off),
+                            tick,
+                        );
+                    }
+                    if let Some(sk_idx) = sp.skinned_index
+                        && let Some(sk) = self.skinned_shells.get_mut(sk_idx)
+                    {
+                        sk.force_dirty = true;
+                    }
+                }
+            }
+
+            if sync.door_controlled
+                && let Some(ref leaf) = sp.door_leaf
+            {
+                let parent_tf = sp
+                    .root_transform
+                    .mul_transform(&bone_transform(&leaf.parent_bind));
+                let bind_child_tf = sp
+                    .root_transform
+                    .mul_transform(&bone_transform(&leaf.child_bind));
+                let basis1 = space::rotation(leaf.joint.parent_frame.rotation);
+                let axis_world = (parent_tf.rotation * (basis1 * twist_axis)).normalize_or_zero();
+                let target_tf = if axis_world == Vec3::ZERO {
+                    bind_child_tf
+                } else if leaf.joint.slide.is_some() {
+                    Transform {
+                        position: bind_child_tf.position + axis_world * sync.door_angle,
+                        rotation: bind_child_tf.rotation,
+                        scale: Vec3::ONE,
+                    }
+                } else {
+                    let anchor = space::position(leaf.joint.parent_frame.translation);
+                    let pivot_world = space::transform_point(&parent_tf, anchor);
+                    let rot = Quat::from_axis_angle(axis_world, sync.door_angle);
+                    Transform {
+                        position: pivot_world + rot * (bind_child_tf.position - pivot_world),
+                        rotation: (rot * bind_child_tf.rotation).normalize(),
+                        scale: Vec3::ONE,
+                    }
+                };
+                if let Some(b) = self.jolt.body_mut(leaf.body)
+                    && ((b.position - target_tf.position).length_sq() > 1e-6
+                        || b.orientation.dot(target_tf.rotation).abs() < 0.999_99
+                        || b.inv_mass > 0.0)
+                {
+                    b.inv_mass = 0.0;
+                    b.velocity = Vec3::ZERO;
+                    b.angular_velocity = Vec3::ZERO;
+                    b.sleeping = false;
+                    b.position = target_tf.position;
+                    b.orientation = target_tf.rotation;
+                    b.prev_orientation = target_tf.rotation;
+                    moved_kinematic = true;
+                    if let Some(sk_idx) = sp.skinned_index
+                        && let Some(sk) = self.skinned_shells.get_mut(sk_idx)
+                    {
+                        sk.force_dirty = true;
+                    }
+                }
+            }
+
+            let root_tf = sp.root_transform;
+            if (sync.anim_active || !sync.cycle_anim.is_empty())
+                && let Some(ref mut anim) = sp.animated
+            {
+                let local_keys: Option<Vec<Key>> = if !sync.cycle_anim.is_empty() {
+                    if anim.last_cycle != sync.cycle_anim {
+                        anim.last_cycle.clone_from(&sync.cycle_anim);
+                        if !anim.animator.play(&sync.cycle_anim) {
+                            let _ = anim.animator.play("idle");
+                        }
+                    }
+                    anim.animator.update(dt);
+                    Some(anim.animator.pose())
+                } else if let Some(set) = anim.sets.first().filter(|s| !s.motions.is_empty()) {
+                    let motion_len = (set.motions[0].frames as f32 / set.fps.max(1.0)).max(0.05);
+                    let frac = (sync.anim_time / sync.anim_duration.max(0.1)).clamp(0.0, 1.0);
+                    let t = frac * motion_len;
+                    let mut keys = anim.skeleton.rest.clone();
+                    for (track, track_name) in set.tracks.iter().enumerate() {
+                        if let Some(bone_idx) =
+                            anim.skeleton.names.iter().position(|n| n == track_name)
+                        {
+                            keys[bone_idx] = set.sample(0, track, t);
+                        }
+                    }
+                    Some(keys)
+                } else {
+                    None
+                };
+
+                if let Some(local) = local_keys {
+                    let world_pose = posed(&anim.skeleton, &local);
+                    for &(bone_idx, body_h) in &anim.bodies {
+                        let target_tf =
+                            root_tf.mul_transform(&bone_transform(&world_pose[bone_idx]));
+                        if let Some(b) = self.jolt.body_mut(body_h) {
+                            b.inv_mass = 0.0;
+                            b.velocity = Vec3::ZERO;
+                            b.angular_velocity = Vec3::ZERO;
+                            b.sleeping = false;
+                            b.position = target_tf.position;
+                            b.orientation = target_tf.rotation;
+                            b.prev_orientation = target_tf.rotation;
+                            moved_kinematic = true;
+                        }
+                    }
+                    if let Some(sk_idx) = sp.skinned_index
+                        && let Some(sk) = self.skinned_shells.get_mut(sk_idx)
+                    {
+                        for &(bone_idx, body_bone) in &anim.child_bones {
+                            let rel = relative(&world_pose[bone_idx], &world_pose[body_bone]);
+                            sk.bone_local_in_body[bone_idx] = bone_transform(&rel);
+                        }
+                        for &bone_idx in &anim.stay_bones {
+                            sk.stay_world[bone_idx] =
+                                root_tf.mul_transform(&bone_transform(&world_pose[bone_idx]));
+                        }
+                        sk.force_dirty = true;
+                    }
+                }
+            }
+        }
+
+        if moved_kinematic {
+            self.jolt.rebuild_broadphase();
         }
     }
 
@@ -1808,5 +2245,119 @@ mod tests {
             .unwrap();
         assert_eq!(hit.body, floor);
         assert!((hit.distance - 2.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn breakable_multi_shard_window_pane_shatters_dynamically_when_shot() {
+        use noolith_data::mesh::MeshBone;
+        use noolith_game::physics::BreakableConfig;
+
+        let mut lp = LevelPhysics::new(None);
+        let mut ctx = EngineContext::default();
+        let skeleton = Skeleton::of(&[
+            MeshBone {
+                name: "root".to_owned(),
+                parent: -1,
+                position: [0.0, 0.0, 0.0],
+                rotation: [0.0, 0.0, 0.0, 1.0],
+            },
+            MeshBone {
+                name: "shard".to_owned(),
+                parent: 0,
+                position: [0.0, 0.0, 30.0],
+                rotation: [0.0, 0.0, 0.0, 1.0],
+            },
+        ]);
+        let box_shape = vec![BodyShape::Box {
+            at: Key::IDENTITY,
+            half: [2.0, 15.0, 15.0],
+        }];
+        let shell = Shell {
+            bodies: vec![
+                noolith_game::physics::ShellBody {
+                    bone: 0,
+                    shapes: box_shape.clone(),
+                    material: "objects/glass".to_owned(),
+                    mass: 1.0,
+                    fixed: false,
+                    remove_after_break: false,
+                },
+                noolith_game::physics::ShellBody {
+                    bone: 1,
+                    shapes: box_shape,
+                    material: "objects/glass".to_owned(),
+                    mass: 1.0,
+                    fixed: false,
+                    remove_after_break: false,
+                },
+            ],
+            joints: Vec::new(),
+            body_of_bone: vec![Some(0), Some(1)],
+        };
+        let model = PhysicModel {
+            parts: Vec::new(),
+            skeleton: Some(Arc::new(skeleton)),
+            sets: Vec::new(),
+            bounds: ([-2.0, -15.0, -15.0], [2.0, 15.0, 45.0]),
+            default_material: "objects/glass".to_owned(),
+            destroyable: None,
+        };
+        let placed = PlacedPhysic {
+            model: 0,
+            transform: Transform::from_position(Vec3::new(0.0, 2.0, 0.0)),
+            shell: Some(Arc::new(shell)),
+            mass: 2.0,
+            awake: false,
+            simulate: false,
+            lamp: None,
+            breakable: Some(BreakableSpawn {
+                health: 0.5,
+                config: BreakableConfig {
+                    remove_time: 1.5,
+                    hit_break_threshold: 0.2,
+                    ..BreakableConfig::default()
+                },
+            }),
+            pose: None,
+            velocity: Vec3::ZERO,
+        };
+        let spawned = lp.spawn_physic_object(
+            &model,
+            &placed,
+            &[],
+            &[],
+            &[],
+            &[],
+            &[],
+            None,
+            true,
+            &mut ctx,
+        );
+        assert_eq!(spawned.bodies.len(), 2);
+        // Intact: window shards have inv_mass == 0.0 and remain in frame.
+        assert_eq!(lp.jolt.body(spawned.bodies[0]).unwrap().inv_mass, 0.0);
+
+        let mut models = RuntimeModels::default();
+        lp.apply_hit(
+            PropHit {
+                body: spawned.bodies[0],
+                point: Vec3::new(0.0, 2.0, 0.0),
+                hit: Hit {
+                    kind: HitType::FireWound,
+                    power: 1.0,
+                    impulse: 25.0,
+                    direction: [0.0, 0.0, 1.0],
+                    ..Hit::default()
+                },
+            },
+            Path::new("."),
+            &DrawSettings::default(),
+            &mut models,
+            &mut ctx,
+        );
+
+        // Shattered: shards wake dynamically and fall!
+        assert!(lp.jolt.body(spawned.bodies[0]).unwrap().inv_mass > 0.0);
+        assert!(lp.jolt.body(spawned.bodies[1]).unwrap().inv_mass > 0.0);
     }
 }
