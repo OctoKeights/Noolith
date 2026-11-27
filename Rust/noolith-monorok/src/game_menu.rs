@@ -43,7 +43,7 @@ pub fn build_in_level_overlay(
             },
             false,
         );
-        let pill_w = (level_label.chars().count() as f32 * 8.2 + 24.0).clamp(160.0, 420.0);
+        let pill_w = (level_label.chars().count() as f32 * 10.6 + 24.0).clamp(180.0, 520.0);
         let _lbl = tree.add_child(
             top_row,
             AccessRole::Label,
