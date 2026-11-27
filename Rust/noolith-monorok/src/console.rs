@@ -993,6 +993,7 @@ impl ConsoleState {
                 layer: 8,
                 z_order: 10,
                 atlas_texture_id: shown.texture_id,
+                ..Sprite::default()
             });
         }
 

@@ -285,6 +285,7 @@ pub fn push_solid_quad(
         layer,
         z_order,
         atlas_texture_id: u32::MAX,
+        ..Sprite::default()
     });
 }
 

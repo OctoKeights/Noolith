@@ -19,7 +19,7 @@ license = "MIT"
 [workspace.dependencies]
 # Monorok Engine (https://github.com/OctoKeights/Monorok), zero third-party crates,
 # held to one commit by `rev` as Noolith holds rustbcx, rustb-vorbis and theora_nrp.
-monorok = { git = "https://github.com/OctoKeights/Monorok", rev = "3319472b6a8d79c86a1e77993d4a45280861106a", default-features = false, features = [
+monorok = { git = "https://github.com/OctoKeights/Monorok", rev = "1581657e8527b1a6057a0fa5f2156cbbbaae1cd1", default-features = false, features = [
     "physics",
     "ai",
     "audio",

@@ -403,10 +403,8 @@ pub fn quad_to_sprite_aligned(
         (quad.texels.y1 / tex_h, quad.texels.y2 / tex_h)
     };
 
-    if quad.turn.rem_euclid(4) == 2 || quad.angle.cos() < -0.35 {
-        std::mem::swap(&mut u1, &mut u2);
-        std::mem::swap(&mut v1, &mut v2);
-    }
+    let turn_mod = quad.turn.rem_euclid(4) as u8;
+    let rotated = quad.angle.abs() > 1e-4;
 
     let mut sx1 = quad.screen.x1;
     let mut sy1 = quad.screen.y1;
@@ -423,27 +421,41 @@ pub fn quad_to_sprite_aligned(
         if sc.x2 <= sc.x1 || sc.y2 <= sc.y1 {
             return None;
         }
-        let cx1 = sx1.max(sc.x1);
-        let cy1 = sy1.max(sc.y1);
-        let cx2 = sx2.min(sc.x2);
-        let cy2 = sy2.min(sc.y2);
-        if cx2 <= cx1 || cy2 <= cy1 {
-            return None;
+        if rotated {
+            let cx = (sx1 + sx2) * 0.5;
+            let cy = (sy1 + sy2) * 0.5;
+            if cx < sc.x1 || cx > sc.x2 || cy < sc.y1 || cy > sc.y2 {
+                return None;
+            }
+        } else {
+            let cx1 = sx1.max(sc.x1);
+            let cy1 = sy1.max(sc.y1);
+            let cx2 = sx2.min(sc.x2);
+            let cy2 = sy2.min(sc.y2);
+            if cx2 <= cx1 || cy2 <= cy1 {
+                return None;
+            }
+            let tx1 = (cx1 - sx1) / w;
+            let tx2 = (cx2 - sx1) / w;
+            let ty1 = (cy1 - sy1) / h;
+            let ty2 = (cy2 - sy1) / h;
+            let ((su1, su2), (sv1, sv2)) = match turn_mod {
+                1 => ((ty1, ty2), (1.0 - tx2, 1.0 - tx1)),
+                2 => ((1.0 - tx2, 1.0 - tx1), (1.0 - ty2, 1.0 - ty1)),
+                3 => ((1.0 - ty2, 1.0 - ty1), (tx1, tx2)),
+                _ => ((tx1, tx2), (ty1, ty2)),
+            };
+            let du = u2 - u1;
+            let dv = v2 - v1;
+            u2 = u1 + du * su2;
+            u1 += du * su1;
+            v2 = v1 + dv * sv2;
+            v1 += dv * sv1;
+            sx1 = cx1;
+            sy1 = cy1;
+            sx2 = cx2;
+            sy2 = cy2;
         }
-        let tx1 = (cx1 - sx1) / w;
-        let tx2 = (cx2 - sx1) / w;
-        let ty1 = (cy1 - sy1) / h;
-        let ty2 = (cy2 - sy1) / h;
-        let du = u2 - u1;
-        let dv = v2 - v1;
-        u2 = u1 + du * tx2;
-        u1 += du * tx1;
-        v2 = v1 + dv * ty2;
-        v1 += dv * ty1;
-        sx1 = cx1;
-        sy1 = cy1;
-        sx2 = cx2;
-        sy2 = cy2;
     }
 
     let vw = viewport.0.max(1) as f32;
@@ -486,6 +498,9 @@ pub fn quad_to_sprite_aligned(
         layer,
         z_order: i32::from(z_order),
         atlas_texture_id: texture_id,
+        rotation_rad: quad.angle,
+        uv_turn: turn_mod,
+        additive: quad.additive,
     })
 }
 
@@ -929,6 +944,7 @@ impl GameUiManager {
                     layer: 98,
                     z_order: z,
                     atlas_texture_id: u32::MAX,
+                    ..Sprite::default()
                 });
             }
         }
@@ -1358,5 +1374,47 @@ mod tests {
             quad_to_sprite_aligned(&left_hud, 1, [256.0, 256.0], (3440, 1440), true, 10, 0)
                 .expect("centered menu");
         assert!((sp_menu.position.x - (440.0 + 25.0)).abs() < 1e-4);
+    }
+
+    #[test]
+    fn rotated_quarter_turned_and_additive_quads_map_to_gpu_sprite_fields() {
+        let heading = DrawQuad {
+            texture: "ui\\ui_hud".to_owned(),
+            screen: Rect::new(80.0, 90.0, 100.0, 110.0),
+            texels: Rect::new(0.0, 0.0, 32.0, 32.0),
+            color: color_argb(255, 255, 255, 255),
+            additive: true,
+            clipped: true,
+            scissor: Rect::new(20.0, 20.0, 180.0, 180.0),
+            turn: -1,
+            angle: 1.25,
+        };
+        let sp = quad_to_sprite(&heading, 7, [128.0, 128.0], (1024, 768), 12, 3)
+            .expect("heading arrow inside minimap scissor");
+        assert!((sp.rotation_rad - 1.25).abs() < 1e-6);
+        assert_eq!(sp.uv_turn, 3);
+        assert!(sp.additive);
+        // Rotated quad preserves its un-cropped rectangle so rotation stays centered!
+        assert_eq!(sp.position, Vec2::new(80.0, 90.0));
+        assert_eq!(sp.size, Vec2::new(20.0, 20.0));
+
+        let turned_list_icon = DrawQuad {
+            texture: "ui\\ui_icon_equipment".to_owned(),
+            screen: Rect::new(100.0, 100.0, 200.0, 200.0),
+            texels: Rect::new(0.0, 0.0, 64.0, 64.0),
+            color: color_argb(255, 255, 255, 255),
+            clipped: true,
+            scissor: Rect::new(100.0, 100.0, 150.0, 200.0),
+            turn: 1,
+            ..DrawQuad::default()
+        };
+        let sp_turn =
+            quad_to_sprite(&turned_list_icon, 3, [128.0, 128.0], (1024, 768), 15, 0).expect("icon");
+        assert_eq!(sp_turn.uv_turn, 1);
+        assert_eq!(sp_turn.size, Vec2::new(50.0, 100.0));
+        assert!((sp_turn.uv_min.x - 0.0).abs() < 1e-5);
+        assert!((sp_turn.uv_max.x - 0.5).abs() < 1e-5);
+        assert!((sp_turn.uv_min.y - 0.25).abs() < 1e-5);
+        assert!((sp_turn.uv_max.y - 0.5).abs() < 1e-5);
     }
 }
