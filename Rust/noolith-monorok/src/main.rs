@@ -409,7 +409,7 @@ impl NoolithApp {
             &self.shell,
             sound_files,
             particle_lib,
-            viewport,
+            game_ui::ui_logical_viewport(viewport),
         ) {
             if let Some(ref gs) = self.game_session {
                 gs.player.actor_for(Some(&sc.engine));
@@ -1017,7 +1017,7 @@ impl NoolithApp {
                             None,
                             sound_files,
                             particle_lib,
-                            viewport,
+                            game_ui::ui_logical_viewport(viewport),
                         );
                     }
                     self.console
@@ -1343,7 +1343,7 @@ impl MonorokGame for NoolithApp {
                             self.pending_loaded_save.as_ref(),
                             sound_files,
                             particle_lib,
-                            viewport,
+                            game_ui::ui_logical_viewport(viewport),
                         );
                     }
                     self.kept_level_change_for_actor = false;
@@ -1401,6 +1401,7 @@ impl MonorokGame for NoolithApp {
                         ctx,
                     );
                     let warm_fov = ctx.environment.fov_y_degrees;
+                    let ui_vp = game_ui::ui_logical_viewport(viewport);
                     for _ in 0..240 {
                         let _ = sc.step(
                             0.0005,
@@ -1412,7 +1413,7 @@ impl MonorokGame for NoolithApp {
                             &mut self.player_input_enabled,
                             &warm_cam_tf,
                             warm_fov,
-                            viewport,
+                            ui_vp,
                             &mut self.sound_sys,
                             spawned.level_sound.som.as_ref(),
                             ctx,
@@ -1602,7 +1603,7 @@ impl MonorokGame for NoolithApp {
                     &mut self.player_input_enabled,
                     &cam_tf,
                     vert_fov_deg,
-                    viewport,
+                    game_ui::ui_logical_viewport(viewport),
                     &mut self.sound_sys,
                     lvl.level_sound.som.as_ref(),
                     ctx,

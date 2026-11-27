@@ -68,6 +68,72 @@ pub enum GameUiTransition {
     ReturnToLauncher,
 }
 
+/// Maximum number of `1024x1024` UI sprite/font sheets placed into Monorok's
+/// dedicated high-resolution `gUiHiResAtlas` (`64` tiles total), falling back
+/// cleanly to `gPbrAtlas` beyond this cap.
+const MAX_HIRES_UI_TEXTURES: usize = 62;
+
+/// Maximum aspect ratio (`16:9`) for X-Ray's `*_16.xml` widescreen UI layouts
+/// so ultrawide (`21:9`, `32:9`) monitors never horizontally stretch HUD icons,
+/// minimaps, menus, or bitmap fonts.
+pub const MAX_UI_ASPECT: f32 = 16.0 / 9.0;
+
+/// Computes `(ui_x, ui_w, vh)` in pixels for X-Ray's `1024x768` UI canvas inside
+/// `viewport`, clamping horizontal UI scale to `16:9` on ultrawide displays.
+#[must_use]
+pub fn ui_canvas_metrics(viewport: (u32, u32)) -> (f32, f32, f32) {
+    let vw = viewport.0.max(1) as f32;
+    let vh = viewport.1.max(1) as f32;
+    if vw / vh > MAX_UI_ASPECT + 0.01 {
+        let ui_w = vh * MAX_UI_ASPECT;
+        let ui_x = (vw - ui_w) * 0.5;
+        (ui_x, ui_w, vh)
+    } else {
+        (0.0, vw, vh)
+    }
+}
+
+/// Logical `(width, height)` reported to X-Ray's UI context (`widescreen` XML
+/// selection and font metrics), capped to `16:9` on ultrawide monitors.
+#[must_use]
+pub fn ui_logical_viewport(viewport: (u32, u32)) -> (u32, u32) {
+    let (_, ui_w, _) = ui_canvas_metrics(viewport);
+    (ui_w.round().max(1.0) as u32, viewport.1.max(1))
+}
+
+fn register_ui_or_fallback(
+    assets: &mut monorok::EngineAssetStore,
+    width: u32,
+    height: u32,
+    rgba8: Vec<u8>,
+) -> Option<u32> {
+    if assets.ui_texture_count() < MAX_HIRES_UI_TEXTURES {
+        Some(assets.register_ui_rgba8_texture(width, height, rgba8))
+    } else {
+        textures::register_texture_capped(
+            assets,
+            width,
+            height,
+            rgba8,
+            textures::MAX_ATLAS_TEXTURES,
+        )
+    }
+}
+
+fn update_ui_or_fallback(
+    assets: &mut monorok::EngineAssetStore,
+    id: u32,
+    width: u32,
+    height: u32,
+    rgba8: Vec<u8>,
+) {
+    if (id & monorok::EngineAssetStore::UI_TEXTURE_ID_FLAG) != 0 {
+        assets.update_ui_rgba8_texture(id, width, height, rgba8);
+    } else {
+        assets.update_rgba8_texture(id, width, height, rgba8);
+    }
+}
+
 struct VideoEntry {
     video: TheoraVideo,
     start_secs: f64,
@@ -149,7 +215,7 @@ impl UiTextureCache {
             })
             .collect();
         names.sort();
-        let budget = 90usize.saturating_sub(ctx.assets.texture_count());
+        let budget = 54usize.saturating_sub(ctx.assets.ui_texture_count());
         let to_warm: Vec<String> = names
             .into_iter()
             .map(|(_, key)| key)
@@ -158,17 +224,9 @@ impl UiTextureCache {
             .collect();
         let decoded_batch = crate::scene::parallel_decode_ui_textures(dir, &to_warm);
         for (key, maybe_decoded) in to_warm.into_iter().zip(decoded_batch) {
-            if ctx.assets.texture_count() >= 90 {
-                break;
-            }
             let entry = maybe_decoded.and_then(|(tex, orig)| {
-                let id = textures::register_texture_capped(
-                    &mut ctx.assets,
-                    tex.width,
-                    tex.height,
-                    tex.rgba8,
-                    textures::MAX_ATLAS_TEXTURES,
-                )?;
+                let id =
+                    register_ui_or_fallback(&mut ctx.assets, tex.width, tex.height, tex.rgba8)?;
                 Some(CachedUiTexture {
                     id,
                     size: [orig[0] as f32, orig[1] as f32],
@@ -224,8 +282,13 @@ impl UiTextureCache {
             if vid.video.update(time_ms, !is_tutorial) {
                 let w = vid.video.surface_width().max(1) as u32;
                 let h = vid.video.surface_height().max(1) as u32;
-                ctx.assets
-                    .update_rgba8_texture(entry.id, w, h, bgra_to_rgba(vid.video.bgra()));
+                update_ui_or_fallback(
+                    &mut ctx.assets,
+                    entry.id,
+                    w,
+                    h,
+                    bgra_to_rgba(vid.video.bgra()),
+                );
             }
         }
         Some((entry.id, entry.size))
@@ -264,13 +327,7 @@ fn load_ui_texture(
             }
             let w = video.surface_width().max(1) as u32;
             let h = video.surface_height().max(1) as u32;
-            let id = textures::register_texture_capped(
-                &mut ctx.assets,
-                w,
-                h,
-                bgra_to_rgba(video.bgra()),
-                textures::MAX_ATLAS_TEXTURES,
-            )?;
+            let id = register_ui_or_fallback(&mut ctx.assets, w, h, bgra_to_rgba(video.bgra()))?;
             return Some(CachedUiTexture {
                 id,
                 size: [w as f32, h as f32],
@@ -285,13 +342,12 @@ fn load_ui_texture(
 
     let ntex_path = base.with_extension("ntex");
     let (decoded, orig) =
-        textures::decode_ntex_file_with_orig_size(&ntex_path, textures::MAX_SCENE_TEXTURE_SIDE)?;
-    let id = textures::register_texture_capped(
+        textures::decode_ntex_file_with_orig_size(&ntex_path, textures::MAX_UI_TEXTURE_SIDE)?;
+    let id = register_ui_or_fallback(
         &mut ctx.assets,
         decoded.width,
         decoded.height,
         decoded.rgba8,
-        textures::MAX_ATLAS_TEXTURES,
     )?;
     Some(CachedUiTexture {
         id,
@@ -302,13 +358,27 @@ fn load_ui_texture(
 
 /// Clips `quad` in `1024x768` UI space against `quad.scissor` (when
 /// `quad.clipped` is set), interpolates its UVs, and converts into a Monorok
-/// [`Sprite`] scaled to `viewport`.
+/// [`Sprite`] scaled to `viewport` (preserving `16:9` proportions on ultrawide
+/// displays).
 #[must_use]
 pub fn quad_to_sprite(
     quad: &DrawQuad,
     texture_id: u32,
     tex_size: [f32; 2],
     viewport: (u32, u32),
+    layer: i16,
+    z_order: i16,
+) -> Option<Sprite> {
+    quad_to_sprite_aligned(quad, texture_id, tex_size, viewport, true, layer, z_order)
+}
+
+#[must_use]
+pub fn quad_to_sprite_aligned(
+    quad: &DrawQuad,
+    texture_id: u32,
+    tex_size: [f32; 2],
+    viewport: (u32, u32),
+    centered_panel: bool,
     layer: i16,
     z_order: i16,
 ) -> Option<Sprite> {
@@ -332,6 +402,11 @@ pub fn quad_to_sprite(
     } else {
         (quad.texels.y1 / tex_h, quad.texels.y2 / tex_h)
     };
+
+    if quad.turn.rem_euclid(4) == 2 || quad.angle.cos() < -0.35 {
+        std::mem::swap(&mut u1, &mut u2);
+        std::mem::swap(&mut v1, &mut v2);
+    }
 
     let mut sx1 = quad.screen.x1;
     let mut sy1 = quad.screen.y1;
@@ -371,8 +446,27 @@ pub fn quad_to_sprite(
         sy2 = cy2;
     }
 
-    let scale_x = (viewport.0.max(1) as f32) / BASE_WIDTH;
-    let scale_y = (viewport.1.max(1) as f32) / BASE_HEIGHT;
+    let vw = viewport.0.max(1) as f32;
+    let (ui_x, ui_w, vh) = ui_canvas_metrics(viewport);
+    let scale_x = ui_w / BASE_WIDTH;
+    let scale_y = vh / BASE_HEIGHT;
+    let anchor_x = if ui_x <= 0.5 || centered_panel {
+        ui_x
+    } else {
+        let ref_cx = if quad.clipped {
+            (quad.scissor.x1 + quad.scissor.x2) * 0.5
+        } else {
+            (quad.screen.x1 + quad.screen.x2) * 0.5
+        };
+        if ref_cx < 340.0 {
+            0.0
+        } else if ref_cx > 684.0 {
+            vw - ui_w
+        } else {
+            ui_x
+        }
+    };
+
     let tint = Vec4::new(
         f32::from(color_r(quad.color) as u8) / 255.0,
         f32::from(color_g(quad.color) as u8) / 255.0,
@@ -384,7 +478,7 @@ pub fn quad_to_sprite(
     }
 
     Some(Sprite {
-        position: Vec2::new(sx1 * scale_x, sy1 * scale_y),
+        position: Vec2::new(anchor_x + sx1 * scale_x, sy1 * scale_y),
         size: Vec2::new((sx2 - sx1) * scale_x, (sy2 - sy1) * scale_y),
         uv_min: Vec2::new(u1, v1),
         uv_max: Vec2::new(u2, v2),
@@ -661,9 +755,9 @@ impl GameUiManager {
 
         if !game_menu_open && !console_open && !unattended {
             let (cx, cy) = ctx.cursor_position_px();
-            let (vw, vh) = (viewport.0.max(1) as f32, viewport.1.max(1) as f32);
-            let ux = cx * BASE_WIDTH / vw;
-            let uy = cy * BASE_HEIGHT / vh;
+            let (ui_x, ui_w, vh) = ui_canvas_metrics(viewport);
+            let ux = ((cx - ui_x) * BASE_WIDTH / ui_w).clamp(0.0, BASE_WIDTH);
+            let uy = (cy * BASE_HEIGHT / vh).clamp(0.0, BASE_HEIGHT);
             core.ui_mouse_move(ux, uy);
 
             if captures_input {
@@ -790,7 +884,16 @@ impl GameUiManager {
             let ui_ctx = core.ui_context();
             let quads = ui_ctx.borrow().draw.quads.clone();
             drop(ui_ctx);
-            self.emit_quads(&quads, now_secs, tutorial_video.as_deref(), viewport, ctx);
+            let centered_panel = captures_input || tutorial_video.is_some();
+            self.emit_quads(
+                &quads,
+                now_secs,
+                tutorial_video.as_deref(),
+                viewport,
+                centered_panel,
+                menu_active,
+                ctx,
+            );
         }
 
         self.state = GameUiState {
@@ -801,16 +904,34 @@ impl GameUiManager {
         };
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn emit_quads(
         &mut self,
         quads: &[DrawQuad],
         now_secs: f64,
         tutorial_video: Option<&str>,
         viewport: (u32, u32),
+        centered_panel: bool,
+        menu_active: bool,
         ctx: &mut EngineContext,
     ) {
         let mut updated_videos = HashSet::new();
-        let mut sprites = Vec::with_capacity(quads.len());
+        let mut sprites = Vec::with_capacity(quads.len() + 2);
+        let (ui_x, ui_w, vh) = ui_canvas_metrics(viewport);
+        if menu_active && ui_x > 1.0 {
+            for (bx, bw, z) in [(0.0, ui_x + 1.0, 0i32), (ui_x + ui_w - 1.0, ui_x + 1.0, 1)] {
+                sprites.push(Sprite {
+                    position: Vec2::new(bx, 0.0),
+                    size: Vec2::new(bw, vh),
+                    uv_min: Vec2::ZERO,
+                    uv_max: Vec2::ONE,
+                    tint: Vec4::new(0.0, 0.0, 0.0, 1.0),
+                    layer: 98,
+                    z_order: z,
+                    atlas_texture_id: u32::MAX,
+                });
+            }
+        }
         for (idx, quad) in quads.iter().enumerate() {
             let Some((tex_id, tex_size)) = self.textures.resolve(
                 &quad.texture,
@@ -826,7 +947,9 @@ impl GameUiManager {
             // across `.ogm` videos, HUD bezels, and text glyphs.
             let layer = 100i16.saturating_add((idx.min(30_000)) as i16);
             let z = (idx.min(i16::MAX as usize)) as i16;
-            if let Some(sp) = quad_to_sprite(quad, tex_id, tex_size, viewport, layer, z) {
+            if let Some(sp) =
+                quad_to_sprite_aligned(quad, tex_id, tex_size, viewport, centered_panel, layer, z)
+            {
                 sprites.push(sp);
             }
         }
@@ -1197,5 +1320,43 @@ mod tests {
         );
         assert_eq!(sanitize_save_name("../bad", ".scop"), None);
         assert_eq!(sanitize_save_name("..", ".scop"), None);
+    }
+
+    #[test]
+    fn ultrawide_hud_preserves_16_9_aspect_and_anchors_corners_while_menus_center() {
+        let (ui_x, ui_w, vh) = ui_canvas_metrics((3440, 1440));
+        assert!((ui_w - 2560.0).abs() < 0.01);
+        assert!((ui_x - 440.0).abs() < 0.01);
+        assert_eq!(vh, 1440.0);
+        assert_eq!(ui_logical_viewport((3440, 1440)), (2560, 1440));
+
+        let left_hud = DrawQuad {
+            texture: "ui\\hud".to_owned(),
+            screen: Rect::new(10.0, 20.0, 110.0, 120.0),
+            texels: Rect::new(0.0, 0.0, 100.0, 100.0),
+            color: color_argb(255, 255, 255, 255),
+            ..DrawQuad::default()
+        };
+        let sp_left =
+            quad_to_sprite_aligned(&left_hud, 1, [256.0, 256.0], (3440, 1440), false, 10, 0)
+                .expect("left HUD");
+        // Left HUD anchors to x = 0 with 16:9 scale_x = 2560 / 1024 = 2.5 (never stretched to 3440 / 1024 = 3.359).
+        assert!((sp_left.position.x - 25.0).abs() < 1e-4);
+        assert!((sp_left.size.x - 250.0).abs() < 1e-4);
+
+        let right_hud = DrawQuad {
+            screen: Rect::new(900.0, 650.0, 1000.0, 750.0),
+            ..left_hud.clone()
+        };
+        let sp_right =
+            quad_to_sprite_aligned(&right_hud, 1, [256.0, 256.0], (3440, 1440), false, 10, 0)
+                .expect("right HUD");
+        // Right HUD right edge = 880 + 1000 * 2.5 = 3380 (60 px from 3440 right edge).
+        assert!((sp_right.position.x + sp_right.size.x - 3380.0).abs() < 1e-3);
+
+        let sp_menu =
+            quad_to_sprite_aligned(&left_hud, 1, [256.0, 256.0], (3440, 1440), true, 10, 0)
+                .expect("centered menu");
+        assert!((sp_menu.position.x - (440.0 + 25.0)).abs() < 1e-4);
     }
 }

@@ -474,7 +474,7 @@ pub(crate) fn parallel_decode_ui_textures(
 ) -> Vec<Option<(RuntimeTextureAsset, [u32; 2])>> {
     parallel_map(keys, |key, _| {
         let path = game_dir.join("textures").join(key).with_extension("ntex");
-        textures::decode_ntex_file_with_orig_size(&path, MAX_SCENE_TEXTURE_SIDE)
+        textures::decode_ntex_file_with_orig_size(&path, textures::MAX_UI_TEXTURE_SIDE)
     })
 }
 

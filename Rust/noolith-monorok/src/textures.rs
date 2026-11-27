@@ -18,6 +18,11 @@ use noolith_data::texture_enhance::{
 /// Monorok's `256x256`-per-tile `PbrAtlasPacker`.
 pub const MAX_SCENE_TEXTURE_SIDE: u32 = 256;
 
+/// Maximum width/height retained on CPU for 2D UI `.ntex` sprite sheets and
+/// bitmap font atlases uploaded into Monorok's `1024x1024`-per-tile high-res
+/// `gUiHiResAtlas`.
+pub const MAX_UI_TEXTURE_SIDE: u32 = 1_024;
+
 /// Hard ceiling on `EngineAssetStore` textures (`< 32x32 = 1,024` tiles in
 /// Monorok's unified `8192x8192` `gPbrAtlas`, reserving 7 built-in engine tiles
 /// plus headroom) so every 2D UI atlas, `.ogm` video, 3D albedo, terrain splat,

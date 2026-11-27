@@ -210,8 +210,8 @@ impl LevelPlayer {
         let sweep_depth = (self.level_top_y - self.level_min_y + 60.0).max(500.0);
         if self.has_start {
             let feet = self.feet();
-            let near_from = feet + Vec3::Y * 1.5;
-            if let Some(hit) = jolt.cast_ray_filtered(near_from, Vec3::NEG_Y, 6.5, filter)
+            let near_from = feet + Vec3::Y * 0.5;
+            if let Some(hit) = jolt.cast_ray_filtered(near_from, Vec3::NEG_Y, 5.5, filter)
                 && rules::walkable([hit.normal.x, hit.normal.y, -hit.normal.z])
             {
                 self.position.y = hit.point.y + HALF_HEIGHT + 0.01;

@@ -87,6 +87,7 @@ pub struct HudData {
     quick_texts: [Part; 4],
     // `CUIZoneMap` (zone_map.xml).
     minimap_present: Cell<bool>,
+    minimap_rounded: Cell<bool>,
     minimap_levels: RefCell<Vec<LevelMap>>,
     minimap_spots: RefCell<Vec<MapSpot>>,
     minimap_looks: RefCell<BTreeMap<String, (String, Vec2, Color)>>,
@@ -146,6 +147,7 @@ impl Default for HudData {
             quick_counters: Default::default(),
             quick_texts: Default::default(),
             minimap_present: Cell::new(false),
+            minimap_rounded: Cell::new(true),
             minimap_levels: RefCell::new(Vec::new()),
             minimap_spots: RefCell::new(Vec::new()),
             minimap_looks: RefCell::new(BTreeMap::new()),
@@ -962,6 +964,7 @@ fn parse_hud_rect(s: &str) -> Option<Rect> {
 fn init_minimap_layout(this: &dyn Window, d: &HudData, zxml: &XmlReader, kx: f32) {
     let raw_back_h = zxml.read_attrib_flt("minimap:background", 0, "height", 0.30);
     if raw_back_h > 2.0 {
+        d.minimap_rounded.set(false);
         let bx = zxml.read_attrib_flt("minimap:background", 0, "x", 4.0);
         let by = zxml.read_attrib_flt("minimap:background", 0, "y", 3.0);
         let bw = zxml.read_attrib_flt("minimap:background", 0, "width", 197.0);
@@ -1005,6 +1008,7 @@ fn init_minimap_layout(this: &dyn Window, d: &HudData, zxml: &XmlReader, kx: f32
         }
         return;
     }
+    d.minimap_rounded.set(true);
     let back_h = raw_back_h * BASE_HEIGHT;
     let back_w = back_h * kx;
     let frame_h = zxml.read_attrib_flt("minimap:level_frame", 0, "height", 0.217) * BASE_HEIGHT;
@@ -1180,6 +1184,10 @@ fn draw_minimap(d: &HudData) {
     let px_per_mx = (f.width() * 0.5) / radius_m;
     let px_per_mz = (f.height() * 0.5) / radius_m;
 
+    let rx = (f.width() * 0.49).max(1.0);
+    let ry = (f.height() * 0.49).max(1.0);
+    let rounded = d.minimap_rounded.get();
+
     with_ui(|ui| ui.push_scissor(&f));
     let levels = d.minimap_levels.borrow();
     if let Some(l) = levels
@@ -1190,7 +1198,25 @@ fn draw_minimap(d: &HudData) {
         let x2 = cx + (l.bound.x2 - pos[0]) * px_per_mx;
         let y1 = cy + (pos[2] - l.bound.y2) * px_per_mz;
         let y2 = cy + (pos[2] - l.bound.y1) * px_per_mz;
-        hud_quad(&l.texture, Rect::new(x1, y1, x2, y2), WHITE, 0.0);
+        let map_rect = Rect::new(x1, y1, x2, y2);
+        if rounded {
+            const BANDS: usize = 32;
+            for b in 0..BANDS {
+                let by1 = cy - ry + (2.0 * ry) * (b as f32 / BANDS as f32);
+                let by2 = cy - ry + (2.0 * ry) * ((b + 1) as f32 / BANDS as f32);
+                let ny = (((by1 + by2) * 0.5 - cy) / ry).clamp(-1.0, 1.0);
+                let half_chord = rx * (1.0 - ny * ny).max(0.0).sqrt();
+                if half_chord <= 0.5 {
+                    continue;
+                }
+                let band = Rect::new(cx - half_chord, by1, cx + half_chord, by2);
+                with_ui(|ui| ui.push_scissor(&band));
+                hud_quad(&l.texture, map_rect, WHITE, 0.0);
+                with_ui(|ui| ui.pop_scissor());
+            }
+        } else {
+            hud_quad(&l.texture, map_rect, WHITE, 0.0);
+        }
     }
     drop(levels);
     let spots = d.minimap_spots.borrow();
@@ -1203,6 +1229,13 @@ fn draw_minimap(d: &HudData) {
         };
         let sx = cx + (s.x - pos[0]) * px_per_mx;
         let sy = cy + (pos[2] - s.z) * px_per_mz;
+        if rounded {
+            let nx = (sx - cx) / rx;
+            let ny = (sy - cy) / ry;
+            if nx * nx + ny * ny > 0.94 {
+                continue;
+            }
+        }
         hud_quad(
             &tex,
             Rect::new(
@@ -1434,6 +1467,30 @@ mod tests {
         );
         hud.set_pickup_item(None);
         assert!(!part(&d.pickup_icon).is_shown());
+
+        // Rounded CoP radar clips out the 4 square corners of the level map quad.
+        actor.borrow_mut().level = "jupiter".to_string();
+        d.minimap_present.set(true);
+        d.minimap_rounded.set(true);
+        d.minimap_frame.set(Rect::new(26.0, 26.0, 192.0, 192.0));
+        d.minimap_levels.borrow_mut().push(LevelMap {
+            name: "jupiter".to_string(),
+            texture: "map\\map_jupiter".to_string(),
+            bound: Rect::new(-400.0, -400.0, 400.0, 400.0),
+            global: Rect::default(),
+        });
+        ctx.borrow_mut().draw.clear();
+        draw_minimap(d);
+        let quads = &ctx.borrow().draw.quads;
+        let map_quads: Vec<_> = quads
+            .iter()
+            .filter(|q| q.texture == "map\\map_jupiter")
+            .collect();
+        assert!(map_quads.len() >= 20);
+        assert!(
+            map_quads.iter().all(|q| !q.scissor.contains(30.0, 30.0)),
+            "square corner excluded by circular radar scissor bands"
+        );
         window_destroy(&*hud);
     }
 }
