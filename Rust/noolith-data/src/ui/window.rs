@@ -1426,6 +1426,7 @@ pub struct StaticItem {
     pub mirror: Mirror,
     texture: String,
     texture_rect: Rect,
+    texel_scale: f32,
     valid_texture_rect: bool,
 }
 
@@ -1438,6 +1439,7 @@ impl StaticItem {
         if let Some(info) = with_ui(|ui| ui.textures.find(texture_name).cloned()).flatten() {
             self.texture = info.file;
             self.texture_rect = info.rect;
+            self.texel_scale = info.ng_ratio;
             self.valid_texture_rect = true;
             return true;
         }
@@ -1445,6 +1447,7 @@ impl StaticItem {
         self.texture = texture_name.to_string();
         self.valid_texture_rect = false;
         self.texture_rect = Rect::default();
+        self.texel_scale = 1.0;
         true
     }
 
@@ -1492,7 +1495,17 @@ impl StaticItem {
         // The whole texture: the front end fills in the size (texels of 0,0,-1,-1 say
         // "all").
         let mut texels = if self.valid_texture_rect {
-            self.texture_rect
+            let s = if self.texel_scale > 0.0 {
+                self.texel_scale
+            } else {
+                1.0
+            };
+            Rect::new(
+                self.texture_rect.x1 * s,
+                self.texture_rect.y1 * s,
+                self.texture_rect.x2 * s,
+                self.texture_rect.y2 * s,
+            )
         } else {
             Rect::new(0.0, 0.0, -1.0, -1.0)
         };

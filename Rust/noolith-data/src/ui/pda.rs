@@ -464,7 +464,7 @@ impl<T: Window + ?Sized> MapWndExt for T {}
 fn map_quad(texture: &str, screen: Rect, color: Color, angle: f32) {
     with_ui(|ui| {
         let (file, texels) = match ui.textures.find(texture) {
-            Some(t) => (t.file.clone(), t.rect),
+            Some(t) => (t.file.clone(), t.scaled_rect()),
             None => (texture.to_string(), Rect::new(0.0, 0.0, -1.0, -1.0)),
         };
         ui.add_quad(DrawQuad {

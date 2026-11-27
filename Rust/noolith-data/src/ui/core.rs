@@ -226,10 +226,29 @@ pub fn disk_file_system(root: &str) -> FileSystem {
 /// A texture description entry: a named rectangle (texels) of a texture file.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct TextureInfo {
-    /// Such as "ui\ui_common", relative to textures, without an extension.
+    /// Without an extension, such as "ui\ui_common".
     pub file: String,
-    /// In texels.
+    /// In logical UI texels (`x, y, x + width, y + height`).
     pub rect: Rect,
+    /// Enhanced Edition (`ng_use="1"`) atlas upscale factor (`ng_ratio`, default `1.0`).
+    pub ng_ratio: f32,
+}
+
+impl TextureInfo {
+    /// Returns `self.rect` multiplied by `self.ng_ratio` for physical `.ntex` UV lookup.
+    pub fn scaled_rect(&self) -> Rect {
+        let s = if self.ng_ratio > 0.0 {
+            self.ng_ratio
+        } else {
+            1.0
+        };
+        Rect::new(
+            self.rect.x1 * s,
+            self.rect.y1 * s,
+            self.rect.x2 * s,
+            self.rect.y2 * s,
+        )
+    }
 }
 
 /// `CUITextureMaster`: the ids of the files in configs/ui/textures_descr.
@@ -241,16 +260,18 @@ pub struct TextureMaster {
 impl TextureMaster {
     /// Adds the <texture id x y width height/> entries of one texture file. The
     /// first definition of an id wins.
-    fn add(&mut self, parent: &XmlNode, file_name: &str) {
+    fn add(&mut self, parent: &XmlNode, file_name: &str, ng_use: bool) {
         for t in parent.children.iter().filter(|t| t.name == "texture") {
             let Some(id) = t.attribute("id") else {
                 continue;
             };
             let number = |a: &str| t.attribute(a).map_or(0.0, |v| atof(v) as f32);
             let (x, y) = (number("x"), number("y"));
+            let ratio = if ng_use { number("ng_ratio") } else { 0.0 };
             let info = TextureInfo {
                 file: file_name.to_string(),
                 rect: Rect::new(x, y, x + number("width"), y + number("height")),
+                ng_ratio: if ratio > 0.0 { ratio } else { 1.0 },
             };
             self.textures.entry(id.to_string()).or_insert(info);
         }
@@ -270,7 +291,10 @@ impl TextureMaster {
             any = true;
             for file in root.children.iter().filter(|file| file.name == "file") {
                 if let Some(file_name) = file.attribute("name") {
-                    self.add(file, file_name);
+                    let ng_use = file
+                        .attribute("ng_use")
+                        .is_some_and(|v| atof(v) > 0.0 || v.eq_ignore_ascii_case("true"));
+                    self.add(file, file_name, ng_use);
                 }
             }
         }
@@ -297,7 +321,10 @@ impl TextureMaster {
             };
             let file = trim_blank(&file_name.text);
             if !file.is_empty() {
-                self.add(&root, file);
+                let ng_use = root
+                    .attribute("ng_use")
+                    .is_some_and(|v| atof(v) > 0.0 || v.eq_ignore_ascii_case("true"));
+                self.add(&root, file, ng_use);
             }
         }
     }
@@ -1253,5 +1280,32 @@ mod tests {
                 && !ctx.draw.quads[1].clipped
         );
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn enhanced_edition_ng_ratio_scales_texels_without_inflating_logical_rect() {
+        let fs = FileSystem {
+            read: std::rc::Rc::new(|path: &str| {
+                match path {
+                "configs/ui/textures_descr/ui_hud.xml" => Some(
+                    "<w><file name=\"ui\\ui_hud\" ng_use=\"1\"><texture id=\"ui_hud_frame_patron\" x=\"185\" y=\"72\" width=\"157\" height=\"65\" ng_ratio=\"4\" /></file></w>".to_string(),
+                ),
+                _ => None,
+            }
+            }),
+            list: std::rc::Rc::new(|folder: &str, _| {
+                if folder == "configs/ui/textures_descr" {
+                    vec!["ui_hud.xml".to_string()]
+                } else {
+                    Vec::new()
+                }
+            }),
+        };
+        let mut tm = TextureMaster::default();
+        tm.load(&fs);
+        let info = tm.find("ui_hud_frame_patron").expect("patron frame");
+        assert_eq!(info.rect, Rect::new(185.0, 72.0, 342.0, 137.0));
+        assert_eq!(info.ng_ratio, 4.0);
+        assert_eq!(info.scaled_rect(), Rect::new(740.0, 288.0, 1368.0, 548.0));
     }
 }

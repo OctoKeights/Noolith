@@ -206,7 +206,7 @@ impl UiTextureCache {
                     return None;
                 }
                 let len = entry.metadata().ok()?.len();
-                if len > 8 * 1024 * 1024 {
+                if len > 64 * 1024 * 1024 {
                     return None;
                 }
                 let stem = lower(path.file_stem()?.to_str()?);
