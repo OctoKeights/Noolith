@@ -69,6 +69,7 @@ pub struct LevelPlayer {
     pub position: Vec3,
     has_start: bool,
     level_centre: Vec3,
+    level_min_y: f32,
     level_top_y: f32,
     wait_elapsed: f32,
     last_space_down: bool,
@@ -88,6 +89,7 @@ impl LevelPlayer {
         saved_pose: Option<(Vec3, f32, f32)>,
     ) -> Self {
         let level_centre = (level_min + level_max) * 0.5;
+        let level_min_y = level_min.y.min(level_centre.y - 10.0);
         let level_top_y = level_max.y.max(level_centre.y + 10.0) + 50.0;
 
         if let Some((feet, yaw, pitch)) = saved_pose {
@@ -97,6 +99,7 @@ impl LevelPlayer {
                 position: feet + Vec3::Y * HALF_HEIGHT,
                 has_start: true,
                 level_centre,
+                level_min_y,
                 level_top_y,
                 wait_elapsed: 0.0,
                 last_space_down: false,
@@ -115,6 +118,7 @@ impl LevelPlayer {
                 position: cam.position - Vec3::Y * eye_offset,
                 has_start: true,
                 level_centre,
+                level_min_y,
                 level_top_y,
                 wait_elapsed: 0.0,
                 last_space_down: false,
@@ -128,6 +132,7 @@ impl LevelPlayer {
                 position: feet + Vec3::Y * HALF_HEIGHT,
                 has_start: true,
                 level_centre,
+                level_min_y,
                 level_top_y,
                 wait_elapsed: 0.0,
                 last_space_down: false,
@@ -139,6 +144,7 @@ impl LevelPlayer {
                 position: Vec3::new(level_centre.x, level_max.y + 20.0, level_centre.z),
                 has_start: false,
                 level_centre,
+                level_min_y,
                 level_top_y,
                 wait_elapsed: 0.0,
                 last_space_down: false,
@@ -190,32 +196,50 @@ impl LevelPlayer {
         self.rules.yaw = (-heading).rem_euclid(std::f32::consts::TAU);
     }
 
+    /// Places the player onto walkable ground immediately after static level
+    /// colliders and broadphase are built so initial camera, grass warm-up, and
+    /// script `actor` spawn see the true ground height on Frame 0.
+    pub fn place_initial(&mut self, jolt: &JoltWorld) {
+        if self.rules.waiting {
+            self.try_place_on_ground(jolt, 0.0);
+        }
+    }
+
     fn try_place_on_ground(&mut self, jolt: &JoltWorld, dt: f32) {
         let filter = SpatialQueryFilter::DEFAULT;
+        let sweep_depth = (self.level_top_y - self.level_min_y + 60.0).max(500.0);
         if self.has_start {
-            let probe_from = self.feet() + Vec3::Y * 0.5;
-            if let Some(hit) = jolt.cast_ray_filtered(probe_from, Vec3::NEG_Y, 5.0, filter)
+            let feet = self.feet();
+            let near_from = feet + Vec3::Y * 1.5;
+            if let Some(hit) = jolt.cast_ray_filtered(near_from, Vec3::NEG_Y, 6.5, filter)
                 && rules::walkable([hit.normal.x, hit.normal.y, -hit.normal.z])
             {
                 self.position.y = hit.point.y + HALF_HEIGHT + 0.01;
                 self.rules.place(true);
                 return;
             }
-        } else {
-            for [ox, oz] in ground_search() {
-                let probe_from = Vec3::new(
-                    self.level_centre.x + ox,
-                    self.level_top_y,
-                    self.level_centre.z - oz,
-                );
-                if let Some(hit) = jolt.cast_ray_filtered(probe_from, Vec3::NEG_Y, 500.0, filter)
-                    && rules::walkable([hit.normal.x, hit.normal.y, -hit.normal.z])
-                {
-                    self.position =
-                        Vec3::new(probe_from.x, hit.point.y + HALF_HEIGHT + 0.01, probe_from.z);
-                    self.rules.place(true);
-                    return;
-                }
+            let column_from = Vec3::new(feet.x, self.level_top_y, feet.z);
+            if let Some(hit) = jolt.cast_ray_filtered(column_from, Vec3::NEG_Y, sweep_depth, filter)
+                && rules::walkable([hit.normal.x, hit.normal.y, -hit.normal.z])
+            {
+                self.position = Vec3::new(feet.x, hit.point.y + HALF_HEIGHT + 0.01, feet.z);
+                self.rules.place(true);
+                return;
+            }
+        }
+        for [ox, oz] in ground_search() {
+            let probe_from = Vec3::new(
+                self.level_centre.x + ox,
+                self.level_top_y,
+                self.level_centre.z - oz,
+            );
+            if let Some(hit) = jolt.cast_ray_filtered(probe_from, Vec3::NEG_Y, sweep_depth, filter)
+                && rules::walkable([hit.normal.x, hit.normal.y, -hit.normal.z])
+            {
+                self.position =
+                    Vec3::new(probe_from.x, hit.point.y + HALF_HEIGHT + 0.01, probe_from.z);
+                self.rules.place(true);
+                return;
             }
         }
 

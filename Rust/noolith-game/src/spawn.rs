@@ -378,6 +378,9 @@ fn changer_start(object: &SpawnObject, level: &str) -> Option<PlayerStart> {
     if !changer.level.eq_ignore_ascii_case(level) {
         return None;
     }
+    if changer.next_position.iter().all(|v| v.abs() < 1e-3) {
+        return None;
+    }
     let m = xray_angles_to_unreal(&changer.next_angles, &changer.next_position);
     Some(PlayerStart {
         position: [m[9], m[10], m[11]],
@@ -596,5 +599,39 @@ mod tests {
         assert_eq!(brk.health, 1.0);
         assert_eq!(brk.config.remove_time, 8.0);
         assert!((brk.config.immunity_factor - 1.4).abs() < 1e-5);
+    }
+
+    #[test]
+    fn uninitialized_zero_destination_level_changer_is_skipped() {
+        let make_changer = |next_pos: [f32; 3]| {
+            let mut state = Vec::new();
+            state.extend_from_slice(&7u16.to_le_bytes());
+            state.extend_from_slice(&1.5f32.to_le_bytes());
+            state.extend_from_slice(&1u32.to_le_bytes());
+            state.extend_from_slice(&1234u32.to_le_bytes());
+            state.extend_from_slice(&0u32.to_le_bytes());
+            state.push(0);
+            state.extend_from_slice(&u32::MAX.to_le_bytes());
+            state.extend_from_slice(&u32::MAX.to_le_bytes());
+            state.push(0);
+            state.push(3);
+            state.extend_from_slice(&5u16.to_le_bytes());
+            state.extend_from_slice(&77u32.to_le_bytes());
+            for f in [next_pos[0], next_pos[1], next_pos[2], 0.0, 0.5, 0.0] {
+                state.extend_from_slice(&f.to_le_bytes());
+            }
+            state.extend_from_slice(b"jupiter\0start\0\x01");
+            SpawnObject {
+                section: "level_changer".to_owned(),
+                version: 128,
+                state,
+                ..SpawnObject::default()
+            }
+        };
+
+        assert!(changer_start(&make_changer([0.0, 0.0, 0.0]), "jupiter").is_none());
+        let valid = changer_start(&make_changer([12.0, 20.5, -34.0]), "jupiter")
+            .expect("non-zero level changer destination");
+        assert_eq!(valid.position, [-3400.0, 1200.0, 2050.0]);
     }
 }

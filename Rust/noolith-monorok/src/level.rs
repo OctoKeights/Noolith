@@ -964,6 +964,7 @@ impl ActiveLevel {
             start_camera,
             saved_pose,
         );
+        player.place_initial(&physics.jolt);
         let torch = PlayerTorch::load(
             &choice.game_dir,
             start_torch,
