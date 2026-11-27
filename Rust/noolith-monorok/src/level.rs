@@ -743,6 +743,7 @@ impl ActiveLevel {
             }
         }
 
+        let premerged_chunks = scene.premerged_chunks;
         let template_meshes = scene.meshes;
         let mut physic_mesh_use_counts = vec![0usize; template_meshes.len()];
         for placed in &scene.physic {
@@ -806,26 +807,27 @@ impl ActiveLevel {
             .collect();
 
         let raw_piece_count = scene.pieces.len();
-        let mut canonical_look: Vec<usize> = Vec::with_capacity(drawn_looks.len());
-        for (i, dl) in drawn_looks.iter().enumerate() {
-            let first = drawn_looks[..i]
+        let merged_chunks = premerged_chunks.unwrap_or_else(|| {
+            let mut canonical_look: Vec<usize> = Vec::with_capacity(drawn_looks.len());
+            for (i, dl) in drawn_looks.iter().enumerate() {
+                let first = drawn_looks[..i]
+                    .iter()
+                    .position(|prev| prev == dl)
+                    .unwrap_or(i);
+                canonical_look.push(first);
+            }
+            let dedup_pieces: Vec<Piece> = scene
+                .pieces
                 .iter()
-                .position(|prev| prev == dl)
-                .unwrap_or(i);
-            canonical_look.push(first);
-        }
-        let dedup_pieces: Vec<Piece> = scene
-            .pieces
-            .iter()
-            .map(|p| Piece {
-                mesh: p.mesh,
-                look: canonical_look.get(p.look).copied().unwrap_or(p.look),
-                transform: p.transform,
-                prop: p.prop,
-            })
-            .collect();
-        let merged_chunks =
-            merge_static_pieces(&dedup_pieces, &template_meshes, &scene.mesh_bounds);
+                .map(|p| Piece {
+                    mesh: p.mesh,
+                    look: canonical_look.get(p.look).copied().unwrap_or(p.look),
+                    transform: p.transform,
+                    prop: p.prop,
+                })
+                .collect();
+            merge_static_pieces(&dedup_pieces, &template_meshes, &scene.mesh_bounds)
+        });
         let mut piece_entities = Vec::with_capacity(merged_chunks.len());
         for chunk in merged_chunks {
             let Some(&mat_slot) = material_slots.get(chunk.look) else {

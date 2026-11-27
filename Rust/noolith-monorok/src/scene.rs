@@ -209,6 +209,7 @@ pub struct LevelScene {
     pub images: Vec<RuntimeTextureAsset>,
     pub looks: Vec<Look>,
     pub pieces: Vec<Piece>,
+    pub premerged_chunks: Option<Vec<crate::level::MergedStaticChunk>>,
     pub hom: Option<Arc<HomMesh>>,
     pub models: Vec<ModelScene>,
     pub animated: Vec<PlacedModel>,
@@ -239,6 +240,7 @@ impl LevelScene {
             images: Vec::new(),
             looks: Vec::new(),
             pieces: Vec::new(),
+            premerged_chunks: None,
             hom: None,
             models: Vec::new(),
             animated: Vec::new(),
@@ -1489,6 +1491,31 @@ pub fn load(
             Err(err) => builder.scene.problems.push(format!("level.hom: {err}")),
         }
     }
+    let mut canonical_look: Vec<usize> = Vec::with_capacity(builder.scene.looks.len());
+    for (i, look) in builder.scene.looks.iter().enumerate() {
+        let first = builder.scene.looks[..i]
+            .iter()
+            .position(|prev| prev == look)
+            .unwrap_or(i);
+        canonical_look.push(first);
+    }
+    let dedup_pieces: Vec<Piece> = builder
+        .scene
+        .pieces
+        .iter()
+        .map(|p| Piece {
+            mesh: p.mesh,
+            look: canonical_look.get(p.look).copied().unwrap_or(p.look),
+            transform: p.transform,
+            prop: p.prop,
+        })
+        .collect();
+    builder.scene.premerged_chunks = Some(crate::level::merge_static_pieces(
+        &dedup_pieces,
+        &builder.scene.meshes,
+        &builder.scene.mesh_bounds,
+    ));
+
     let missing = std::mem::take(&mut builder.missing_textures);
     if !missing.is_empty() {
         let shown: Vec<&str> = missing.iter().take(5).map(String::as_str).collect();

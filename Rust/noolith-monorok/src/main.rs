@@ -1360,9 +1360,9 @@ impl MonorokGame for NoolithApp {
                 }
 
                 // Settle ground placement, run initial actor + A-Life switches,
-                // and pre-load HUD inventory models BEFORE Frame 0 so everything
-                // uploads in a single `VulkanAaaaPipeline` build.
-                for _ in 0..8 {
+                // and pre-load initial HUD/NPC models; subsequent A-Life waves
+                // stream incrementally via `VulkanAaaaPipeline::append_meshes`.
+                for _ in 0..2 {
                     if !spawned.player.rules.waiting {
                         break;
                     }
@@ -1402,9 +1402,9 @@ impl MonorokGame for NoolithApp {
                     );
                     let warm_fov = ctx.environment.fov_y_degrees;
                     let ui_vp = game_ui::ui_logical_viewport(viewport);
-                    for _ in 0..240 {
+                    for _ in 0..32 {
                         let _ = sc.step(
-                            0.0005,
+                            0.002,
                             false,
                             &self.shell,
                             &mut spawned.player,
