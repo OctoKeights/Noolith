@@ -11,11 +11,10 @@
   commit it's on (`.git/HEAD`, `git status`): another session may be working on another branch,
   and files written from a different base overwrite its work.
 - Fetch before pushing, so the push goes on top of the latest branch.
-- Run the NoolithData tests before committing anything that touches `Converter/` (build
-  `Converter` with CMake and run `NoolithDataTests`; see `Converter/README.md`).
 - `unreal-last` keeps the last commit with Unreal in it (`48f6052`), and `bevy-last` keeps the
   last commit with Bevy, Solari and Avian in it (`9b8f60b`), for reference: never commit to
-  either.
+  either. The C++ reference core (`Converter/`, `ThirdParty/luabind/`, `ThirdParty/Theora/`) was
+  retired on 28 November 2026 once the Rust port and Monorok front end were complete.
 
 ## The game: Rust, drawn and simulated on Monorok
 - Rust owns the game (`Rust/`); Monorok (`https://github.com/OctoKeights/Monorok`) draws and
@@ -39,27 +38,12 @@
   tests across the unified workspace.
 
 ## The Rust rewrite
-- The game core is ported from C++ to Rust (plan and rules in `docs/RUST_REWRITE.md`).
-- Run `cargo test` in `Rust/` before committing anything that touches it. A ported module also
-  has to pass `Rust/parity.sh` against the C++ on the games' files.
-- A Rust module names the C++ file it is a port of and keeps its behaviour. No third-party
-  crates in `noolith-data`: the standard library and Sam's own ports only. `rustb-vorbis` is the
-  port of stb_vorbis, from https://github.com/OctoKeights/rustb-vorbis, held to one commit by
-  `rev` in `Rust/noolith-data/Cargo.toml`; a change to the decoder goes into that repository,
-  then `rev` moves on here. `rustbcx` is the port of bc7enc_rdo (texture block compression)
-  and of its `bc7e.ispc`, from https://github.com/OctoKeights/rustbcx, held to one commit the
-  same way; a change to it goes into that repository, where it has to pass
-  `compare/compare.sh` against the originals (the C++ library; for `bc7e`, the strict ISPC
-  build, which needs the ISPC compiler), then `rev` moves on here. `theora_nrp` is the port of
-  libtheora's decoder, which the videos need, from https://github.com/OctoKeights/theora_nrp,
-  held to one commit by `rev` the same way; `ogg_nrp`, the port of libogg under it, from
-  https://github.com/OctoKeights/ogg_nrp, is taken from the same place theora_nrp takes it
-  (no `rev`, so that the two are one crate; Cargo.lock holds it at one commit). A change to
-  either goes into its repository, where it has to pass its `compare/compare.sh` against the C
-  library (checkouts of xiph/ogg and xiph/theora); then `rev` (or the lock) moves on here, and
-  `parity.sh`'s `video` runs on the test videos in `Rust/test-videos`.
-- The C++ core (`Converter/`) is the reference the Rust is compared with: fixes only there. It
-  stays until the game no longer needs the comparisons (Sam's call).
+- The game core was ported from C++ to Rust (history and rules in `docs/RUST_REWRITE.md`).
+- Run `cargo test` in `Rust/` before committing anything that touches it.
+- A Rust module names the C++ / OpenXRay file it is a port of and keeps its behaviour. No
+  third-party crates anywhere in `Rust/`: the standard library, `Monorok`, and Sam's own ports
+  only (`rustb-vorbis`, `rustbcx`, `theora_nrp`, `ogg_nrp`, each held to one commit by `rev` in
+  `Cargo.toml` / `Cargo.lock`).
 
 ## Hard rules
 - Never commit anything from the games (S.T.A.L.K.E.R., Anomaly) or converted from them: the
@@ -68,10 +52,3 @@
 - No PowerShell, in scripts or in instructions.
 - Keep the log quiet: what happens every frame or for every object goes to `debug!` or
   `trace!`; `info!` and `warn!` only for what the user needs to see.
-
-## The C++ reference
-- C++20, plain C++: `Converter/NoolithData` (the library and its tests), the C++ converter,
-  the script harness, and the script engine's `Converter/ScriptCore`. Ports name the OpenXRay
-  class or function they come from.
-- Warnings are errors under MSVC: no local or parameter named like a class member (C4458), no
-  implicit narrowing conversions.

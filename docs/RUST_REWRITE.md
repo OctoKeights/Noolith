@@ -6,8 +6,10 @@ draws and plays what the core says and passes the player's input in. The C++ alr
 shape (plain C++ core, Unreal as front end), so this is a port module by module, not a redesign.
 
 On 19 November 2026 Unreal was removed, and Bevy became the front end (`docs/BEVY_FRONT_END.md`).
-Bevy is Rust, so it uses the core's crates directly: the C interface for Unreal (stage 7) stopped,
-and its logic moves into the core as the Bevy port needs it.
+On 25 November 2026 Bevy, Solari and Avian were replaced by the Monorok Engine
+(`docs/MONOROK_FRONT_END.md`). On 28 November 2026, with all core stages, `NoolithConverter`,
+GPU compute particles (`xray_particles_gpu.slang`), and the Monorok front end complete, the legacy
+C++ reference directory (`Converter/`, `ThirdParty/luabind/`, `ThirdParty/Theora/`) was retired.
 ## Contents
 
 - [What moves and what stays](#what-moves-and-what-stays)
@@ -956,24 +958,19 @@ two had; their test videos stay in `Rust/test-videos` for `parity.sh`'s `video`.
 
 ## Running it
 
-```
+```sh
 cd Rust
-cargo test                                   # the unit tests
-./parity.sh <C++ build folder> <game folder>...        # installs (archives) and converted games (configs)
-cargo run --release -p noolith-converter -- convert <game folder> <out folder>   # the converter
+cargo test                                                                        # unit, format, and Lua tests
+cargo run --release -p noolith-converter -- convert <game folder> <out folder>    # the converter
+cargo run --release -p noolith-monorok                                            # the game on Monorok
 ```
 
 The converter is `target/release/NoolithConverter` once built; without arguments it lists its
-commands, which are the C++ program's (`Converter/README.md`).
+commands (`detect`, `identify`, `archives`, `list`, `index`, `extract`, `verify`, `textures`,
+`convert`, `levels`).
 
-The script crate needs LuaJIT's static library: set `NOOLITH_LUAJIT_LIB_DIR` to the folder that
-holds it (`libluajit.a`, or `luajit.lib` / `lua51.lib`) before `cargo test`. Without it the crate
-builds empty and the rest still tests. `noolith-lua-check [--run] <scripts folder>...` compiles
-a game's scripts through the Rust engine and, with `--run`, says how many get through their top
-level with what the engine has so far. `./parity-lua.sh <C++ harness> <converted game folder>
-<level>` compares the two script engines on the Lua reports in `noolith-script/tests`: the plain
-ones in an engine with no game under it, the `game_*` ones on the game's data, and the
-`newgame_*` ones on the new
-game each engine makes of it.
-
-On Windows run `cargo test` from a command prompt; `parity.sh` needs a POSIX shell (Git Bash).
+On Windows MSVC, `noolith-script/build.rs` builds `ThirdParty/LuaJIT` automatically. On Linux and
+macOS, set `NOOLITH_LUAJIT_LIB_DIR` to the folder holding `libluajit.a` before `cargo test`
+(without it, and with `NOOLITH_LUAJIT_EXTERNAL=1`, the crate type-checks without linking LuaJIT).
+`noolith-lua-check [--run] <scripts folder>...` compiles a game's scripts through the Rust engine
+and, with `--run`, checks top-level execution.

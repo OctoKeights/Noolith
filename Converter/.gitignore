@@ -1,6 +1,0 @@
-build/
-out/
-out-*/
-.vs/
-CMakeSettings.json
-CMakeUserPresets.json
