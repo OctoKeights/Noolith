@@ -141,6 +141,7 @@ pub const SETTINGS: &[Setting] = &[
 /// Developer console variables (not listed on the player's Settings page, but
 /// readable, writable and persisted in `Settings.ini` under `[Noolith]`).
 pub const DEV_SETTINGS: &[Setting] = &[
+    slider("Walk speed", "noolith.WalkSpeed", 0.5, 3.0, 1.4),
     toggle("Log level load times", "noolith.LoadTimes", false),
     toggle("Profile script startup", "noolith.ScriptProfile", false),
     toggle("Log script print output", "noolith.ScriptLog", false),

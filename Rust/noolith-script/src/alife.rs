@@ -523,6 +523,8 @@ pub struct ALife {
     time_factor: f32,
     objects_per_update: Cell<u32>,
     schedule_cursor: Cell<u16>,
+    switch_cursor: Cell<usize>,
+    tasks_accum_ms: Cell<u32>,
     switchables: RefCell<Vec<u16>>,
     switchables_dirty: Cell<bool>,
     /// Whether a section's `script_binding` is the trigger zones'
@@ -589,6 +591,8 @@ impl ALife {
                     .map_or(10, |v| atoi(v).max(1) as u32),
             ),
             schedule_cursor: Cell::new(0),
+            switch_cursor: Cell::new(0),
+            tasks_accum_ms: Cell::new(200),
             switchables: RefCell::new(Vec::new()),
             switchables_dirty: Cell::new(true),
             script_zone_sections: RefCell::new(BTreeMap::new()),
@@ -1549,9 +1553,9 @@ impl ALife {
         self.switchables_dirty.set(true);
     }
 
-    /// Returns the objects that switch by themselves: people and monsters out of
-    /// squads, and the squads.
-    fn switchables(&self, core: &Core) -> Vec<u16> {
+    /// Rebuilds the cached list of objects that switch by themselves (people and
+    /// monsters out of squads, squads, and scripted level objects) when dirty.
+    fn ensure_switchables(&self, core: &Core) {
         if self.switchables_dirty.replace(false) {
             let candidates: Vec<(u16, ServerRef)> = self
                 .objects
@@ -1579,8 +1583,8 @@ impl ALife {
                 }
             }
             *self.switchables.borrow_mut() = switchables;
+            self.switch_cursor.set(0);
         }
-        self.switchables.borrow().clone()
     }
 
     /// Returns whether this is a trigger zone the scripts run: a plain space
@@ -2952,9 +2956,47 @@ impl ALife {
             }
         }
         let actor_level = self.level_of_vertex(core, actor.borrow().game_vertex_id);
-        // `update_switch`: the people and monsters and the squads. The rest of the
-        // level's objects are the level's own for now.
-        for id in self.switchables(core) {
+        // `update_switch`: slice online/offline switch evaluation across frames
+        // (sweeping all objects during level-load warm-up or small worlds) so 900+
+        // online level objects don't run 1,800 Lua `can_switch_*` calls every frame.
+        self.ensure_switchables(core);
+        let switch_batch: Vec<u16> = {
+            let list = self.switchables.borrow();
+            let len = list.len();
+            let budget = if self.objects_per_update.get() >= 512 || len <= 64 {
+                len
+            } else {
+                (self.objects_per_update.get() as usize * 6).clamp(48, 96)
+            };
+            if budget >= len {
+                self.switch_cursor.set(0);
+                list.clone()
+            } else {
+                let mut out = Vec::with_capacity(budget);
+                let mut idx = self.switch_cursor.get() % len;
+                for _ in 0..len {
+                    let id = list[idx];
+                    idx = (idx + 1) % len;
+                    let relevant = self.object(id).is_some_and(|obj| {
+                        let o = obj.borrow();
+                        o.parent_id == 0xFFFF
+                            && (o.online
+                                || o.kind.is(Kind::Group)
+                                || (actor_level != 0xFF
+                                    && self.level_of_vertex(core, o.game_vertex_id) == actor_level))
+                    });
+                    if relevant {
+                        out.push(id);
+                        if out.len() >= budget {
+                            break;
+                        }
+                    }
+                }
+                self.switch_cursor.set(idx);
+                out
+            }
+        };
+        for id in switch_batch {
             let Some(object) = self
                 .object(id)
                 .filter(|object| object.borrow().parent_id == 0xFFFF)
@@ -4289,7 +4331,13 @@ impl Core {
             simulator.update(self, delta_ms);
             self.sync_actor_inventory();
             self.update_level_objects(delta_ms);
-            self.update_tasks();
+            let accum = simulator.tasks_accum_ms.get().saturating_add(delta_ms);
+            if accum >= 200 {
+                simulator.tasks_accum_ms.set(0);
+                self.update_tasks();
+            } else {
+                simulator.tasks_accum_ms.set(accum);
+            }
             self.update_news();
         }
     }

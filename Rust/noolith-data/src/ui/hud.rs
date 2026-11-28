@@ -1184,8 +1184,8 @@ fn draw_minimap(d: &HudData) {
     let px_per_mx = (f.width() * 0.5) / radius_m;
     let px_per_mz = (f.height() * 0.5) / radius_m;
 
-    let rx = (f.width() * 0.49).max(1.0);
-    let ry = (f.height() * 0.49).max(1.0);
+    let rx = (f.width() * 0.50).max(1.0);
+    let ry = (f.height() * 0.50).max(1.0);
     let rounded = d.minimap_rounded.get();
 
     with_ui(|ui| ui.push_scissor(&f));
@@ -1200,20 +1200,23 @@ fn draw_minimap(d: &HudData) {
         let y2 = cy + (pos[2] - l.bound.y1) * px_per_mz;
         let map_rect = Rect::new(x1, y1, x2, y2);
         if rounded {
-            const BANDS: usize = 32;
-            for b in 0..BANDS {
-                let by1 = cy - ry + (2.0 * ry) * (b as f32 / BANDS as f32);
-                let by2 = cy - ry + (2.0 * ry) * ((b + 1) as f32 / BANDS as f32);
-                let ny = (((by1 + by2) * 0.5 - cy) / ry).clamp(-1.0, 1.0);
-                let half_chord = rx * (1.0 - ny * ny).max(0.0).sqrt();
-                if half_chord <= 0.5 {
-                    continue;
-                }
-                let band = Rect::new(cx - half_chord, by1, cx + half_chord, by2);
-                with_ui(|ui| ui.push_scissor(&band));
-                hud_quad(&l.texture, map_rect, WHITE, 0.0);
-                with_ui(|ui| ui.pop_scissor());
-            }
+            let circle_rect = Rect::new(cx - rx, cy - ry, cx + rx, cy + ry);
+            with_ui(|ui| {
+                let (file, texels) = match ui.textures.find(&l.texture) {
+                    Some(t) => (t.file.clone(), t.scaled_rect()),
+                    None => (l.texture.clone(), Rect::new(0.0, 0.0, -1.0, -1.0)),
+                };
+                ui.push_scissor(&circle_rect);
+                ui.add_quad(DrawQuad {
+                    texture: file,
+                    texels,
+                    screen: map_rect,
+                    color: WHITE,
+                    circular_clip: true,
+                    ..DrawQuad::default()
+                });
+                ui.pop_scissor();
+            });
         } else {
             hud_quad(&l.texture, map_rect, WHITE, 0.0);
         }
@@ -1486,10 +1489,10 @@ mod tests {
             .iter()
             .filter(|q| q.texture == "map\\map_jupiter")
             .collect();
-        assert!(map_quads.len() >= 20);
+        assert_eq!(map_quads.len(), 1);
         assert!(
-            map_quads.iter().all(|q| !q.scissor.contains(30.0, 30.0)),
-            "square corner excluded by circular radar scissor bands"
+            map_quads[0].circular_clip && map_quads[0].clipped,
+            "rounded CoP radar uses analytical GPU circular aperture clipping"
         );
         window_destroy(&*hud);
     }

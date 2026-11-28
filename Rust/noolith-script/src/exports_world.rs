@@ -885,14 +885,13 @@ impl Core {
                     }
                 }
 
-                let is_heli = alife
-                    .as_ref()
-                    .and_then(|a| a.object(obj_id))
-                    .and_then(|s| s.try_borrow().ok().map(|s| s.kind.is(Kind::Helicopter)))
-                    .unwrap_or(false)
+                let is_heli = o.world.heli.state != 0
                     || o.world.heli.dest_position.is_some()
                     || !o.world.heli.patrol_path.is_empty()
-                    || o.world.heli.round_center.is_some();
+                    || o.world.heli.round_center.is_some()
+                    || o.world.heli.enemy_id != 0xFFFF
+                    || o.world.heli.enemy_pos.is_some()
+                    || o.world.heli.look_point.is_some();
                 if is_heli {
                     let mut pos =
                         Fvector::new(o.desc.position[0], o.desc.position[1], o.desc.position[2]);
@@ -1079,18 +1078,20 @@ impl Core {
             }
         }
 
-        let script_anim_cb = self.script_callback_id("script_animation");
-        if script_anim_cb >= 0 {
-            for obj in anim_ended {
-                if obj
-                    .try_borrow()
-                    .is_ok_and(|o| o.has_callback(script_anim_cb))
-                {
-                    self.object_callback(
-                        &obj,
-                        script_anim_cb,
-                        &[Arg::Bool(true), Arg::Number(0.0)],
-                    );
+        if !anim_ended.is_empty() {
+            let script_anim_cb = self.script_callback_id("script_animation");
+            if script_anim_cb >= 0 {
+                for obj in anim_ended {
+                    if obj
+                        .try_borrow()
+                        .is_ok_and(|o| o.has_callback(script_anim_cb))
+                    {
+                        self.object_callback(
+                            &obj,
+                            script_anim_cb,
+                            &[Arg::Bool(true), Arg::Number(0.0)],
+                        );
+                    }
                 }
             }
         }
@@ -1099,6 +1100,9 @@ impl Core {
             ("trader_head_anim_request", trader_head_ended),
             ("trader_sound_end", trader_snd_ended),
         ] {
+            if list.is_empty() {
+                continue;
+            }
             let cb_id = self.script_callback_id(cb_name);
             if cb_id >= 0 {
                 for obj in list {
@@ -1109,22 +1113,24 @@ impl Core {
             }
         }
 
-        let heli_pt_cb = self.script_callback_id("helicopter_on_point");
-        if heli_pt_cb >= 0 {
-            for (obj, dist, pt, idx) in heli_points {
-                if obj.try_borrow().is_ok_and(|o| o.has_callback(heli_pt_cb)) {
-                    let push_pt = || {
-                        let _ = Stack { l: self.state() }.push_object(pt);
-                    };
-                    self.object_callback(
-                        &obj,
-                        heli_pt_cb,
-                        &[
-                            Arg::Number(f64::from(dist)),
-                            Arg::Push(&push_pt),
-                            Arg::Number(f64::from(idx)),
-                        ],
-                    );
+        if !heli_points.is_empty() {
+            let heli_pt_cb = self.script_callback_id("helicopter_on_point");
+            if heli_pt_cb >= 0 {
+                for (obj, dist, pt, idx) in heli_points {
+                    if obj.try_borrow().is_ok_and(|o| o.has_callback(heli_pt_cb)) {
+                        let push_pt = || {
+                            let _ = Stack { l: self.state() }.push_object(pt);
+                        };
+                        self.object_callback(
+                            &obj,
+                            heli_pt_cb,
+                            &[
+                                Arg::Number(f64::from(dist)),
+                                Arg::Push(&push_pt),
+                                Arg::Number(f64::from(idx)),
+                            ],
+                        );
+                    }
                 }
             }
         }

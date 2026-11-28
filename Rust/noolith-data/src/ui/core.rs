@@ -841,6 +841,9 @@ pub struct DrawQuad {
     /// Radians clockwise, with the rectangle turned about its centre (a map's
     /// heading arrow).
     pub angle: f32,
+    /// Analytical anti-aliased circular/elliptical aperture clip to `scissor`
+    /// (for Call of Pripyat's rounded `CUIZoneMap` radar).
+    pub circular_clip: bool,
 }
 
 impl Default for DrawQuad {
@@ -855,6 +858,7 @@ impl Default for DrawQuad {
             clipped: false,
             turn: 0,
             angle: 0.0,
+            circular_clip: false,
         }
     }
 }

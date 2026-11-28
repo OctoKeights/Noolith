@@ -1106,20 +1106,26 @@ impl Core {
             };
             let o = object.borrow();
             // `CCustomMonster::net_Spawn`: `shedule.t_min` = 100 and `t_max` = 250.
-            // Anything else keeps `ScheduledBase`'s.
-            if alife
-                .object(o.desc.id)
-                .is_some_and(|server| server.borrow().kind.is(Kind::Creature))
-            {
-                scheduled.t_min = 100;
-                scheduled.t_max = 250;
+            // Distant anomalies and space restrictors use a 250 ms floor so 800+
+            // level zones don't flood `CSheduler` every 30 ms, while zones near the
+            // camera (`<= 18 m`) tick at 50 ms for instant trigger response.
+            let dist = o.position().distance_to(camera);
+            if let Some(server) = alife.object(o.desc.id) {
+                let s = server.borrow();
+                if s.kind.is(Kind::Creature) {
+                    scheduled.t_min = 100;
+                    scheduled.t_max = 250;
+                } else if s.kind.is(Kind::CustomZone) || s.kind.is(Kind::Restrictor) {
+                    scheduled.t_min = if dist <= 18.0 { 50 } else { 250 };
+                    scheduled.t_max = 1000;
+                }
             }
             // `CGameObject::shedule_Scale`: the distance to the camera over 200 m.
             // `CAI_Stalker`'s is 0 while its scripts ask for the sniper's update rate.
             scheduled.scale = if o.sniper_update_rate {
                 0.0
             } else {
-                o.position().distance_to(camera) / 200.0
+                dist / 200.0
             };
             true
         };
