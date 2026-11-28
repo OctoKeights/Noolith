@@ -51,11 +51,11 @@ the entire Noolith repository **zero crates.io dependencies**.
 | `menu.rs`, `game_menu.rs`, `loading.rs` | `NoolithMenuGameMode`, `NoolithLevelMenu`, `NoolithLoadingScreen` | Launcher (`Play`, `Install`, `Settings`, `Quit`), in-level settings overlay, background `LevelScene` loader & fade-in |
 | `console.rs` | `NoolithDebugHUD`, `NoolithTestBootstrap`, `console.rs` | Interactive `` ` `` console, `ArrowUp`/`ArrowDown` history, Tab completion, `noolith.*` commands/settings, `ShownTexture` preview |
 | `test_run.rs`, `benchmark.rs` | `test_run.rs`, `benchmark.rs` | `--screenshot`, `noolith.Shot`, unattended `noolith.Test` level sequences, `--benchmark` frame timing |
-| `textures.rs`, `materials.rs` | `NoolithTextureLoader`, `NoolithMaterialBuilder` | `.ntex` -> linear/sRGB `RGBA8` mip-seek decode (`1,008`-tile `256x256` `gPbrAtlas` + `220`-layer `1024x1024` `16x`-anisotropic `gHiResPbrArray`), `TextureKind::Cube` right-handed `6x1` sky cubemap strips, `512x512` `*_bump` + `*_bump#` normal maps, 4-layer terrain splats + triplanar cliffs, `RuntimeMaterialDesc` optical lobes |
+| `textures.rs`, `materials.rs` | `NoolithTextureLoader`, `NoolithMaterialBuilder` | Native `BC1`–`BC7` (`UNORM` & `SRGB`, up to `4096x4096`, `1..=13` mips) bindless 2D texture streaming (`gBindlessTextures[2048]`, zero CPU `BC7` unpack), `TextureKind::Cube` right-handed `6x1` sky cubemap strips, `1024x1024` mipmapped `*_bump` + `*_bump#` normal maps, 4-layer terrain splats + triplanar cliffs, soft Multiply/Lit-Alpha decals (`particle_blend_mode = 4/5`), animated 8-wave golden-angle water & shoreline fade, `RuntimeMaterialDesc` optical lobes |
 | `scene.rs`, `level.rs` | `NoolithLevelActor`, `NoolithMeshLoader` | `.nmesh` static/skinned/collision parsing, worker-thread `merge_static_pieces` (`480` static chunks), `ActiveLevel` entities, RT-safe `HomRasterizer` (`level.hom`) distant occlusion (retaining nearby `< 60 m` shadow-casting roofs/walls in `gSceneTlas`) |
-| `grass.rs` | `NoolithGrass` | Pre-allocated deformable `level.details` pools (`warm_up` + worker-thread 16 m block streaming with zero `topology_generation` churn) |
+| `grass.rs` | `NoolithGrass` | Pre-allocated deformable `level.details` pools (`warm_up`, worker-thread 16 m block streaming, and weather + anomaly vortex wind blade bending with zero `topology_generation` churn) |
 | `lamps.rs`, `torch.rs` | `NoolithLamp`, `NoolithTorch` | Ray-traced `PointLight` & `SpotLight` spawning, irradiance-sorted `ACTIVE_LIGHT_BUDGET = 48` (deterministic `<= 64` direct-light path), head-mounted player `[torch_definition]` |
-| `environment.rs` | `NoolithEnvironment`, `sky.rs`, `fog.rs`, `exposure.rs` | Weather & day-night cycle mapped onto `SceneEnvironment` sun, dual `sky2` cubemaps (`gSkyCubemapStripA/B`) + scrolling `clouds2` dome (`gSkyCloudsTex`), fog, `AgxPunchy` tonemap & Unreal-style bounded center-weighted eye adaptation (`[baseEv - 1.55, baseEv + 1.25]`) |
+| `environment.rs` | `NoolithEnvironment`, `sky.rs`, `fog.rs`, `exposure.rs` | Weather & day-night cycle mapped onto `SceneEnvironment` sun, wind velocity (`wind_direction` / `wind_velocity` -> foliage flutter, water waves, & grass sway), dual `sky2` cubemaps (`gSkyCubemapStripA/B`) + scrolling `clouds2` dome (`gSkyCloudsTex`), fog, `AgxPunchy` tonemap & Unreal-style bounded center-weighted eye adaptation (`[baseEv - 2.10, baseEv + 1.25]`) |
 | `models.rs` | `NoolithSkeletal`, `models.rs` | Async `RuntimeModels` loader, `Animator` skeletal poses, zero-readback GPU compute skinning (`csSkinVerticesBatch`) + inline `BLAS` refits (`MAX_BLAS_REFITS_PER_FRAME = 96`), hidden-addon culling |
 | `physics.rs` | `NoolithPhysics`, `physics.rs` | `JoltWorld` static `TriMesh` cells, multi-body `Shell` ragdolls/doors/hanging lamps, breakable joints, `O_BRKBL` panes, `CPHDestroyable` crates |
 | `player.rs` | `NoolithCharacter`, `player.rs` | `CharacterVirtual` first-person movement, swept vertical floor/ceiling ground placement, crouch overhead probe, stair step-up, crate pushing, wading, fly/noclip, `Hor+` ultrawide FOV, `.anm` camera effectors |
@@ -64,14 +64,34 @@ the entire Noolith repository **zero crates.io dependencies**.
 | `game.rs`, `hands.rs` | `UNoolithGameUiSubsystem::UpdateActor`, `NoolithPlayerHud` | `PlayerGame` actor stamina/condition/weapons, interpolation-locked `[actor_hud]` arms + weapon + left-hand detector, muzzle & detector lights |
 | `items.rs`, `people.rs`, `bullets.rs`, `anomalies.rs` | `NoolithItems`, `NoolithCombat`, `NoolithAnomalies` | Lying world items & raycast pickup, online A-Life creatures & ragdoll corpses, ballistic `Flights`/bolts/grenades/wallmarks/tracers, anomalous zones & telekinesis |
 | `game_ui.rs` | `NoolithGameUi` | `1024x768` HUD (`1024x1024` `gUiHiResAtlas`, 16:9 ultrawide aspect lock & corner anchoring, 1-px SDF-clipped circular CoP radar, arbitrary-angle rotated sprites, quarter-turned UVs, additive blending), inventory, PDA, talk/trade/search/upgrade dialogs, `.ogm` `TheoraVideo`, `SavedGame` v2 |
-| `particles.rs` | `NoolithParticles` | Multi-threaded `particles.xr` `ParticlePlayer` simulation, `Surfaces` level collision ray-picks, camera/path-aligned `SpriteBatch` draws with dynamic flipbook UVs, per-vertex RGBA colors, and multi-layer ray-through premultiplied/additive shading across `32` pre-warmed `256`-quad deformable pool slots |
+| `particles.rs` | `NoolithParticles` | GPU compute `particles.xr` simulation (`GpuParticles` + `xray_particles_gpu.slang` 7-pass Slang compute writing directly into `32` pre-warmed `1,024`-quad deformable `BLAS` pools, with seamless multi-threaded CPU `ParticlePlayer` fallback), `Surfaces` level collision ray-picks, dynamic flipbook UVs, per-vertex RGBA colors, and multi-layer ray-through premultiplied/additive shading |
 
-## Engine integration & remaining upstream roadmap
+## Engine integration
 
-`noolith-monorok` currently pins Monorok `c3c7e257`, with the RHI, ray-tracing, UI, skinning,
-sky, post-process, input, and audio capabilities integrated upstream in `OctoKeights/Monorok`:
+`noolith-monorok` currently pins Monorok `c19228cd`, with the RHI, ray-tracing, bindless `BC1`–`BC7`
+textures, GPU compute particles, UI, skinning, sky, post-process, Linux X11/Vulkan, input, and audio
+capabilities integrated upstream in `OctoKeights/Monorok`:
 
-1. **Completed upstream in Monorok (`c3c7e257`):**
+1. **Completed upstream in Monorok (`c19228cd`):**
+   - **Native `BC1`–`BC7` `2K`–`4K` bindless mip streaming (`VK_EXT_descriptor_indexing`):**
+     `gBindlessTextures[2048]` (`NonUniformResourceIndex` + `maxAnisotropy = 16.0` + analytical Igehy
+     ray-differential `SampleGrad`) streams block-compressed `.ntex` mip chains (`BC1`–`BC7` in both
+     `UNORM` and `SRGB`, plus `RGBA8`/`BGRA8`, up to `4096x4096` and `13` mip levels) directly to VRAM
+     without CPU `BC7` decompression or `srgb_to_linear_lut` passes.
+   - **7-pass Slang GPU compute particle simulation (`shaders/xray_particles_gpu.slang`):**
+     `csParticleWrite`, `csParticlePlayer`, `csParticleEffectMain`, `csParticleEffectChild`,
+     `csParticleFinish`, `csParticleExpandQuads`, and `csParticleClearTailQuads` simulate `particles.xr`
+     effects, child pools, and level collision grids directly on the GPU, expanding camera/path-aligned
+     sprites into deformable `BLAS` vertex buffers with zero CPU readback of geometry and per-frame
+     player completion status readback.
+   - **Animated deep-water dispersion, soft surface decals, & foliage wind (`aaaa_pbr_gi_post.slang`):**
+     8-wave golden-angle dispersion ripples + shallow `waterDepth` shoreline fade & micro-foam on
+     `LookKind::Water` (`IOR = 1.33`); soft Multiply (`particle_blend_mode = 4`) and Lit-Alpha / wet-blood
+     (`particle_blend_mode = 5`) decals on the `0x04u` RayQuery layer; and phase-varied leaf UV/normal
+     wind flutter driven by `SceneEnvironment::wind_velocity`.
+   - **Linux dynamic X11 windowing, `libvulkan.so.1` + `VK_KHR_xlib_surface`, & `lavapipe` CI:**
+     `monorok-platform`, `monorok-rhi-vk`, `monorok-render`, and `monorok` compile and run on both
+     Windows (`Win32` + `vulkan-1.dll`) and Linux (`libX11.so.6` + `libvulkan.so.1` / headless `lavapipe`).
    - **Zero-copy `vkCmdBlitImage` swapchain upscaling, LDS CAS sharpening, & incremental static BVH refit:**
      interactive displays above `1.24M` pixels (`21:9` ultrawide, QHD, 4K) render ray-traced lighting
      and UI at aspect-matched internal resolution and upscale in hardware via `vkCmdBlitImage(..., VK_FILTER_LINEAR)`
@@ -114,13 +134,6 @@ sky, post-process, input, and audio capabilities integrated upstream in `OctoKei
    - **Complete 100-key physical `KeyCode`s, 5-button mouse, & pre-buffered WASAPI audio:**
      full Win32 scan/extended VK translation (`DIK_*` + console history) and `16,384`-sample lock-free
      WASAPI ring with live spatial `gain_db` / `attenuation` / stolen-voice recovery.
-2. **Optional future upstream enhancements (`OctoKeights/Monorok`):**
-   - **Native `BC1`–`BC7` `2K`–`4K` bindless mip streaming:** stream block-compressed `.ntex` mip
-     chains directly into bindless `VK_FORMAT_BC*_UNORM_BLOCK` descriptors without CPU `RGBA8` unpack.
-   - **GPU compute particle simulation:** hook `noolith_data::particles_gpu` directly into a Monorok
-     compute pass for 50k+ GPU-driven particle sprites with per-vertex RGBA color attributes.
-   - **Linux windowing & headless `lavapipe` Vulkan readback:** add X11/Wayland + off-screen Vulkan
-     screenshot capture on Ubuntu CI without `Win32Window`.
 
 ## Building, testing, and running
 

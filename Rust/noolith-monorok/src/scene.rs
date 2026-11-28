@@ -14,7 +14,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use monorok::core::Vec3;
 use monorok::ecs::Transform;
-use monorok::{RuntimeMeshAsset, RuntimeTextureAsset};
+use monorok::{CompressedTextureAsset, RuntimeMeshAsset, RuntimeTextureAsset};
 use noolith_data::game_materials::GameMaterialLibrary;
 use noolith_data::level::{LevelLight, ManifestError, read_level_manifest};
 use noolith_data::level_spawn::{StaticParticle, read_static_particles};
@@ -33,7 +33,7 @@ use noolith_game::surfaces::{Surfaces, read_library};
 
 use crate::grass::GrassScene;
 use crate::space;
-use crate::textures::{self, MAX_SCENE_TEXTURE_SIDE};
+use crate::textures;
 
 /// How a look blends, from the material's blend mode and flags.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -206,7 +206,7 @@ pub struct LevelScene {
     pub meshes: Vec<RuntimeMeshAsset>,
     pub mesh_skins: Vec<Option<Skin>>,
     pub mesh_bounds: Vec<Option<(Vec3, Vec3)>>,
-    pub images: Vec<RuntimeTextureAsset>,
+    pub images: Vec<CompressedTextureAsset>,
     pub looks: Vec<Look>,
     pub pieces: Vec<Piece>,
     pub premerged_chunks: Option<Vec<crate::level::MergedStaticChunk>>,
@@ -267,7 +267,7 @@ impl LevelScene {
 pub struct LoadedModel {
     pub meshes: Vec<RuntimeMeshAsset>,
     pub mesh_skins: Vec<Option<Skin>>,
-    pub images: Vec<RuntimeTextureAsset>,
+    pub images: Vec<CompressedTextureAsset>,
     pub image_keys: Vec<String>,
     pub looks: Vec<Look>,
     pub model: ModelScene,
@@ -278,7 +278,7 @@ pub struct LoadedModel {
 pub struct LoadedStaticModel {
     pub key: String,
     pub meshes: Vec<RuntimeMeshAsset>,
-    pub images: Vec<RuntimeTextureAsset>,
+    pub images: Vec<CompressedTextureAsset>,
     pub looks: Vec<Look>,
     pub parts: Vec<(usize, usize)>,
     pub triangles: usize,
@@ -458,19 +458,22 @@ struct ParsedStaticNmesh {
     sections: Vec<ParsedStaticSection>,
 }
 
-/// Returns `true` for static X-Ray additive glow cards (`Blend::Add` lightplanes,
-/// sun shafts, lamp halos) and fake translucent fog sheets (`fx_volumefog*`)
-/// that rely on rasterizer alpha/additive blending and would otherwise become
-/// solid white cutouts in Monorok's RayQuery path tracer.
+/// Returns `true` for invisible X-Ray editor helper meshes (`prop_fake_*`),
+/// fake DirectX 8 R1 baked drop-shadow cards (`effects\shadow`), static additive
+/// glow cards (`Blend::Add` lightplanes, sun shafts, lamp halos), and fake
+/// translucent fog sheets (`fx_volumefog*`).
 fn is_untraced_additive_or_fog_card(material: &MeshMaterial) -> bool {
+    let tex = material.textures.replace('\\', "/").to_ascii_lowercase();
+    let shd = material.shader.replace('\\', "/").to_ascii_lowercase();
+    if tex.contains("prop_fake_") || shd.contains("invisible") || shd == "effects/shadow" {
+        return true;
+    }
     if material.blend != BlendMode::Translucent {
         return false;
     }
     if material.flags & MATERIAL_ADDITIVE != 0 {
         return true;
     }
-    let tex = material.textures.replace('\\', "/").to_ascii_lowercase();
-    let shd = material.shader.replace('\\', "/").to_ascii_lowercase();
     tex.contains("fx_volumefog")
         || tex.contains("fx_gradient")
         || shd.contains("lightplanes")
@@ -524,12 +527,12 @@ pub(crate) fn parallel_decode_ui_textures(
     })
 }
 
-pub(crate) fn parallel_decode_srgb_files(
+pub(crate) fn parallel_read_compressed_srgb_files(
     paths: &[PathBuf],
     max_side: u32,
-) -> Vec<Option<RuntimeTextureAsset>> {
+) -> Vec<Option<CompressedTextureAsset>> {
     parallel_map(paths, |path, _| {
-        textures::decode_ntex_file_srgb_to_linear_rgba8(path, max_side)
+        textures::read_ntex_file_compressed(path, true, max_side)
     })
 }
 
@@ -647,35 +650,37 @@ impl Builder<'_> {
         }
         let root = self.root;
         let jobs = std::mem::take(&mut self.image_jobs);
-        let decoded: Vec<Option<RuntimeTextureAsset>> =
+        let decoded: Vec<Option<CompressedTextureAsset>> =
             parallel_map(&jobs, |(kind, _), _| match kind {
                 ImageJobKind::SrgbAlbedo(key) => {
                     let path = root.join(format!("{key}.ntex"));
                     let max_side = if is_hero_albedo_key(key) {
-                        textures::MAX_HERO_TEXTURE_SIDE
+                        textures::MAX_BINDLESS_TEXTURE_SIDE
                     } else {
-                        MAX_SCENE_TEXTURE_SIDE
+                        textures::MAX_HERO_TEXTURE_SIDE
                     };
-                    textures::decode_ntex_file_srgb_to_linear_rgba8(&path, max_side)
+                    textures::read_ntex_file_compressed(&path, true, max_side)
                 }
                 ImageJobKind::LinearMask(masks) => masks.iter().find_map(|key| {
                     let path = root.join(format!("{key}.ntex"));
-                    textures::decode_ntex_file_linear_rgba8(&path, MAX_SCENE_TEXTURE_SIDE)
+                    textures::read_ntex_file_compressed(
+                        &path,
+                        false,
+                        textures::MAX_HERO_TEXTURE_SIDE,
+                    )
                 }),
                 ImageJobKind::XrayBump(bump) => {
                     let bump_side = if is_hero_bump_key(bump) {
-                        textures::MAX_HERO_BUMP_SIDE
+                        textures::MAX_BINDLESS_BUMP_SIDE
                     } else {
-                        MAX_SCENE_TEXTURE_SIDE
+                        textures::MAX_HERO_BUMP_SIDE
                     };
                     let bump_path = root.join(format!("{bump}.ntex"));
                     let bump_tex = textures::decode_ntex_file_linear_rgba8(&bump_path, bump_side)?;
                     let err_path = root.join(format!("{bump}#.ntex"));
                     let err_tex = textures::decode_ntex_file_linear_rgba8(&err_path, bump_side)?;
-                    Some(textures::reconstruct_xray_normal_map(
-                        &bump_tex,
-                        Some(&err_tex),
-                    ))
+                    let base = textures::reconstruct_xray_normal_map(&bump_tex, Some(&err_tex));
+                    Some(textures::build_normal_map_mip_asset(base))
                 }
             });
         let mut remap: Vec<Option<usize>> = Vec::with_capacity(jobs.len());

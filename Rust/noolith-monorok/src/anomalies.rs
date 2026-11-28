@@ -86,6 +86,16 @@ pub struct AnomalyCameraFx {
     pub shake_roll: f32,
 }
 
+/// Localized wind/vortex gust source emitted by an active nearby anomaly so
+/// `LevelGrass` bends grass blades around gravitational/thermal zones.
+#[derive(Clone, Copy, Debug)]
+pub struct AnomalyWindSource {
+    pub position: Vec3,
+    pub radius: f32,
+    pub radial_push: f32,
+    pub swirl: f32,
+}
+
 /// Tracks overlapping no-gravity zones for `id` (`normal_gravity = true` when
 /// exiting a zone, `false` when entering). Returns whether `id` remains inside
 /// at least one no-gravity zone.
@@ -192,6 +202,41 @@ pub struct AnomaliesState {
 }
 
 impl AnomaliesState {
+    /// Returns active nearby gravitational/thermal anomaly wind sources within
+    /// `max_dist_m` of `eye` for `LevelGrass` blade bending.
+    #[must_use]
+    pub fn nearby_wind_sources(&self, eye: Vec3, max_dist_m: f32) -> Vec<AnomalyWindSource> {
+        let max_sq = max_dist_m * max_dist_m;
+        let mut out = Vec::new();
+        for anomaly in &self.zones {
+            if !anomaly.zone.enabled() {
+                continue;
+            }
+            let kind = anomaly.zone.settings().kind;
+            let (radial_push, swirl) = match kind {
+                ZoneKind::Mincer => (-0.11, 0.16),
+                ZoneKind::MosquitoBald => (0.10, 0.05),
+                ZoneKind::Torrid => (0.14, 0.08),
+                ZoneKind::Campfire if anomaly.zone.is_on() => (0.04, 0.03),
+                _ => continue,
+            };
+            let pos = space::from_xray_position(anomaly.zone.centre());
+            if (pos - eye).length_sq() > max_sq {
+                continue;
+            }
+            out.push(AnomalyWindSource {
+                position: pos,
+                radius: anomaly.zone.radius().clamp(1.2, 8.0) * 1.6,
+                radial_push,
+                swirl,
+            });
+            if out.len() >= 12 {
+                break;
+            }
+        }
+        out
+    }
+
     pub fn clear(&mut self, sound_sys: &mut SoundSystem, ctx: &mut EngineContext) {
         for mut z in self.zones.drain(..) {
             if let Some(owner) = z.idle_sound_owner.take() {

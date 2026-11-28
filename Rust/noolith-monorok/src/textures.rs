@@ -9,19 +9,32 @@ use std::fs::File;
 use std::path::Path;
 use std::sync::OnceLock;
 
-use monorok::RuntimeTextureAsset;
+use monorok::{
+    CompressedTextureAsset, CompressedTextureFormat, CompressedTextureMip, RuntimeTextureAsset,
+};
+use noolith_data::texture::{PixelFormat, TextureKind, read_ntex};
 use noolith_data::texture_enhance::{
     DecodedCubeMipTexture, DecodedMipTexture, decode_cube_ntex_capped,
     decode_cube_ntex_from_reader, decode_ntex_capped, decode_ntex_from_reader,
 };
 
-/// Maximum width/height retained on CPU for standard 3D scene `.ntex` uploads
-/// into Monorok's `256x256`-per-tile `PbrAtlasPacker`.
+/// Maximum width/height retained on CPU for fallback `256x256`-per-tile
+/// `PbrAtlasPacker` uploads.
 pub const MAX_SCENE_TEXTURE_SIDE: u32 = 256;
 
+/// Maximum width/height retained for native hardware block-compressed `BC1`–`BC7`
+/// 3D textures streamed into Monorok's `gBindlessTextures` array (`up to 4K`).
+pub const MAX_BINDLESS_TEXTURE_SIDE: u32 = 4_096;
+
+/// Maximum width/height retained for reconstructed tangent-space `*_bump` +
+/// `*_bump#` normal maps uploaded with full renormalized mip chains.
+pub const MAX_BINDLESS_BUMP_SIDE: u32 = 1_024;
+
+/// Maximum `gBindlessTextures` slots registered in `EngineAssetStore` (`< 2,048`).
+pub const MAX_BINDLESS_TEXTURES: usize = 2_040;
+
 /// Maximum width/height retained on CPU for hero 3D material `.ntex` uploads
-/// (terrain splats, brick/concrete/wood walls, props, doors, hands, weapons,
-/// and NPC outfits) into Monorok's `1024x1024` `16x`-anisotropic `gHiResPbrArray`.
+/// into Monorok's `1024x1024` `16x`-anisotropic `gHiResPbrArray`.
 pub const MAX_HERO_TEXTURE_SIDE: u32 = 1_024;
 
 /// Maximum width/height retained on CPU for hero reconstructed tangent-space
@@ -32,7 +45,7 @@ pub const MAX_HERO_BUMP_SIDE: u32 = 512;
 pub const MAX_HIRES_3D_TEXTURES: usize = 220;
 
 /// Maximum per-face resolution for decoded weather skybox cubemaps (`6x1` strip).
-pub const MAX_SKY_CUBE_FACE_SIDE: u32 = 256;
+pub const MAX_SKY_CUBE_FACE_SIDE: u32 = 512;
 
 /// Maximum width/height retained on CPU for 2D UI `.ntex` sprite sheets and
 /// bitmap font atlases uploaded into Monorok's `1024x1024`-per-tile high-res
@@ -78,6 +91,261 @@ pub fn register_hero_or_atlas_texture(
         tex = downsample_2x(&tex);
     }
     register_texture_capped(assets, tex.width, tex.height, tex.rgba8, atlas_cap)
+}
+
+/// Registers a native block-compressed (`BC1`–`BC7`) or mip-chained `RGBA8`/`BGRA8`
+/// 3D texture into Monorok's `2,048`-slot `gBindlessTextures` array, falling back
+/// to `gHiResPbrArray` / `gPbrAtlas` only if all `2,040` bindless slots are full.
+pub fn register_bindless_or_fallback(
+    assets: &mut monorok::EngineAssetStore,
+    tex: CompressedTextureAsset,
+    atlas_cap: usize,
+) -> Option<u32> {
+    if assets.compressed_texture_count() < MAX_BINDLESS_TEXTURES {
+        return Some(assets.register_compressed_texture(tex));
+    }
+    let first = tex.mips.into_iter().next()?;
+    match tex.format {
+        CompressedTextureFormat::Rgba8Unorm => {
+            let rt = RuntimeTextureAsset {
+                width: first.width,
+                height: first.height,
+                rgba8: first.bytes,
+            };
+            register_hero_or_atlas_texture(assets, rt, MAX_HIRES_3D_TEXTURES, atlas_cap)
+        }
+        CompressedTextureFormat::Rgba8Srgb => {
+            let mut rgba8 = first.bytes;
+            linearize_rgba8_in_place(&mut rgba8);
+            let rt = RuntimeTextureAsset {
+                width: first.width,
+                height: first.height,
+                rgba8,
+            };
+            register_hero_or_atlas_texture(assets, rt, MAX_HIRES_3D_TEXTURES, atlas_cap)
+        }
+        _ => None,
+    }
+}
+
+fn map_native_compressed_format(
+    fmt: PixelFormat,
+    is_srgb: bool,
+) -> Option<CompressedTextureFormat> {
+    match (fmt, is_srgb) {
+        (PixelFormat::Bc1, true) => Some(CompressedTextureFormat::Bc1RgbaSrgb),
+        (PixelFormat::Bc1, false) => Some(CompressedTextureFormat::Bc1RgbaUnorm),
+        (PixelFormat::Bc2, true) => Some(CompressedTextureFormat::Bc2Srgb),
+        (PixelFormat::Bc2, false) => Some(CompressedTextureFormat::Bc2Unorm),
+        (PixelFormat::Bc3, true) => Some(CompressedTextureFormat::Bc3Srgb),
+        (PixelFormat::Bc3, false) => Some(CompressedTextureFormat::Bc3Unorm),
+        (PixelFormat::Bc4, false) => Some(CompressedTextureFormat::Bc4Unorm),
+        (PixelFormat::Bc5, false) => Some(CompressedTextureFormat::Bc5Unorm),
+        (PixelFormat::Bc7, true) => Some(CompressedTextureFormat::Bc7Srgb),
+        (PixelFormat::Bc7, false) => Some(CompressedTextureFormat::Bc7Unorm),
+        (PixelFormat::Bgra8, true) => Some(CompressedTextureFormat::Bgra8Srgb),
+        (PixelFormat::Bgra8, false) => Some(CompressedTextureFormat::Bgra8Unorm),
+        (PixelFormat::Rgba8, true) => Some(CompressedTextureFormat::Rgba8Srgb),
+        (PixelFormat::Rgba8, false) => Some(CompressedTextureFormat::Rgba8Unorm),
+        _ => None,
+    }
+}
+
+/// Builds a full `1..=13` box-filtered mip chain for an uncompressed `RGBA8`
+/// texture (`sRGB` or `UNORM`) for bindless hardware trilinear + `16x` aniso sampling.
+#[must_use]
+pub fn build_rgba8_mip_asset(base: RuntimeTextureAsset, is_srgb: bool) -> CompressedTextureAsset {
+    let format = if is_srgb {
+        CompressedTextureFormat::Rgba8Srgb
+    } else {
+        CompressedTextureFormat::Rgba8Unorm
+    };
+    let mut mips = Vec::with_capacity(13);
+    let mut cur = base;
+    loop {
+        let w = cur.width.max(1);
+        let h = cur.height.max(1);
+        let done = (w == 1 && h == 1) || mips.len() >= 12;
+        let next = if done {
+            None
+        } else {
+            Some(downsample_2x(&cur))
+        };
+        mips.push(CompressedTextureMip {
+            width: w,
+            height: h,
+            bytes: cur.rgba8,
+        });
+        if let Some(n) = next {
+            cur = n;
+        } else {
+            break;
+        }
+    }
+    let width = mips[0].width;
+    let height = mips[0].height;
+    CompressedTextureAsset {
+        width,
+        height,
+        format,
+        mips,
+    }
+}
+
+fn downsample_normal_2x(src: &RuntimeTextureAsset) -> RuntimeTextureAsset {
+    let dst_w = (src.width / 2).max(1);
+    let dst_h = (src.height / 2).max(1);
+    let mut out = vec![0u8; (dst_w as usize) * (dst_h as usize) * 4];
+    for dy in 0..dst_h {
+        let sy0 = (dy * 2).min(src.height - 1);
+        let sy1 = (dy * 2 + 1).min(src.height - 1);
+        for dx in 0..dst_w {
+            let sx0 = (dx * 2).min(src.width - 1);
+            let sx1 = (dx * 2 + 1).min(src.width - 1);
+            let mut nx = 0.0f32;
+            let mut ny = 0.0f32;
+            let mut nz = 0.0f32;
+            for (sx, sy) in [(sx0, sy0), (sx1, sy0), (sx0, sy1), (sx1, sy1)] {
+                let idx = ((sy * src.width + sx) as usize) * 4;
+                nx += f32::from(src.rgba8[idx]) * (2.0 / 255.0) - 1.0;
+                ny += f32::from(src.rgba8[idx + 1]) * (2.0 / 255.0) - 1.0;
+                nz += f32::from(src.rgba8[idx + 2]) * (2.0 / 255.0) - 1.0;
+            }
+            let len = (nx * nx + ny * ny + nz * nz).sqrt();
+            let (ux, uy, uz) = if len > 1e-5 {
+                (nx / len, ny / len, (nz / len).max(0.05))
+            } else {
+                (0.0, 0.0, 1.0)
+            };
+            let norm = (ux * ux + uy * uy + uz * uz).sqrt().max(1e-5);
+            let out_idx = ((dy * dst_w + dx) as usize) * 4;
+            out[out_idx] = ((ux / norm * 0.5 + 0.5).clamp(0.0, 1.0) * 255.0).round() as u8;
+            out[out_idx + 1] = ((uy / norm * 0.5 + 0.5).clamp(0.0, 1.0) * 255.0).round() as u8;
+            out[out_idx + 2] = ((uz / norm * 0.5 + 0.5).clamp(0.0, 1.0) * 255.0).round() as u8;
+            out[out_idx + 3] = 255;
+        }
+    }
+    RuntimeTextureAsset {
+        width: dst_w,
+        height: dst_h,
+        rgba8: out,
+    }
+}
+
+/// Builds a full renormalized tangent-space normal map mip chain (`Rgba8Unorm`)
+/// from a reconstructed `*_bump` + `*_bump#` base map.
+#[must_use]
+pub fn build_normal_map_mip_asset(base: RuntimeTextureAsset) -> CompressedTextureAsset {
+    let mut mips = Vec::with_capacity(13);
+    let mut cur = base;
+    loop {
+        let w = cur.width.max(1);
+        let h = cur.height.max(1);
+        let done = (w == 1 && h == 1) || mips.len() >= 12;
+        let next = if done {
+            None
+        } else {
+            Some(downsample_normal_2x(&cur))
+        };
+        mips.push(CompressedTextureMip {
+            width: w,
+            height: h,
+            bytes: cur.rgba8,
+        });
+        if let Some(n) = next {
+            cur = n;
+        } else {
+            break;
+        }
+    }
+    let width = mips[0].width;
+    let height = mips[0].height;
+    CompressedTextureAsset {
+        width,
+        height,
+        format: CompressedTextureFormat::Rgba8Unorm,
+        mips,
+    }
+}
+
+/// Reads a `.ntex` byte buffer directly into a hardware block-compressed
+/// [`CompressedTextureAsset`] (`BC1`–`BC7`, `BGRA8`, `RGBA8`) with its stored
+/// mip chain intact — performing zero CPU `BC7` decompression and zero CPU
+/// sRGB-to-linear LUT passes! Falls back to CPU `RGBA8` decode only for legacy
+/// `G8`/`RGBA16F` or oversized single-mip textures.
+#[must_use]
+pub fn read_ntex_bytes_compressed(
+    bytes: &[u8],
+    is_srgb: bool,
+    max_side: u32,
+) -> Option<CompressedTextureAsset> {
+    let cap = max_side.clamp(64, MAX_BINDLESS_TEXTURE_SIDE);
+    if let Ok(ntex) = read_ntex(bytes)
+        && ntex.image.kind == TextureKind::Texture2D
+        && ntex.image.faces == 1
+        && !ntex.image.mips.is_empty()
+        && let Some(format) = map_native_compressed_format(ntex.image.format, is_srgb)
+    {
+        let total_mips = ntex.image.mips.len();
+        let mut offset = 0usize;
+        let mut kept: Vec<CompressedTextureMip> = Vec::with_capacity(total_mips.min(13));
+        let mut valid = true;
+        for (idx, mip) in ntex.image.mips.iter().enumerate() {
+            let Ok(sz) = usize::try_from(mip.data_size) else {
+                valid = false;
+                break;
+            };
+            let Some(end) = offset.checked_add(sz) else {
+                valid = false;
+                break;
+            };
+            let Some(slice) = ntex.image.data.get(offset..end) else {
+                valid = false;
+                break;
+            };
+            offset = end;
+            let remaining_after = total_mips - 1 - idx;
+            if kept.is_empty() && remaining_after > 0 && (mip.width > cap || mip.height > cap) {
+                continue;
+            }
+            if kept.len() < 13 {
+                let w = mip.width.max(1);
+                let h = mip.height.max(1);
+                if w <= MAX_BINDLESS_TEXTURE_SIDE && h <= MAX_BINDLESS_TEXTURE_SIDE {
+                    let expected = format.expected_mip_bytes(w, h);
+                    if slice.len() == expected {
+                        kept.push(CompressedTextureMip {
+                            width: w,
+                            height: h,
+                            bytes: slice.to_vec(),
+                        });
+                    }
+                }
+            }
+        }
+        if valid && !kept.is_empty() && kept[0].width <= cap && kept[0].height <= cap {
+            return Some(CompressedTextureAsset {
+                width: kept[0].width,
+                height: kept[0].height,
+                format,
+                mips: kept,
+            });
+        }
+    }
+    let decoded = decode_ntex_to_rgba8(bytes, cap)?;
+    Some(build_rgba8_mip_asset(decoded, is_srgb))
+}
+
+/// Streams a 2D `.ntex` file from disk directly into a [`CompressedTextureAsset`]
+/// without CPU `BC1`–`BC7` decompression.
+#[must_use]
+pub fn read_ntex_file_compressed(
+    path: &Path,
+    is_srgb: bool,
+    max_side: u32,
+) -> Option<CompressedTextureAsset> {
+    let bytes = std::fs::read(path).ok()?;
+    read_ntex_bytes_compressed(&bytes, is_srgb, max_side)
 }
 
 /// Converts a single 8-bit sRGB channel (`0..=255`) to 8-bit linear reflectance
@@ -484,5 +752,45 @@ mod tests {
         assert_eq!(px(4, 0, 0), [100, 100, 0, 255]);
         // Mono face 5 (-Z) <- DDS face 4 (+Z_xr, R=80) flipped horizontally.
         assert_eq!(px(5, 0, 0), [80, 100, 0, 255]);
+    }
+
+    #[test]
+    fn compressed_ntex_retains_native_bc7_mips_without_cpu_decompression() {
+        // 8x8 BC7 with 2 mips: 4*16 = 64 bytes + 1*16 = 16 bytes = 80 bytes.
+        let payload: Vec<u8> = (0..80u8).collect();
+        let img = TextureImage {
+            kind: TextureKind::Texture2D,
+            format: PixelFormat::Bc7,
+            width: 8,
+            height: 8,
+            depth: 1,
+            faces: 1,
+            has_alpha: true,
+            mips: vec![
+                NtexMip {
+                    width: 8,
+                    height: 8,
+                    depth: 1,
+                    reserved: 0,
+                    data_size: 64,
+                },
+                NtexMip {
+                    width: 4,
+                    height: 4,
+                    depth: 1,
+                    reserved: 0,
+                    data_size: 16,
+                },
+            ],
+            data: payload.clone(),
+            ..TextureImage::default()
+        };
+        let bytes = write_ntex(&img, TextureRole::Diffuse);
+        let asset = read_ntex_bytes_compressed(&bytes, true, 4096).expect("native BC7 asset");
+        assert_eq!(asset.format, CompressedTextureFormat::Bc7Srgb);
+        assert_eq!((asset.width, asset.height), (8, 8));
+        assert_eq!(asset.mips.len(), 2);
+        assert_eq!(asset.mips[0].bytes, &payload[..64]);
+        assert_eq!(asset.mips[1].bytes, &payload[64..]);
     }
 }

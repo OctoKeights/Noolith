@@ -461,9 +461,14 @@ pub fn merge_static_pieces(
     let mut accumulators: Vec<ChunkAccumulator> = Vec::with_capacity(used_chunks.max(16));
 
     for (gi, g) in groups.iter().enumerate() {
-        let is_wallmark = looks
-            .get(g.look)
-            .is_some_and(|l| matches!(l.kind, crate::scene::LookKind::Wallmark));
+        let is_wallmark = looks.get(g.look).is_some_and(|l| {
+            matches!(l.kind, crate::scene::LookKind::Wallmark)
+                || (matches!(l.kind, crate::scene::LookKind::Surface { .. })
+                    && matches!(
+                        l.blend,
+                        crate::scene::Blend::Multiply | crate::scene::Blend::Alpha
+                    ))
+        });
         for &(p_idx, center) in &g.members {
             let piece = &pieces[p_idx];
             let Some(src) = template_meshes.get(piece.mesh) else {
@@ -760,27 +765,25 @@ impl ActiveLevel {
                 }
             }
         }
+        let max_tex_side = (shell.settings.get("noolith.MaxTextureSize").round() as u32)
+            .clamp(512, crate::textures::MAX_BINDLESS_TEXTURE_SIDE);
         let mut ranked_imgs: Vec<usize> = (0..img_count).filter(|&i| img_uses[i] > 0).collect();
         ranked_imgs.sort_by_key(|&i| std::cmp::Reverse(img_uses[i]));
-        let mut staged_images: Vec<Option<monorok::RuntimeTextureAsset>> =
+        let mut staged_images: Vec<Option<monorok::CompressedTextureAsset>> =
             scene.images.into_iter().map(Some).collect();
         let mut texture_ids = vec![u32::MAX; img_count];
         for idx in ranked_imgs {
-            if let Some(tex) = staged_images[idx].take() {
-                texture_ids[idx] = if tex.width > crate::textures::MAX_SCENE_TEXTURE_SIDE
-                    || tex.height > crate::textures::MAX_SCENE_TEXTURE_SIDE
+            if let Some(mut tex) = staged_images[idx].take() {
+                while tex.mips.len() > 1
+                    && (tex.mips[0].width > max_tex_side || tex.mips[0].height > max_tex_side)
                 {
-                    crate::textures::register_hero_or_atlas_texture(&mut ctx.assets, tex, 185, 740)
-                } else {
-                    crate::textures::register_texture_capped(
-                        &mut ctx.assets,
-                        tex.width,
-                        tex.height,
-                        tex.rgba8,
-                        740,
-                    )
+                    tex.mips.remove(0);
+                    tex.width = tex.mips[0].width;
+                    tex.height = tex.mips[0].height;
                 }
-                .unwrap_or(u32::MAX);
+                texture_ids[idx] =
+                    crate::textures::register_bindless_or_fallback(&mut ctx.assets, tex, 740)
+                        .unwrap_or(u32::MAX);
             }
         }
 
@@ -1133,14 +1136,8 @@ impl ActiveLevel {
             .images
             .into_iter()
             .map(|t| {
-                crate::textures::register_texture_capped(
-                    &mut ctx.assets,
-                    t.width,
-                    t.height,
-                    t.rgba8,
-                    990,
-                )
-                .unwrap_or(u32::MAX)
+                crate::textures::register_bindless_or_fallback(&mut ctx.assets, t, 990)
+                    .unwrap_or(u32::MAX)
             })
             .collect();
         let m_ids: Vec<u32> = loaded
@@ -1305,6 +1302,7 @@ impl ActiveLevel {
         } else {
             ctx.environment.sun_direction = self.sun;
             ctx.environment.sun_illuminance_lux = SUN_LUX;
+            ctx.environment.wind_velocity = [0.40, -0.25];
             ctx.environment.volumetric_fog_density = 0.0;
             ctx.environment.fog_color = None;
             if shell.settings.get("noolith.FogScale") > 0.0 {
@@ -1321,7 +1319,8 @@ impl ActiveLevel {
         lamps::fade_lamps(&mut ctx.world, eye);
 
         if let Some(ref mut grass) = self.grass {
-            grass.step(shell, eye, ctx);
+            let wind_anomalies = self.anomalies.nearby_wind_sources(eye, 45.0);
+            grass.step(dt, paused, shell, eye, &wind_anomalies, ctx);
         }
 
         let target = if (ctx.environment.camera_target - eye).length_sq() > 1e-6 {
@@ -1353,6 +1352,7 @@ impl ActiveLevel {
     pub fn despawn_all(mut self, sound_sys: &mut SoundSystem, ctx: &mut EngineContext) {
         ctx.assets.clear_sky_cubemaps();
         ctx.assets.clear_sky_clouds();
+        ctx.assets.clear_compressed_textures();
         self.torch.despawn(ctx);
         self.anomalies.clear(sound_sys, ctx);
         self.particles.clear(ctx);

@@ -19,6 +19,7 @@ use noolith_data::mesh::Mesh as Nmesh;
 use noolith_game::grass::{self, BlockKey, Grass, GrassInstance, GrassSettings};
 use noolith_game::surfaces::Surfaces;
 
+use crate::anomalies::AnomalyWindSource;
 use crate::shell::Shell;
 use crate::space;
 
@@ -73,6 +74,9 @@ pub struct LevelGrass {
     pending: HashSet<BlockKey>,
     generation: u32,
     density: f32,
+    sway_clock: f32,
+    sway_accum: f32,
+    next_sway_pool: usize,
 }
 
 impl LevelGrass {
@@ -199,6 +203,9 @@ impl LevelGrass {
             pending: HashSet::new(),
             generation: 0,
             density: 0.0,
+            sway_clock: 0.0,
+            sway_accum: 0.0,
+            next_sway_pool: 0,
         }
     }
 
@@ -210,7 +217,7 @@ impl LevelGrass {
         };
         if self.pools.is_empty() {
             return;
-        }
+        };
         self.density = settings.density;
         let unreal_eye = space::unreal_position(eye);
         if let Ok(mut work) = self.work.lock() {
@@ -224,7 +231,7 @@ impl LevelGrass {
         for pool in &mut self.pools {
             pool.dirty = true;
         }
-        self.flush_dirty_pools(usize::MAX, false, unreal_eye, ctx);
+        self.flush_dirty_pools(usize::MAX, false, unreal_eye, &[], ctx);
     }
 
     pub fn clear(&mut self, ctx: &mut EngineContext) {
@@ -267,7 +274,15 @@ impl LevelGrass {
         }
     }
 
-    pub fn step(&mut self, shell: &Shell, eye: Vec3, ctx: &mut EngineContext) {
+    pub fn step(
+        &mut self,
+        dt: f32,
+        paused: bool,
+        shell: &Shell,
+        eye: Vec3,
+        anomalies: &[AnomalyWindSource],
+        ctx: &mut EngineContext,
+    ) {
         let Some(settings) = grass_settings(shell) else {
             if !self.blocks.is_empty() || self.pools.iter().any(|p| p.has_active) {
                 self.clear(ctx);
@@ -360,7 +375,20 @@ impl LevelGrass {
             }
         }
 
-        self.flush_dirty_pools(1, true, unreal_eye, ctx);
+        if !paused && dt > 0.0 {
+            self.sway_clock += dt;
+            self.sway_accum += dt;
+            if self.sway_accum >= 0.033 && !self.pools.is_empty() {
+                self.sway_accum = 0.0;
+                let idx = self.next_sway_pool % self.pools.len();
+                self.next_sway_pool = (idx + 1) % self.pools.len();
+                if self.pools[idx].has_active {
+                    self.pools[idx].dirty = true;
+                }
+            }
+        }
+
+        self.flush_dirty_pools(1, true, unreal_eye, anomalies, ctx);
     }
 
     fn flush_dirty_pools(
@@ -368,6 +396,7 @@ impl LevelGrass {
         max_flushes: usize,
         respect_frame_budget: bool,
         unreal_eye: [f32; 3],
+        anomalies: &[AnomalyWindSource],
         ctx: &mut EngineContext,
     ) {
         if !self.pools.iter().any(|p| p.dirty) {
@@ -417,6 +446,11 @@ impl LevelGrass {
             }
             pool.dirty = false;
 
+            let wind_v = ctx.environment.wind_velocity;
+            let wind_mag = (wind_v[0] * wind_v[0] + wind_v[1] * wind_v[1])
+                .sqrt()
+                .clamp(0.25, 4.5);
+            let t_s = self.sway_clock;
             let mut positions = Vec::with_capacity(pool.total_verts);
             let mut hidden_slot = 0usize;
 
@@ -434,7 +468,41 @@ impl LevelGrass {
                             break 'slice_loop;
                         }
                         for &lv in &sl.local_vertices {
-                            let p = space::position(grass::place(inst, lv));
+                            let mut p = space::position(grass::place(inst, lv));
+                            let h_m = (lv[2] * 0.01).max(0.0);
+                            if h_m > 0.015 {
+                                let tip_w = (h_m / 0.55).min(1.35).powi(2);
+                                let phase = t_s * 2.35 + p.x * 0.65 + p.z * 0.52 + inst.yaw * 1.7;
+                                let gust = 0.65 + 0.35 * (phase * 0.43).sin();
+                                let mut bx =
+                                    wind_v[0] * 0.055 * gust + phase.sin() * 0.028 * wind_mag;
+                                let mut bz = wind_v[1] * 0.055 * gust
+                                    + (phase * 1.17 + 1.1).cos() * 0.028 * wind_mag;
+                                for src in anomalies {
+                                    let dx = p.x - src.position.x;
+                                    let dz = p.z - src.position.z;
+                                    let d2 = dx * dx + dz * dz;
+                                    let r = src.radius;
+                                    if d2 > 1e-4 && d2 < r * r {
+                                        let d = d2.sqrt();
+                                        let falloff = (1.0 - d / r).powi(2);
+                                        let inv_d = 1.0 / d;
+                                        let rx = dx * inv_d;
+                                        let rz = dz * inv_d;
+                                        let pulse = 0.75 + 0.25 * (t_s * 4.5 + d * 1.8).sin();
+                                        bx += (rx * src.radial_push - rz * src.swirl)
+                                            * falloff
+                                            * pulse;
+                                        bz += (rz * src.radial_push + rx * src.swirl)
+                                            * falloff
+                                            * pulse;
+                                    }
+                                }
+                                let droop = (bx * bx + bz * bz).sqrt().min(0.22) * 0.28;
+                                p.x += bx * tip_w;
+                                p.z += bz * tip_w;
+                                p.y -= droop * tip_w;
+                            }
                             positions.push([p.x, p.y, p.z]);
                         }
                         placed += 1;

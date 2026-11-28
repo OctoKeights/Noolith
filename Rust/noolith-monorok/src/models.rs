@@ -937,24 +937,8 @@ fn upload_loaded_model(
             if let Some(&existing) = uploaded_textures.get(&tex_key) {
                 existing
             } else {
-                let maybe_id = if t.width > crate::textures::MAX_SCENE_TEXTURE_SIDE
-                    || t.height > crate::textures::MAX_SCENE_TEXTURE_SIDE
-                {
-                    crate::textures::register_hero_or_atlas_texture(
-                        &mut ctx.assets,
-                        t,
-                        crate::textures::MAX_HIRES_3D_TEXTURES,
-                        996,
-                    )
-                } else {
-                    crate::textures::register_texture_capped(
-                        &mut ctx.assets,
-                        t.width,
-                        t.height,
-                        t.rgba8,
-                        996,
-                    )
-                };
+                let maybe_id =
+                    crate::textures::register_bindless_or_fallback(&mut ctx.assets, t, 996);
                 if let Some(id) = maybe_id {
                     uploaded_textures.insert(tex_key, id);
                     id

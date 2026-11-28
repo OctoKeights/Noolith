@@ -21,7 +21,7 @@ use noolith_data::game::grenade::{
 use noolith_data::ini::{Ini, get_item};
 use noolith_data::occlusion::SomMesh;
 use noolith_game::bullets::{Creature, Flights, Met, Tracer, Wallmark};
-use noolith_game::materials::{texture_key, wallmark_style};
+use noolith_game::materials::{texture_key, wallmark_fade, wallmark_style};
 use noolith_script::engine::Core;
 use noolith_script::player::{PlayerGame, WeaponFrameOut};
 
@@ -244,7 +244,7 @@ pub struct BulletsState {
     missiles: Vec<ThrownMissile>,
     bolt_bodies: HashSet<BodyHandle>,
     pending_wallmarks: Vec<Wallmark>,
-    wallmarks: VecDeque<(Entity, f32)>,
+    wallmarks: VecDeque<(Entity, f32, f32)>,
     wallmark_quad_mesh: Option<u32>,
     wallmark_textures: HashMap<String, Option<u32>>,
     wallmark_materials: HashMap<(Option<u32>, u8), u32>,
@@ -316,7 +316,9 @@ impl BulletsState {
                 .collect();
             stems.sort();
             for stem in stems {
-                if ctx.assets.texture_count() >= WALLMARK_TEXTURE_CAP {
+                if ctx.assets.compressed_texture_count() >= textures::MAX_BINDLESS_TEXTURES
+                    && ctx.assets.texture_count() >= WALLMARK_TEXTURE_CAP
+                {
                     break;
                 }
                 let raw_name = format!("wm\\{stem}");
@@ -364,7 +366,7 @@ impl BulletsState {
         }
         self.bolt_bodies.clear();
         self.pending_wallmarks.clear();
-        for (ent, _) in self.wallmarks.drain(..) {
+        for (ent, _, _) in self.wallmarks.drain(..) {
             ctx.world.despawn(ent);
         }
         if let Some(ent) = self.tracer_entity.take() {
@@ -1035,16 +1037,9 @@ impl BulletsState {
     ) -> Option<u32> {
         let key = texture_key(name)?;
         let path = game_dir.join(format!("{key}.ntex"));
-        let bytes = std::fs::read(path).ok()?;
-        let decoded =
-            textures::decode_ntex_srgb_to_linear_rgba8(&bytes, textures::MAX_SCENE_TEXTURE_SIDE)?;
-        textures::register_texture_capped(
-            &mut ctx.assets,
-            decoded.width,
-            decoded.height,
-            decoded.rgba8,
-            cap,
-        )
+        let tex =
+            textures::read_ntex_file_compressed(&path, true, textures::MAX_HERO_TEXTURE_SIDE)?;
+        textures::register_bindless_or_fallback(&mut ctx.assets, tex, cap)
     }
 
     fn update_wallmarks_and_tracers(
@@ -1054,11 +1049,23 @@ impl BulletsState {
         cam_pos: Vec3,
         ctx: &mut EngineContext,
     ) {
-        for (_, ttl) in &mut self.wallmarks {
+        let fade_window_s = 8.0f32;
+        for (ent, ttl, base_side) in &mut self.wallmarks {
             *ttl -= dt;
+            if *ttl > 0.0 && *ttl < fade_window_s {
+                let fade = wallmark_fade(WALLMARK_TTL_S - *ttl, WALLMARK_TTL_S, fade_window_s);
+                let cur_side = (*base_side * fade.sqrt()).max(0.005);
+                if let Some(tf) = ctx.world.transforms.get_mut_tracked(*ent, ctx.world.tick) {
+                    tf.scale = Vec3::new(cur_side, cur_side, 1.0);
+                }
+            }
         }
-        while self.wallmarks.front().is_some_and(|&(_, ttl)| ttl <= 0.0) {
-            if let Some((ent, _)) = self.wallmarks.pop_front() {
+        while self
+            .wallmarks
+            .front()
+            .is_some_and(|&(_, ttl, _)| ttl <= 0.0)
+        {
+            if let Some((ent, _, _)) = self.wallmarks.pop_front() {
                 ctx.world.despawn(ent);
             }
         }
@@ -1120,7 +1127,7 @@ impl BulletsState {
                 let side = (wm.size * 2.0).clamp(0.04, 2.5);
 
                 while self.wallmarks.len() >= MAX_WALLMARKS {
-                    if let Some((old, _)) = self.wallmarks.pop_front() {
+                    if let Some((old, _, _)) = self.wallmarks.pop_front() {
                         ctx.world.despawn(old);
                     }
                 }
@@ -1146,7 +1153,7 @@ impl BulletsState {
                     },
                     tick,
                 );
-                self.wallmarks.push_back((ent, WALLMARK_TTL_S));
+                self.wallmarks.push_back((ent, WALLMARK_TTL_S, side));
             }
         }
 

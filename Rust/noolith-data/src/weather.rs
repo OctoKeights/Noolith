@@ -86,6 +86,10 @@ pub struct WeatherKey {
     pub far_plane: f32,
     /// `rain_density`, 0..1.
     pub rain_density: f32,
+    /// `wind_direction`, in radians.
+    pub wind_direction: f32,
+    /// `wind_velocity` (`0..1000` in X-Ray weather configs).
+    pub wind_velocity: f32,
     /// `sky_rotation`, in radians.
     pub sky_rotation: f32,
     /// `clouds_rotation` in radians, or `sky_rotation` if it is missing.
@@ -123,6 +127,8 @@ impl Default for WeatherKey {
             fog_distance: 1000.0,
             far_plane: 400.0,
             rain_density: 0.0,
+            wind_direction: 0.0,
+            wind_velocity: 0.0,
             sky_rotation: 0.0,
             clouds_rotation: 0.0,
             clouds_color: WeatherVec4::default(),
@@ -334,6 +340,8 @@ fn make_key(time: f32, s: &Section, old_style: bool) -> WeatherKey {
     key.fog_density = float(s, "fog_density", 0.0);
     key.fog_distance = float(s, "fog_distance", key.fog_distance);
     key.rain_density = clamp_f32(float(s, "rain_density", 0.0), 0.0, 1.0);
+    key.wind_direction = deg_to_rad(float(s, "wind_direction", 0.0));
+    key.wind_velocity = clamp_f32(float(s, "wind_velocity", 0.0), 0.0, 1000.0);
 
     key.hemi_color = if has(s, "hemisphere_color") {
         vec3(s, "hemisphere_color")
@@ -526,6 +534,8 @@ pub struct WeatherMix {
     pub fog_far: f32,
     pub far_plane: f32,
     pub rain_density: f32,
+    pub wind_direction: f32,
+    pub wind_velocity: f32,
     pub sky_rotation: f32,
     pub clouds_rotation: f32,
     pub clouds_color: WeatherVec4,
@@ -557,6 +567,8 @@ impl Default for WeatherMix {
             fog_far: 0.0,
             far_plane: 400.0,
             rain_density: 0.0,
+            wind_direction: 0.0,
+            wind_velocity: 0.0,
             sky_rotation: 0.0,
             clouds_rotation: 0.0,
             clouds_color: WeatherVec4::default(),
@@ -588,6 +600,8 @@ fn mix_keys(a: &WeatherKey, b: &WeatherKey, f: f32, game_time: f32) -> WeatherMi
         fog_density: lerp(a.fog_density, b.fog_density, f),
         fog_distance: lerp(a.fog_distance, b.fog_distance, f),
         rain_density: lerp(a.rain_density, b.rain_density, f),
+        wind_direction: lerp(a.wind_direction, b.wind_direction, f),
+        wind_velocity: lerp(a.wind_velocity, b.wind_velocity, f),
         sky_color: lerp3(&a.sky_color, &b.sky_color, f),
         ambient_color: lerp3(&a.ambient_color, &b.ambient_color, f),
         hemi_color: lerp3(&a.hemi_color, &b.hemi_color, f),
@@ -644,6 +658,8 @@ fn key_from_mix(time: f32, m: &WeatherMix, template: &WeatherKey) -> WeatherKey 
         fog_distance: m.fog_distance,
         far_plane: m.far_plane,
         rain_density: m.rain_density,
+        wind_direction: m.wind_direction,
+        wind_velocity: m.wind_velocity,
         sky_rotation: m.sky_rotation,
         clouds_rotation: m.clouds_rotation,
         clouds_color: m.clouds_color,

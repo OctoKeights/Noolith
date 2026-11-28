@@ -289,6 +289,16 @@ impl LevelEnvironment {
             (self.seconds * 0.0018).fract(),
         ];
 
+        let wind_ang = if mix.wind_direction.abs() > 1e-4 {
+            mix.wind_direction
+        } else {
+            mix.clouds_rotation + 0.65
+        };
+        let wind_speed =
+            (0.45 + rain * 1.65 + (mix.wind_velocity * 0.004).min(3.5)).clamp(0.25, 5.5);
+        let wind_dir = space::xray_direction([wind_ang.sin(), 0.0, wind_ang.cos()]);
+        env.wind_velocity = [wind_dir.x * wind_speed, wind_dir.z * wind_speed];
+
         self.pending_sky = mix.sky_texture;
         let [c0, c1] = mix.clouds_texture;
         self.pending_clouds = if mix.blend < 0.5 || c1.is_empty() {

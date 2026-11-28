@@ -13,13 +13,22 @@ use std::sync::Arc;
 
 use monorok::core::Vec3;
 use monorok::ecs::{Entity, Renderable, Transform};
-use monorok::{EngineContext, RuntimeMaterialDesc, RuntimeMeshAsset};
+use monorok::{
+    EngineContext, GpuXrayParticleCollisionTables, GpuXrayParticleDispatch,
+    GpuXrayParticlePoolClear, GpuXrayParticleQuadSpan, GpuXrayParticleStaticTables,
+    RuntimeMaterialDesc, RuntimeMeshAsset,
+};
 use noolith_data::level_spawn::StaticParticle;
 use noolith_data::particles::{PVec, ParticleLibrary, ParticlePlayer};
-use noolith_data::particles_gpu::{ParticleCollisionRegion, region_ray_pick};
+use noolith_data::particles_gpu::{
+    CMD_ON_FRAME, CMD_PLAY, CMD_STOP, CMD_STOP_DEFERRED, CMD_UPDATE_PARENT,
+    ParticleCollisionRegion, ParticleCollisionTables, ParticlePlayerLayout, ParticleTables,
+    region_ray_pick,
+};
 use noolith_game::particles::{
-    FrameClock, REGION_HALF_HEIGHT, REGION_HALF_SIZE, REGION_REFRESH, ScriptParticleAction,
-    SpriteBatch, SpriteLook, collides, position_seed, quad_indices, read_library, sprite_look,
+    FrameClock, GpuParticles, INITIAL_PLAY_MS, REGION_HALF_HEIGHT, REGION_HALF_SIZE,
+    REGION_REFRESH, ScriptParticleAction, SpriteBatch, SpriteLook, collides, position_seed,
+    quad_indices, read_library, sprite_look,
 };
 use noolith_game::surfaces::Surfaces;
 
@@ -96,24 +105,47 @@ struct ActiveParticleEmitter {
     script_handle: Option<u32>,
 }
 
-/// Fixed quad capacity per deformable particle pool slot so per-frame
-/// particle motion updates via fast GPU `BLAS` refits (`update_deformable_mesh`)
-/// without incrementing `EngineAssetStore::topology_generation()`.
-const POOL_QUADS: usize = 256;
+/// Fixed quad capacity per deformable particle pool slot (`4,096` vertices) so
+/// GPU compute (`csParticleExpandQuads`) and CPU fallback update via fast
+/// `BLAS` refits without incrementing `EngineAssetStore::topology_generation()`.
+const POOL_QUADS: usize = 1_024;
 
 /// Pre-allocated deformable mesh + material pool slots so newly triggered
 /// anomaly, campfire, and combat particle `SpriteLook`s reuse existing GPU
 /// `BLAS`es and material descriptors at zero `topology_generation` cost.
 const PARTICLE_SLOTS: usize = 32;
 
-/// Atlas tile cap reserved for `textures/pfx/*.ntex` and `textures/fx/*.ntex`
-/// particle sprite sheets (`740..928` above the `740` level atlas budget,
-/// leaving `928..1,008` for wallmarks, tracers, and runtime NPCs/weapons).
+/// Fallback atlas tile cap reserved for `textures/pfx/*.ntex` and `textures/fx/*.ntex`
+/// particle sprite sheets when all `2,040` bindless texture slots are full.
 const PARTICLE_TEXTURE_CAP: usize = 928;
+
+struct ActiveGpuEmitter {
+    layout: ParticlePlayerLayout,
+    clock: FrameClock,
+    just_started: bool,
+    keep: bool,
+    finished: bool,
+    transform: Transform,
+    applied_matrix: [f32; 16],
+    applied_pos: Vec3,
+    region_centre: Option<[f32; 3]>,
+    anomaly_owner: Option<u64>,
+    script_handle: Option<u32>,
+}
 
 fn build_pool_mesh() -> RuntimeMeshAsset {
     let v_count = POOL_QUADS * 4;
-    let positions = vec![[0.0, -10_000.0, 0.0]; v_count];
+    let mut positions = vec![[0.0, -10_000.0, 0.0]; v_count];
+    if POOL_QUADS >= 2 {
+        let q0 = (POOL_QUADS - 2) * 4;
+        let q1 = (POOL_QUADS - 1) * 4;
+        for p in &mut positions[q0..q0 + 4] {
+            *p = [-2_048.0, -512.0, -2_048.0];
+        }
+        for p in &mut positions[q1..q1 + 4] {
+            *p = [2_048.0, 512.0, 2_048.0];
+        }
+    }
     let normals = vec![[0.0, 1.0, 0.0]; v_count];
     let mut uvs = Vec::with_capacity(v_count);
     for _ in 0..POOL_QUADS {
@@ -212,15 +244,63 @@ fn load_particle_texture(
             .join("textures")
             .join(format!("{texture_key}.ntex"))
     };
-    let decoded =
-        textures::decode_ntex_file_srgb_to_linear_rgba8(&path, textures::MAX_SCENE_TEXTURE_SIDE)?;
-    textures::register_texture_capped(
-        &mut ctx.assets,
-        decoded.width,
-        decoded.height,
-        decoded.rgba8,
-        PARTICLE_TEXTURE_CAP,
-    )
+    let tex = textures::read_ntex_file_compressed(&path, true, textures::MAX_HERO_TEXTURE_SIDE)?;
+    textures::register_bindless_or_fallback(&mut ctx.assets, tex, PARTICLE_TEXTURE_CAP)
+}
+
+fn pack_gpu_static_tables(epoch: u64, tables: &ParticleTables) -> GpuXrayParticleStaticTables {
+    let total_words = tables.defs.len()
+        + tables.actions.len() * 4
+        + tables.noise_perm.len()
+        + tables.noise_grad.len() * 4;
+    let mut words = Vec::with_capacity(total_words);
+    words.extend_from_slice(&tables.defs);
+    let actions_offset = words.len() as u32;
+    for vec4 in &tables.actions {
+        words.extend_from_slice(vec4);
+    }
+    let noise_perm_offset = words.len() as u32;
+    for &p in &tables.noise_perm {
+        words.push(p as u32);
+    }
+    let noise_grad_offset = words.len() as u32;
+    for g in &tables.noise_grad {
+        words.extend(g.map(f32::to_bits));
+    }
+    GpuXrayParticleStaticTables {
+        epoch,
+        actions_offset,
+        noise_perm_offset,
+        noise_grad_offset,
+        words,
+    }
+}
+
+fn pack_gpu_collision_tables(
+    epoch: u64,
+    col: &ParticleCollisionTables,
+) -> GpuXrayParticleCollisionTables {
+    let total_words =
+        col.regions.len() + col.cells.len() * 2 + col.cell_tris.len() + col.tris.len() * 4;
+    let mut words = Vec::with_capacity(total_words);
+    words.extend_from_slice(&col.regions);
+    let cells_offset = words.len() as u32;
+    for pair in &col.cells {
+        words.extend_from_slice(pair);
+    }
+    let cell_tris_offset = words.len() as u32;
+    words.extend_from_slice(&col.cell_tris);
+    let tris_offset = words.len() as u32;
+    for v in &col.tris {
+        words.extend(v.map(f32::to_bits));
+    }
+    GpuXrayParticleCollisionTables {
+        epoch,
+        cells_offset,
+        cell_tris_offset,
+        tris_offset,
+        words,
+    }
 }
 
 #[must_use]
@@ -312,6 +392,13 @@ fn is_priority_pfx_key(key: &str) -> bool {
 pub struct LevelParticles {
     pending: Vec<PlayParticles>,
     emitters: Vec<ActiveParticleEmitter>,
+    gpu_emitters: Vec<ActiveGpuEmitter>,
+    gpu: GpuParticles,
+    gpu_static_epoch: u64,
+    gpu_collision_epoch: u64,
+    gpu_last_frame: u64,
+    gpu_active_quads: usize,
+    gpu_reset_needed: bool,
     batches: HashMap<SpriteLook, SpriteBatch>,
     slots: Vec<ParticlePoolSlot>,
     textures: HashMap<String, Option<u32>>,
@@ -337,12 +424,13 @@ fn register_material_modes(
 impl LevelParticles {
     #[must_use]
     pub fn active_emitter_count(&self) -> usize {
-        self.emitters.len()
+        self.emitters.len() + self.gpu_emitters.len()
     }
 
     #[must_use]
     pub fn live_quad_count(&self) -> usize {
-        self.batches.values().map(SpriteBatch::quad_count).sum()
+        let cpu_quads: usize = self.batches.values().map(SpriteBatch::quad_count).sum();
+        cpu_quads + self.gpu_active_quads
     }
 
     fn ensure_material_modes(&mut self, tex_id: Option<u32>, ctx: &mut EngineContext) {
@@ -398,7 +486,10 @@ impl LevelParticles {
         }
         candidates.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
 
-        let budget = PARTICLE_TEXTURE_CAP.saturating_sub(ctx.assets.texture_count());
+        let bindless_room =
+            textures::MAX_BINDLESS_TEXTURES.saturating_sub(ctx.assets.compressed_texture_count());
+        let atlas_room = PARTICLE_TEXTURE_CAP.saturating_sub(ctx.assets.texture_count());
+        let budget = bindless_room.max(atlas_room);
         let mut jobs: Vec<(String, PathBuf)> = Vec::with_capacity(budget.min(candidates.len()));
         for (_, key, path) in candidates {
             if jobs.len() >= budget {
@@ -410,20 +501,18 @@ impl LevelParticles {
         }
 
         let job_paths: Vec<PathBuf> = jobs.iter().map(|(_, p)| p.clone()).collect();
-        let decoded_list =
-            crate::scene::parallel_decode_srgb_files(&job_paths, textures::MAX_SCENE_TEXTURE_SIDE);
-        for ((key, _), maybe_decoded) in jobs.into_iter().zip(decoded_list) {
-            if ctx.assets.texture_count() >= PARTICLE_TEXTURE_CAP {
+        let compressed_list = crate::scene::parallel_read_compressed_srgb_files(
+            &job_paths,
+            textures::MAX_HERO_TEXTURE_SIDE,
+        );
+        for ((key, _), maybe_tex) in jobs.into_iter().zip(compressed_list) {
+            if ctx.assets.compressed_texture_count() >= textures::MAX_BINDLESS_TEXTURES
+                && ctx.assets.texture_count() >= PARTICLE_TEXTURE_CAP
+            {
                 break;
             }
-            let id = maybe_decoded.and_then(|decoded| {
-                textures::register_texture_capped(
-                    &mut ctx.assets,
-                    decoded.width,
-                    decoded.height,
-                    decoded.rgba8,
-                    PARTICLE_TEXTURE_CAP,
-                )
+            let id = maybe_tex.and_then(|tex| {
+                textures::register_bindless_or_fallback(&mut ctx.assets, tex, PARTICLE_TEXTURE_CAP)
             });
             if id.is_some() {
                 self.ensure_material_modes(id, ctx);
@@ -443,6 +532,10 @@ impl LevelParticles {
     pub fn clear(&mut self, ctx: &mut EngineContext) {
         self.pending.clear();
         self.emitters.clear();
+        self.gpu_emitters.clear();
+        self.gpu = GpuParticles::new();
+        self.gpu_active_quads = 0;
+        self.gpu_reset_needed = true;
         self.batches.clear();
         for slot in &mut self.slots {
             if let Some(ent) = slot.entity.take() {
@@ -491,6 +584,18 @@ impl LevelParticles {
                     transform,
                 } => {
                     self.emitters.retain(|em| em.anomaly_owner != Some(owner));
+                    let mut killed_gpu = Vec::new();
+                    self.gpu_emitters.retain(|em| {
+                        if em.anomaly_owner == Some(owner) {
+                            killed_gpu.push(em.layout.player);
+                            false
+                        } else {
+                            true
+                        }
+                    });
+                    for p in killed_gpu {
+                        self.gpu.destroy_player(p);
+                    }
                     self.pending.retain(|p| p.anomaly_owner != Some(owner));
                     self.enqueue(PlayParticles {
                         effect,
@@ -509,6 +614,11 @@ impl LevelParticles {
                             em.transform.position = position;
                         }
                     }
+                    for em in &mut self.gpu_emitters {
+                        if em.anomaly_owner == Some(owner) {
+                            em.transform.position = position;
+                        }
+                    }
                     for req in &mut self.pending {
                         if req.anomaly_owner == Some(owner) {
                             req.transform.position = position;
@@ -523,8 +633,31 @@ impl LevelParticles {
                                 em.player.stop(true);
                             }
                         }
+                        for em in &mut self.gpu_emitters {
+                            if em.anomaly_owner == Some(owner) {
+                                self.gpu.command(
+                                    em.layout.player,
+                                    CMD_STOP | CMD_STOP_DEFERRED,
+                                    0,
+                                    &em.applied_matrix,
+                                    [0.0; 3],
+                                );
+                            }
+                        }
                     } else {
                         self.emitters.retain(|em| em.anomaly_owner != Some(owner));
+                        let mut killed_gpu = Vec::new();
+                        self.gpu_emitters.retain(|em| {
+                            if em.anomaly_owner == Some(owner) {
+                                killed_gpu.push(em.layout.player);
+                                false
+                            } else {
+                                true
+                            }
+                        });
+                        for p in killed_gpu {
+                            self.gpu.destroy_player(p);
+                        }
                     }
                 }
             }
@@ -554,6 +687,11 @@ impl LevelParticles {
                             em.transform.position = pos;
                         }
                     }
+                    for em in &mut self.gpu_emitters {
+                        if em.script_handle == Some(handle) {
+                            em.transform.position = pos;
+                        }
+                    }
                     for req in &mut self.pending {
                         if req.script_handle == Some(handle) {
                             req.transform.position = pos;
@@ -568,13 +706,48 @@ impl LevelParticles {
                                 em.player.stop(true);
                             }
                         }
+                        for em in &mut self.gpu_emitters {
+                            if em.script_handle == Some(handle) {
+                                self.gpu.command(
+                                    em.layout.player,
+                                    CMD_STOP | CMD_STOP_DEFERRED,
+                                    0,
+                                    &em.applied_matrix,
+                                    [0.0; 3],
+                                );
+                            }
+                        }
                     } else {
                         self.emitters.retain(|em| em.script_handle != Some(handle));
+                        let mut killed_gpu = Vec::new();
+                        self.gpu_emitters.retain(|em| {
+                            if em.script_handle == Some(handle) {
+                                killed_gpu.push(em.layout.player);
+                                false
+                            } else {
+                                true
+                            }
+                        });
+                        for p in killed_gpu {
+                            self.gpu.destroy_player(p);
+                        }
                     }
                 }
                 ScriptParticleAction::Remove { handle } => {
                     self.pending.retain(|p| p.script_handle != Some(handle));
                     self.emitters.retain(|em| em.script_handle != Some(handle));
+                    let mut killed_gpu = Vec::new();
+                    self.gpu_emitters.retain(|em| {
+                        if em.script_handle == Some(handle) {
+                            killed_gpu.push(em.layout.player);
+                            false
+                        } else {
+                            true
+                        }
+                    });
+                    for p in killed_gpu {
+                        self.gpu.destroy_player(p);
+                    }
                 }
             }
         }
@@ -634,6 +807,421 @@ impl LevelParticles {
         }
     }
 
+    fn start_pending_gpu(
+        &mut self,
+        library: Option<&Arc<ParticleLibrary>>,
+        script_board: Option<&ParticleBoard>,
+    ) {
+        self.gpu.set_library(library.cloned());
+        if self.pending.is_empty() {
+            return;
+        }
+        let queued = std::mem::take(&mut self.pending);
+        if library.is_none() {
+            if let Some(board) = script_board {
+                for req in queued {
+                    if let Some(h) = req.script_handle {
+                        board.finished(h);
+                    }
+                }
+            }
+            return;
+        }
+        for req in queued {
+            let xray_pos = space::xray_position(req.transform.position);
+            let seed = position_seed(xray_pos);
+            let matrix = space::to_xray_matrix(&req.transform);
+            let Some(layout) = self.gpu.create_player(&req.effect, seed) else {
+                log_debug!("Noolith: no particle effect or group {}", req.effect);
+                if let (Some(board), Some(h)) = (script_board, req.script_handle) {
+                    board.finished(h);
+                }
+                continue;
+            };
+            self.gpu.command(
+                layout.player,
+                CMD_UPDATE_PARENT | CMD_PLAY | CMD_ON_FRAME,
+                INITIAL_PLAY_MS,
+                &matrix,
+                [0.0; 3],
+            );
+            self.gpu_emitters.push(ActiveGpuEmitter {
+                layout,
+                clock: FrameClock::default(),
+                just_started: true,
+                keep: req.keep,
+                finished: false,
+                transform: req.transform,
+                applied_matrix: matrix,
+                applied_pos: req.transform.position,
+                region_centre: None,
+                anomaly_owner: req.anomaly_owner,
+                script_handle: req.script_handle,
+            });
+        }
+    }
+
+    #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+    fn step_gpu(
+        &mut self,
+        dt: f32,
+        paused: bool,
+        game_dir: &Path,
+        shell: &Shell,
+        cam_tf: &Transform,
+        library: Option<&Arc<ParticleLibrary>>,
+        mut surfaces: Option<&mut Surfaces>,
+        script_board: Option<&ParticleBoard>,
+        ctx: &mut EngineContext,
+    ) {
+        self.start_pending_gpu(library, script_board);
+
+        let show = shell.settings.is_on("noolith.Particles");
+        if !show || library.is_none() {
+            self.gpu_active_quads = 0;
+            for slot in &self.slots {
+                slot.hide(ctx);
+            }
+            return;
+        }
+        let Some(lib) = library else {
+            return;
+        };
+
+        let status_hit: Option<(u64, Vec<u32>)> = (0..=8u64).find_map(|lag| {
+            self.gpu_last_frame.checked_sub(lag).and_then(|ep| {
+                ctx.assets
+                    .latest_xray_particle_status(ep)
+                    .map(|st| (ep, st.to_vec()))
+            })
+        });
+        if let Some((status_frame, ref status_words)) = status_hit {
+            let mut finished_players = Vec::new();
+            let mut remove_indices = Vec::new();
+            for (idx, em) in self.gpu_emitters.iter_mut().enumerate() {
+                if em.finished {
+                    continue;
+                }
+                if !self
+                    .gpu
+                    .is_playing(em.layout.player, status_frame, status_words)
+                {
+                    if let (Some(board), Some(h)) = (script_board, em.script_handle.take()) {
+                        board.finished(h);
+                    }
+                    if em.keep {
+                        em.finished = true;
+                    } else {
+                        finished_players.push(em.layout.player);
+                        remove_indices.push(idx);
+                    }
+                }
+            }
+            for idx in remove_indices.into_iter().rev() {
+                self.gpu_emitters.swap_remove(idx);
+            }
+            for p in finished_players {
+                self.gpu.destroy_player(p);
+            }
+        }
+
+        let max_dist = shell.settings.get("noolith.ParticleDistance").max(5.0);
+        let max_dist_sq = max_dist * max_dist;
+        let cam_eye = cam_tf.position;
+        let cam_right_xray = space::to_xray_direction(cam_tf.right());
+        let cam_up_xray = space::to_xray_direction(cam_tf.up());
+        let cam_fwd_xray = space::to_xray_direction(cam_tf.forward());
+
+        let mut look_spans: HashMap<SpriteLook, Vec<(u32, u32)>> = HashMap::new();
+        for em in &mut self.gpu_emitters {
+            if em.finished {
+                continue;
+            }
+            let started_now = std::mem::replace(&mut em.just_started, false);
+            let to_em = em.transform.position - cam_eye;
+            let dist_sq = to_em.length_sq();
+            let near =
+                dist_sq <= max_dist_sq && (dist_sq <= 64.0 || to_em.dot(cam_tf.forward()) > -2.5);
+            if !near && em.script_handle.is_none() {
+                continue;
+            }
+
+            if !paused && !started_now {
+                let mut ops = 0u32;
+                let mut vel = [0.0f32; 3];
+                let matrix = space::to_xray_matrix(&em.transform);
+                if matrix != em.applied_matrix {
+                    ops |= CMD_UPDATE_PARENT;
+                    if dt > 1e-6 {
+                        vel =
+                            space::to_xray_direction((em.transform.position - em.applied_pos) / dt);
+                    }
+                    em.applied_matrix = matrix;
+                    em.applied_pos = em.transform.position;
+                }
+
+                if em.layout.collides
+                    && let Some(surf) = surfaces.as_deref_mut()
+                {
+                    let xray_pos = space::xray_position(em.transform.position);
+                    let refresh = em.region_centre.is_none_or(|c| {
+                        let dx = xray_pos[0] - c[0];
+                        let dy = xray_pos[1] - c[1];
+                        let dz = xray_pos[2] - c[2];
+                        dx * dx + dy * dy + dz * dz > REGION_REFRESH * REGION_REFRESH
+                    });
+                    if refresh {
+                        let reg = surf.gather_particle_region(
+                            xray_pos,
+                            REGION_HALF_SIZE,
+                            REGION_HALF_HEIGHT,
+                        );
+                        self.gpu.set_region(em.layout.player, Some(reg));
+                        em.region_centre = Some(xray_pos);
+                    }
+                }
+
+                let ms = em.clock.step(dt);
+                if ms > 0 {
+                    ops |= CMD_ON_FRAME;
+                }
+                if ops != 0 {
+                    self.gpu
+                        .command(em.layout.player, ops, ms, &em.applied_matrix, vel);
+                }
+            }
+
+            if near {
+                for batch in &em.layout.batches {
+                    if batch.slots == 0 {
+                        continue;
+                    }
+                    let def = lib.effect_at(batch.def as usize);
+                    let Some(look) = sprite_look(def) else {
+                        continue;
+                    };
+                    look_spans
+                        .entry(look)
+                        .or_default()
+                        .push((batch.slot_first, batch.slots));
+                }
+            }
+        }
+
+        let mut active_looks: Vec<(SpriteLook, usize)> = look_spans
+            .iter()
+            .map(|(look, spans)| {
+                let total: usize = spans.iter().map(|&(_, n)| n as usize).sum();
+                (look.clone(), total)
+            })
+            .filter(|&(_, total)| total > 0)
+            .collect();
+        active_looks.sort_by(|a, b| {
+            b.1.cmp(&a.1)
+                .then_with(|| a.0.texture_key.cmp(&b.0.texture_key))
+                .then_with(|| a.0.additive.cmp(&b.0.additive))
+                .then_with(|| a.0.use_alpha.cmp(&b.0.use_alpha))
+        });
+        active_looks.truncate(PARTICLE_SLOTS);
+
+        while !self.warmed_up && self.slots.len() < active_looks.len() {
+            self.slots.push(ParticlePoolSlot::alloc(ctx));
+        }
+
+        let slot_count = self.slots.len();
+        let mut slot_used = vec![false; slot_count];
+        let mut unassigned = Vec::new();
+        let mut assignments: Vec<(usize, SpriteLook)> = Vec::with_capacity(active_looks.len());
+
+        for (look, _) in active_looks {
+            if let Some(pos) = (0..slot_count)
+                .find(|&i| !slot_used[i] && self.slots[i].assigned_look.as_ref() == Some(&look))
+            {
+                slot_used[pos] = true;
+                assignments.push((pos, look));
+            } else {
+                unassigned.push(look);
+            }
+        }
+        for look in unassigned {
+            if let Some(pos) = (0..slot_count).find(|&i| !slot_used[i]) {
+                slot_used[pos] = true;
+                assignments.push((pos, look));
+            }
+        }
+
+        for (i, used) in slot_used.iter().copied().enumerate() {
+            if !used {
+                self.slots[i].hide(ctx);
+            }
+        }
+
+        let tick = ctx.world.tick;
+        let pool_cap_u32 = POOL_QUADS as u32;
+        let mut quad_spans = Vec::new();
+        let mut pool_clears = Vec::new();
+        let mut total_gpu_quads = 0usize;
+
+        for (slot_idx, look) in assignments {
+            let Some(spans) = look_spans.get(&look) else {
+                continue;
+            };
+            let norm_key = look.texture_key.replace('\\', "/").to_ascii_lowercase();
+            let tex_id = if let Some(&cached) = self.textures.get(&norm_key) {
+                cached
+            } else {
+                let loaded = load_particle_texture(game_dir, &norm_key, ctx);
+                if loaded.is_some() {
+                    register_material_modes(&mut self.materials_by_tex, loaded, ctx);
+                }
+                if let Some(short) = norm_key.strip_prefix("textures/") {
+                    self.textures.insert(short.to_owned(), loaded);
+                }
+                self.textures.insert(norm_key, loaded);
+                loaded
+            };
+
+            let blend_mode = blend_mode_of(&look);
+            let mat_slot = if let Some(&pre) = self.materials_by_tex.get(&(tex_id, blend_mode)) {
+                pre
+            } else {
+                register_material_modes(&mut self.materials_by_tex, tex_id, ctx);
+                self.materials_by_tex
+                    .get(&(tex_id, blend_mode))
+                    .copied()
+                    .unwrap_or(self.slots[slot_idx].material_slot)
+            };
+
+            let slot = &mut self.slots[slot_idx];
+            slot.assigned_look = Some(look);
+            let mut quad_cursor = 0u32;
+            for &(slot_first, count) in spans {
+                if quad_cursor >= pool_cap_u32 {
+                    break;
+                }
+                let take = count.min(pool_cap_u32 - quad_cursor);
+                if take > 0 {
+                    quad_spans.push(GpuXrayParticleQuadSpan {
+                        mesh_id_or_slot: slot.mesh_id,
+                        quad_offset: quad_cursor,
+                        slot_first,
+                        slot_count: take,
+                        total_quads: pool_cap_u32,
+                    });
+                    quad_cursor += take;
+                }
+            }
+            total_gpu_quads += quad_cursor as usize;
+            pool_clears.push(GpuXrayParticlePoolClear {
+                mesh_id_or_slot: slot.mesh_id,
+                active_quads: quad_cursor,
+                total_quads: pool_cap_u32,
+            });
+
+            match slot.entity {
+                Some(ent) => {
+                    if let Some(r) = ctx.world.renderables.get_mut_tracked(ent, tick) {
+                        r.meshlet_asset_id = slot.mesh_id;
+                        r.material_slot = mat_slot;
+                        r.visible = quad_cursor > 0;
+                    }
+                }
+                None if quad_cursor > 0 => {
+                    let ent = ctx.world.spawn();
+                    ctx.world
+                        .transforms
+                        .insert_tracked(ent, Transform::IDENTITY, tick);
+                    ctx.world.renderables.insert_tracked(
+                        ent,
+                        Renderable {
+                            meshlet_asset_id: slot.mesh_id,
+                            material_slot: mat_slot,
+                            cast_shadows: false,
+                            visible: true,
+                            culled: false,
+                        },
+                        tick,
+                    );
+                    slot.entity = Some(ent);
+                }
+                None => {}
+            }
+        }
+
+        self.gpu_active_quads = total_gpu_quads;
+        let frame = self.gpu.flush(false);
+        self.gpu_last_frame = frame.frame;
+        if !frame.has_work && quad_spans.is_empty() && pool_clears.is_empty() {
+            return;
+        }
+
+        let static_tables = frame.tables.as_ref().map(|t| {
+            self.gpu_static_epoch = self.gpu_static_epoch.wrapping_add(1).max(1);
+            pack_gpu_static_tables(self.gpu_static_epoch, t)
+        });
+        let collision_tables = frame.regions.as_ref().map(|r| {
+            self.gpu_collision_epoch = self.gpu_collision_epoch.wrapping_add(1).max(1);
+            pack_gpu_collision_tables(self.gpu_collision_epoch, r)
+        });
+
+        let mut frame_input_words = Vec::with_capacity(
+            frame.writes.len() * 4
+                + frame.commands.len() * 4
+                + frame.effects.len()
+                + frame.children.len()
+                + frame.players.len(),
+        );
+        let write_count = frame.writes.len() as u32;
+        for w in &frame.writes {
+            frame_input_words.extend_from_slice(w);
+        }
+        let commands_offset = frame_input_words.len() as u32;
+        let command_count = (frame.commands.len() / 6) as u32;
+        for c in &frame.commands {
+            frame_input_words.extend_from_slice(c);
+        }
+        let effects_offset = frame_input_words.len() as u32;
+        let effect_count = frame.effects.len() as u32;
+        frame_input_words.extend_from_slice(&frame.effects);
+        let children_offset = frame_input_words.len() as u32;
+        let child_count = frame.children.len() as u32;
+        frame_input_words.extend_from_slice(&frame.children);
+        let players_offset = frame_input_words.len() as u32;
+        let player_list_count = frame.players.len() as u32;
+        frame_input_words.extend_from_slice(&frame.players);
+
+        let reset_state = std::mem::replace(&mut self.gpu_reset_needed, false);
+        ctx.assets
+            .queue_xray_particle_dispatch(GpuXrayParticleDispatch {
+                epoch: frame.frame,
+                reset_state,
+                emitter_capacity: frame.emitters.max(1),
+                action_state_dwords: frame.action_states.max(1),
+                particle_capacity: frame.slots.max(1),
+                player_capacity: frame.player_records.max(1),
+                item_capacity: frame.items.max(1),
+                pool_capacity: frame.pools.max(1),
+                static_tables,
+                collision_tables,
+                write_count,
+                commands_offset,
+                command_count,
+                effects_offset,
+                effect_count,
+                children_offset,
+                child_count,
+                players_offset,
+                player_list_count,
+                force_render: u32::from(frame.force_render),
+                frame_input_words,
+                cam_right_xray,
+                cam_up_xray,
+                cam_fwd_xray,
+                quad_spans,
+                pool_clears,
+            });
+    }
+
     /// Simulates all active emitters with an explicit [`ParticleLibrary`] and
     /// uploads batched sprite meshes into `ctx.world`.
     #[allow(clippy::too_many_arguments)]
@@ -652,6 +1240,46 @@ impl LevelParticles {
         if let Some(board) = script_board {
             self.apply_script_board(board);
         }
+
+        let use_gpu = shell.settings.is_on("noolith.GpuParticles")
+            && ctx.assets.xray_particles_gpu_supported();
+        if use_gpu {
+            if !self.emitters.is_empty() {
+                for em in self.emitters.drain(..) {
+                    if !em.finished
+                        && let (Some(board), Some(h)) = (script_board, em.script_handle)
+                    {
+                        board.finished(h);
+                    }
+                }
+                self.batches.clear();
+            }
+            self.step_gpu(
+                dt,
+                paused,
+                game_dir,
+                shell,
+                cam_tf,
+                library,
+                surfaces,
+                script_board,
+                ctx,
+            );
+            return;
+        }
+        if !self.gpu_emitters.is_empty() {
+            for em in self.gpu_emitters.drain(..) {
+                if !em.finished
+                    && let (Some(board), Some(h)) = (script_board, em.script_handle)
+                {
+                    board.finished(h);
+                }
+            }
+            self.gpu = GpuParticles::new();
+            self.gpu_active_quads = 0;
+            self.gpu_reset_needed = true;
+        }
+
         self.start_pending(library, surfaces.as_deref_mut(), script_board);
 
         let show = shell.settings.is_on("noolith.Particles");
@@ -1111,5 +1739,67 @@ mod tests {
 
         lp.clear(&mut ctx);
         assert_eq!(ctx.world.renderables.len(), 0);
+    }
+
+    #[test]
+    fn gpu_particle_mode_enqueues_compute_dispatch_and_retires_finished_status() {
+        let lib = make_test_library();
+        let board = ParticleBoard::default();
+        board.set_library(Some(lib.clone()));
+        let handle = board.start("pfx\\spark_burst", [0.0, 1.5, 4.0]);
+
+        let mut ctx = EngineContext::default();
+        ctx.assets.set_xray_particles_gpu_supported(true);
+        let fake_dir = PathBuf::from("/tmp/noolith_gpu_particles_test");
+        let shell = Shell::new(None, fake_dir.clone());
+        let cam_tf = Transform::from_xyz(0.0, 1.5, 0.0);
+        let mut lp = LevelParticles::default();
+
+        lp.step_with_library(
+            1.0 / 60.0,
+            false,
+            &fake_dir,
+            &shell,
+            &cam_tf,
+            Some(&lib),
+            None,
+            Some(&board),
+            &mut ctx,
+        );
+        assert_eq!(lp.active_emitter_count(), 1);
+        assert!(lp.live_quad_count() >= 32);
+
+        let mut queued = Vec::new();
+        ctx.assets.drain_xray_particle_dispatches_into(&mut queued);
+        assert_eq!(queued.len(), 1);
+        assert!(queued[0].static_tables.is_some());
+        assert_eq!(queued[0].quad_spans.len(), 1);
+
+        // Simulate frame 2 completion reporting player 0 finished (`0`).
+        lp.step_with_library(
+            1.0 / 60.0,
+            false,
+            &fake_dir,
+            &shell,
+            &cam_tf,
+            Some(&lib),
+            None,
+            Some(&board),
+            &mut ctx,
+        );
+        ctx.assets.set_xray_particle_status(2, &[0]);
+        lp.step_with_library(
+            1.0 / 60.0,
+            false,
+            &fake_dir,
+            &shell,
+            &cam_tf,
+            Some(&lib),
+            None,
+            Some(&board),
+            &mut ctx,
+        );
+        assert_eq!(lp.active_emitter_count(), 0);
+        assert!(!board.playing(handle));
     }
 }

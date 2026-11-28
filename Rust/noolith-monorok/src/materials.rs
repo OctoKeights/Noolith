@@ -78,28 +78,51 @@ pub fn build_material(look: &Look, texture_ids: &[u32], settings: &DrawSettings)
             }
         }
         LookKind::Wallmark => {
-            let tint = match look.blend {
-                Blend::Multiply => 0.55,
-                _ => 1.0,
-            };
-            let cutoff = match look.blend {
-                Blend::Opaque => 0.0,
-                Blend::Mask => 0.5,
-                Blend::Alpha | Blend::Multiply | Blend::Add => 0.30,
-            };
-            DrawnLook {
-                material: RuntimeMaterialDesc {
+            let material = match look.blend {
+                Blend::Opaque => RuntimeMaterialDesc {
                     base_color: if albedo.is_some() {
-                        [tint, tint, tint, 1.0]
+                        [1.0, 1.0, 1.0, 1.0]
                     } else {
-                        [0.45 * tint, 0.45 * tint, 0.45 * tint, 1.0]
+                        [0.45, 0.45, 0.45, 1.0]
                     },
                     metallic: 0.0,
                     roughness: 0.94,
-                    alpha_cutoff: cutoff,
+                    alpha_cutoff: 0.0,
                     albedo_texture: albedo,
                     ..RuntimeMaterialDesc::default()
                 },
+                Blend::Mask => RuntimeMaterialDesc {
+                    base_color: if albedo.is_some() {
+                        [1.0, 1.0, 1.0, 1.0]
+                    } else {
+                        [0.45, 0.45, 0.45, 1.0]
+                    },
+                    metallic: 0.0,
+                    roughness: 0.94,
+                    alpha_cutoff: 0.5,
+                    albedo_texture: albedo,
+                    ..RuntimeMaterialDesc::default()
+                },
+                Blend::Multiply => RuntimeMaterialDesc::decal_multiply(
+                    albedo,
+                    if albedo.is_some() {
+                        [1.0, 1.0, 1.0, 1.0]
+                    } else {
+                        [0.45, 0.45, 0.45, 0.85]
+                    },
+                ),
+                Blend::Alpha | Blend::Add => RuntimeMaterialDesc::decal_lit_alpha(
+                    albedo,
+                    if albedo.is_some() {
+                        [1.0, 1.0, 1.0, 1.0]
+                    } else {
+                        [0.45, 0.45, 0.45, 0.85]
+                    },
+                    0.94,
+                ),
+            };
+            DrawnLook {
+                material,
                 cast_shadows: false,
             }
         }
@@ -107,42 +130,57 @@ pub fn build_material(look: &Look, texture_ids: &[u32], settings: &DrawSettings)
             bump_normal,
             foliage,
         } => {
-            // Keep `base_color[3] == 1.0` so non-glass `Surface` materials never
-            // enter Monorok's 6-ray Cauchy dielectric-glass refraction branch
-            // (`baseColor.w < 0.98 && alphaCutoff <= 0.0` in `aaaa_pbr_gi_post.slang`).
-            let cutoff = match look.blend {
-                Blend::Opaque => 0.0,
-                Blend::Mask => 0.5,
-                Blend::Alpha | Blend::Add | Blend::Multiply => {
-                    if albedo.is_some() {
-                        0.28
-                    } else {
-                        0.0
+            let rough = shininess.roughness_matte.clamp(0.78, 0.94);
+            match look.blend {
+                Blend::Multiply => DrawnLook {
+                    material: RuntimeMaterialDesc::decal_multiply(
+                        albedo,
+                        if albedo.is_some() {
+                            [1.0, 1.0, 1.0, 1.0]
+                        } else {
+                            [0.46, 0.45, 0.43, 0.85]
+                        },
+                    ),
+                    cast_shadows: false,
+                },
+                Blend::Alpha | Blend::Add => {
+                    let mut mat = RuntimeMaterialDesc::decal_lit_alpha(
+                        albedo,
+                        if albedo.is_some() {
+                            [1.0, 1.0, 1.0, 1.0]
+                        } else {
+                            [0.46, 0.45, 0.43, 0.65]
+                        },
+                        rough,
+                    );
+                    mat.normal_texture = tex(*bump_normal);
+                    DrawnLook {
+                        material: mat,
+                        cast_shadows: false,
                     }
                 }
-            };
-            DrawnLook {
-                material: RuntimeMaterialDesc {
-                    base_color: if albedo.is_some() {
-                        [1.0, 1.0, 1.0, 1.0]
-                    } else if *foliage || look.blend == Blend::Mask {
-                        [0.18, 0.21, 0.14, 1.0]
-                    } else {
-                        [0.46, 0.45, 0.43, 1.0]
-                    },
-                    metallic: 0.0,
-                    // Keep `>= 0.78` (> 0.68 opaque reflection threshold) and `<= 0.94`.
-                    // `aaaa_pbr_gi_post.slang` stores smooth geometric normals (`nGeom`) in the
-                    // G-buffer for SVGF's `pow(dot(n0, n1), 28)` denoiser while shading direct
-                    // and indirect lobes with the reconstructed UV-tangent normal map (`nWorld`).
-                    roughness: shininess.roughness_matte.clamp(0.78, 0.94),
-                    alpha_cutoff: cutoff,
-                    subsurface: if *foliage { 0.375 } else { 0.0 },
-                    albedo_texture: albedo,
-                    normal_texture: tex(*bump_normal),
-                    ..RuntimeMaterialDesc::default()
-                },
-                cast_shadows: look.traced(),
+                Blend::Opaque | Blend::Mask => {
+                    let cutoff = if look.blend == Blend::Mask { 0.5 } else { 0.0 };
+                    DrawnLook {
+                        material: RuntimeMaterialDesc {
+                            base_color: if albedo.is_some() {
+                                [1.0, 1.0, 1.0, 1.0]
+                            } else if *foliage || look.blend == Blend::Mask {
+                                [0.18, 0.21, 0.14, 1.0]
+                            } else {
+                                [0.46, 0.45, 0.43, 1.0]
+                            },
+                            metallic: 0.0,
+                            roughness: rough,
+                            alpha_cutoff: cutoff,
+                            subsurface: if *foliage { 0.375 } else { 0.0 },
+                            albedo_texture: albedo,
+                            normal_texture: tex(*bump_normal),
+                            ..RuntimeMaterialDesc::default()
+                        },
+                        cast_shadows: look.traced(),
+                    }
+                }
             }
         }
         LookKind::Terrain(terrain) => {
@@ -184,32 +222,31 @@ pub fn dynamic_wallmark_material(
     style: WallmarkStyle,
 ) -> RuntimeMaterialDesc {
     match style {
-        WallmarkStyle::Scorch => RuntimeMaterialDesc {
-            base_color: [0.18, 0.16, 0.15, 0.90],
-            metallic: 0.0,
-            roughness: 0.98,
-            alpha_cutoff: 0.25,
+        WallmarkStyle::Scorch => RuntimeMaterialDesc::decal_multiply(
             albedo_texture,
-            ..RuntimeMaterialDesc::default()
-        },
-        WallmarkStyle::Blood => RuntimeMaterialDesc {
-            base_color: [0.55, 0.06, 0.05, 0.92],
-            metallic: 0.0,
-            roughness: 0.28,
-            clearcoat: 0.45,
-            clearcoat_roughness: 0.18,
-            alpha_cutoff: 0.25,
-            albedo_texture,
-            ..RuntimeMaterialDesc::default()
-        },
-        WallmarkStyle::Alpha => RuntimeMaterialDesc {
-            base_color: [1.0, 1.0, 1.0, 0.92],
-            metallic: 0.0,
-            roughness: 0.95,
-            alpha_cutoff: 0.25,
-            albedo_texture,
-            ..RuntimeMaterialDesc::default()
-        },
+            if albedo_texture.is_some() {
+                [1.0, 1.0, 1.0, 0.92]
+            } else {
+                [0.22, 0.20, 0.18, 0.88]
+            },
+        ),
+        WallmarkStyle::Blood => {
+            let mut mat = RuntimeMaterialDesc::decal_lit_alpha(
+                albedo_texture,
+                if albedo_texture.is_some() {
+                    [0.82, 0.14, 0.12, 0.94]
+                } else {
+                    [0.52, 0.06, 0.05, 0.90]
+                },
+                0.20,
+            );
+            mat.clearcoat = 0.55;
+            mat.clearcoat_roughness = 0.16;
+            mat
+        }
+        WallmarkStyle::Alpha => {
+            RuntimeMaterialDesc::decal_lit_alpha(albedo_texture, [1.0, 1.0, 1.0, 0.92], 0.94)
+        }
     }
 }
 

@@ -142,6 +142,13 @@ pub const SETTINGS: &[Setting] = &[
 /// readable, writable and persisted in `Settings.ini` under `[Noolith]`).
 pub const DEV_SETTINGS: &[Setting] = &[
     slider("Walk speed", "noolith.WalkSpeed", 0.5, 3.0, 1.4),
+    slider(
+        "Max texture size",
+        "noolith.MaxTextureSize",
+        512.0,
+        4096.0,
+        4096.0,
+    ),
     toggle("Log level load times", "noolith.LoadTimes", false),
     toggle("Profile script startup", "noolith.ScriptProfile", false),
     toggle("Log script print output", "noolith.ScriptLog", false),
