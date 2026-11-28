@@ -311,7 +311,8 @@ impl HandsState {
         gl_barrel: bool,
         item_inst: Option<&AnimatedInstance>,
         item_local_prefix: &Mat4,
-        cam_tf: &Transform,
+        hud_base_tf: &Transform,
+        eye: Vec3,
     ) -> Vec3 {
         let (bone_name, point) = if gl_barrel && !desc.fire_bone2.is_empty() {
             (&desc.fire_bone2, desc.fire_point2)
@@ -324,11 +325,11 @@ impl HandsState {
             .map(|btf| {
                 let p_model = space::transform_point(&btf, space::from_xray_position(point));
                 let p_cam = item_local_prefix.transform_point3(p_model);
-                space::transform_point(cam_tf, p_cam)
+                space::transform_point(hud_base_tf, p_cam)
             });
         match on_model {
-            Some(drawn) => cam_tf.position + (drawn - cam_tf.position) / HANDS_NEAR,
-            None => cam_tf.position + cam_tf.forward() * BARREL_FALLBACK,
+            Some(drawn) => eye + (drawn - eye) / HANDS_NEAR,
+            None => eye + hud_base_tf.forward() * BARREL_FALLBACK,
         }
     }
 
@@ -671,7 +672,14 @@ impl HandsState {
                     })
                 });
             if let Some((det_desc, det_inst, det_prefix, base_tf)) = det_pair {
-                let det_at = Self::fire_point_world(det_desc, false, det_inst, det_prefix, base_tf);
+                let det_at = Self::fire_point_world(
+                    det_desc,
+                    false,
+                    det_inst,
+                    det_prefix,
+                    base_tf,
+                    cam_tf.position,
+                );
                 if let Some((old, _)) = self.detector_light.take() {
                     ctx.world.despawn(old);
                 }
@@ -697,6 +705,7 @@ impl HandsState {
                 self.item.as_ref(),
                 &self.item_local_prefix,
                 &hud_cam_tf,
+                cam_tf.position,
             );
             let fwd_tf = space::transform_looking_to(muzzle, cam_tf.forward(), cam_tf.up());
             for effect in [&weapon_frame.flame_particles, &weapon_frame.smoke_particles] {

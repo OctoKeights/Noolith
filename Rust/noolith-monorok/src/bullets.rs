@@ -43,7 +43,7 @@ const MAX_WALLMARKS: usize = 256;
 const WALLMARK_TTL_S: f32 = 120.0;
 const PLAYER_TRACE_ID: u64 = u64::MAX - 1;
 const MAX_TRACER_QUADS: usize = 32;
-const WALLMARK_TEXTURE_CAP: usize = 488;
+const WALLMARK_TEXTURE_CAP: usize = 968;
 
 fn wallmark_style_id(style: noolith_game::materials::WallmarkStyle) -> u8 {
     match style {
@@ -283,15 +283,9 @@ impl BulletsState {
                     .or_else(|| {
                         Self::load_fx_texture(game_dir, "fx\\fx_tracer", WALLMARK_TEXTURE_CAP, ctx)
                     });
-            self.tracer_mat_slot = Some(ctx.assets.register_material(RuntimeMaterialDesc {
-                base_color: [1.0, 0.85, 0.45, 1.0],
-                emissive: [1.8, 1.3, 0.55],
-                metallic: 0.0,
-                roughness: 1.0,
-                alpha_cutoff: if tex.is_some() { 0.20 } else { 0.0 },
-                albedo_texture: tex,
-                ..RuntimeMaterialDesc::default()
-            }));
+            self.tracer_mat_slot = Some(ctx.assets.register_material(
+                RuntimeMaterialDesc::particle_additive(tex, [1.0, 0.86, 0.48, 1.0], 2.25, false),
+            ));
         }
 
         for style in [
@@ -1207,7 +1201,8 @@ impl BulletsState {
             }
             return;
         }
-        positions.resize(pool_verts, [0.0, -10_000.0, 0.0]);
+        let collapsed_anchor = positions[0];
+        positions.resize(pool_verts, collapsed_anchor);
         normals.resize(pool_verts, [0.0, 1.0, 0.0]);
         let mesh_id = *self
             .tracer_mesh_id
@@ -1220,15 +1215,13 @@ impl BulletsState {
                     .or_else(|| {
                         Self::load_fx_texture(game_dir, "fx\\fx_tracer", WALLMARK_TEXTURE_CAP, ctx)
                     });
-            ctx.assets.register_material(RuntimeMaterialDesc {
-                base_color: [1.0, 0.85, 0.45, 1.0],
-                emissive: [1.8, 1.3, 0.55],
-                metallic: 0.0,
-                roughness: 1.0,
-                alpha_cutoff: if tex.is_some() { 0.20 } else { 0.0 },
-                albedo_texture: tex,
-                ..RuntimeMaterialDesc::default()
-            })
+            ctx.assets
+                .register_material(RuntimeMaterialDesc::particle_additive(
+                    tex,
+                    [1.0, 0.86, 0.48, 1.0],
+                    2.25,
+                    false,
+                ))
         });
         let tick = ctx.world.tick;
         match self.tracer_entity {

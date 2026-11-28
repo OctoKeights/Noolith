@@ -687,7 +687,7 @@ impl ActiveLevel {
         start_camera: Option<Transform>,
         saved_pose: Option<(Vec3, f32, f32)>,
         start_torch: bool,
-        _particle_cache: &mut ParticleCache,
+        particle_cache: &mut ParticleCache,
         ctx: &mut EngineContext,
     ) -> Self {
         for problem in &scene.problems {
@@ -770,14 +770,14 @@ impl ActiveLevel {
                 texture_ids[idx] = if tex.width > crate::textures::MAX_SCENE_TEXTURE_SIDE
                     || tex.height > crate::textures::MAX_SCENE_TEXTURE_SIDE
                 {
-                    crate::textures::register_hero_or_atlas_texture(&mut ctx.assets, tex, 168, 860)
+                    crate::textures::register_hero_or_atlas_texture(&mut ctx.assets, tex, 185, 740)
                 } else {
                     crate::textures::register_texture_capped(
                         &mut ctx.assets,
                         tex.width,
                         tex.height,
                         tex.rgba8,
-                        860,
+                        740,
                     )
                 }
                 .unwrap_or(u32::MAX);
@@ -1028,9 +1028,15 @@ impl ActiveLevel {
             &choice.level,
             scene.material_library.clone(),
         );
+        let particle_lib = particle_cache.get(&choice.game_dir);
         let mut particles = LevelParticles::default();
         particles.spawn_static_particles(&scene.static_particles);
-        particles.warm_up(&choice.game_dir, ctx);
+        particles.warm_up(
+            &choice.game_dir,
+            particle_lib.as_deref(),
+            &scene.static_particles,
+            ctx,
+        );
         let mut bullets = BulletsState::default();
         bullets.warm_up(&choice.game_dir, ctx);
 

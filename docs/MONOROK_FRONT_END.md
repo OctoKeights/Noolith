@@ -64,14 +64,14 @@ the entire Noolith repository **zero crates.io dependencies**.
 | `game.rs`, `hands.rs` | `UNoolithGameUiSubsystem::UpdateActor`, `NoolithPlayerHud` | `PlayerGame` actor stamina/condition/weapons, interpolation-locked `[actor_hud]` arms + weapon + left-hand detector, muzzle & detector lights |
 | `items.rs`, `people.rs`, `bullets.rs`, `anomalies.rs` | `NoolithItems`, `NoolithCombat`, `NoolithAnomalies` | Lying world items & raycast pickup, online A-Life creatures & ragdoll corpses, ballistic `Flights`/bolts/grenades/wallmarks/tracers, anomalous zones & telekinesis |
 | `game_ui.rs` | `NoolithGameUi` | `1024x768` HUD (`1024x1024` `gUiHiResAtlas`, 16:9 ultrawide aspect lock & corner anchoring, 1-px SDF-clipped circular CoP radar, arbitrary-angle rotated sprites, quarter-turned UVs, additive blending), inventory, PDA, talk/trade/search/upgrade dialogs, `.ogm` `TheoraVideo`, `SavedGame` v2 |
-| `particles.rs` | `NoolithParticles` | Multi-threaded `particles.xr` `ParticlePlayer` simulation, `Surfaces` level collision ray-picks, camera/path-aligned `SpriteBatch` draws across `20` pre-warmed `256`-quad deformable pool slots |
+| `particles.rs` | `NoolithParticles` | Multi-threaded `particles.xr` `ParticlePlayer` simulation, `Surfaces` level collision ray-picks, camera/path-aligned `SpriteBatch` draws with dynamic flipbook UVs, per-vertex RGBA colors, and multi-layer ray-through premultiplied/additive shading across `32` pre-warmed `256`-quad deformable pool slots |
 
 ## Engine integration & remaining upstream roadmap
 
-`noolith-monorok` currently pins Monorok `aaa146ea`, with the RHI, ray-tracing, UI, skinning,
+`noolith-monorok` currently pins Monorok `c3c7e257`, with the RHI, ray-tracing, UI, skinning,
 sky, post-process, input, and audio capabilities integrated upstream in `OctoKeights/Monorok`:
 
-1. **Completed upstream in Monorok (`aaa146ea`):**
+1. **Completed upstream in Monorok (`c3c7e257`):**
    - **Zero-copy `vkCmdBlitImage` swapchain upscaling, LDS CAS sharpening, & incremental static BVH refit:**
      interactive displays above `1.24M` pixels (`21:9` ultrawide, QHD, 4K) render ray-traced lighting
      and UI at aspect-matched internal resolution and upscale in hardware via `vkCmdBlitImage(..., VK_FILTER_LINEAR)`
