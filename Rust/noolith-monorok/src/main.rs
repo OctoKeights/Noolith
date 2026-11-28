@@ -1402,12 +1402,24 @@ impl MonorokGame for NoolithApp {
                     );
                     let warm_fov = ctx.environment.fov_y_degrees;
                     let ui_vp = game_ui::ui_logical_viewport(viewport);
-                    for _ in 0..32 {
+                    // Sweep the full initial `all.spawn` online radius during level load so
+                    // nearby NPCs and space restrictors are already online on Frame 0 instead
+                    // of trickling in and hitching over the first 15 seconds of walking!
+                    if let Some(alife) = sc.engine.alife() {
+                        alife.set_objects_per_update(4_096);
+                    }
+                    for i in 0..4 {
+                        if i == 2
+                            && let Some(alife) = sc.engine.alife()
+                        {
+                            alife.set_objects_per_update(10);
+                        }
                         let _ = sc.step(
-                            0.002,
+                            0.004,
                             false,
                             &self.shell,
                             &mut spawned.player,
+                            &spawned.physics.jolt,
                             spawned.environment.as_mut(),
                             &mut spawned.torch,
                             &mut self.player_input_enabled,
@@ -1418,6 +1430,9 @@ impl MonorokGame for NoolithApp {
                             spawned.level_sound.som.as_ref(),
                             ctx,
                         );
+                    }
+                    if let Some(alife) = sc.engine.alife() {
+                        alife.set_objects_per_update(10);
                     }
                     spawned.physics.sync_scripted(0.0, sc, ctx);
                     spawned
@@ -1598,6 +1613,7 @@ impl MonorokGame for NoolithApp {
                     paused,
                     &self.shell,
                     &mut lvl.player,
+                    &lvl.physics.jolt,
                     lvl.environment.as_mut(),
                     &mut lvl.torch,
                     &mut self.player_input_enabled,

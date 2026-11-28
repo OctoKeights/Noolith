@@ -379,14 +379,19 @@ impl HandsState {
 
         let aspect = (viewport.0.max(1) as f32) / (viewport.1.max(1) as f32);
         let wide = aspect > WIDE_SCREEN;
-        let hud_scale = rules::hud_scale(vert_fov_deg.to_radians().max(0.1));
+
+        let mut hud = player_game.hud().borrow_mut();
+        let aim_t = hud.aim().clamp(0.0, 1.0);
+        // Relax hip-fire `hud_fov` framing (`0.72x` -> modern S.T.A.L.K.E.R. `hud_fov ~ 0.61`)
+        // so rifles aren't zoomed into the camera, while blending to `1.0x` as `hud.aim()`
+        // approaches `1.0` so iron sights align with exact `[wpn_*_hud]` calibration!
+        let hud_scale =
+            rules::hud_scale(vert_fov_deg.to_radians().max(0.1)) * (0.72 + 0.28 * aim_t);
         let hud_proj_scale = Mat4::from_scale_rotation_translation(
             Vec3::new(hud_scale, hud_scale, 1.0) * HANDS_NEAR,
             monorok::core::Quat::IDENTITY,
             Vec3::ZERO,
         );
-
-        let mut hud = player_game.hud().borrow_mut();
         let current: Option<Rc<HudItemDesc>> = hud.current().filter(|_| hud.visible()).cloned();
         let hidden_hud = !PlayerGame::weapon_shown(core) || weapon_frame.scope_shown;
 
@@ -613,7 +618,7 @@ impl HandsState {
             if do_skin {
                 arms_inst.refresh_pose_with_prefix(&hud_cam_tf, &arms_prefix, ctx);
             } else {
-                arms_inst.sync_transforms_only(&hud_cam_tf, ctx);
+                arms_inst.lock_hud_transforms(&hud_cam_tf, ctx);
             }
         }
         let holder_local = match (&self.arms, self.anchor_bone) {
@@ -636,7 +641,7 @@ impl HandsState {
             if do_skin {
                 item_inst.refresh_pose_with_prefix(&hud_cam_tf, &item_prefix, ctx);
             } else {
-                item_inst.sync_transforms_only(&hud_cam_tf, ctx);
+                item_inst.lock_hud_transforms(&hud_cam_tf, ctx);
             }
         }
         self.item_local_prefix = item_prefix;
@@ -885,7 +890,7 @@ impl HandsState {
                 if do_sec_skin {
                     sa.refresh_pose_with_prefix(cam_tf, &sec_arms_prefix, ctx);
                 } else {
-                    sa.sync_transforms_only(cam_tf, ctx);
+                    sa.lock_hud_transforms(cam_tf, ctx);
                 }
             }
             let sec_holder_local = match (&self.secondary_arms, self.secondary_anchor) {
@@ -905,7 +910,7 @@ impl HandsState {
                 if do_sec_skin {
                     si.refresh_pose_with_prefix(cam_tf, &sec_item_prefix, ctx);
                 } else {
-                    si.sync_transforms_only(cam_tf, ctx);
+                    si.lock_hud_transforms(cam_tf, ctx);
                 }
             }
             self.secondary_local_prefix = sec_item_prefix;

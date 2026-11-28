@@ -404,7 +404,6 @@ impl AnimatedInstance {
     /// `root_entity`, updates all section transforms, and skins deformable
     /// meshes for `BLAS` refitting.
     pub fn step(&mut self, dt: f32, ctx: &mut EngineContext) {
-        self.animator.update(dt);
         let mut root_tf = ctx
             .world
             .transforms
@@ -412,6 +411,26 @@ impl AnimatedInstance {
             .copied()
             .unwrap_or(Transform::IDENTITY);
 
+        let eye = ctx.environment.camera_eye;
+        let cam_fwd = (ctx.environment.camera_target - eye).normalize_or_zero();
+        let to_ent = root_tf.position - eye;
+        let dist_sq = to_ent.length_sq();
+        let in_front = dist_sq <= 64.0 || cam_fwd == Vec3::ZERO || to_ent.dot(cam_fwd) > -2.0;
+
+        // Throttle spline keyframe decompression on off-screen / > 55 m skeletons to 8 Hz
+        // once initially skinned so dozens of distant stalkers don't burn main-thread CPU.
+        if self.skinned_once && self.carried_from.is_none() && (!in_front || dist_sq > 55.0 * 55.0)
+        {
+            self.skin_accum_s += dt;
+            if self.skin_accum_s >= 0.125 {
+                self.animator.update(self.skin_accum_s);
+                self.skin_accum_s = 0.0;
+            }
+            self.sync_transforms_only(&root_tf, ctx);
+            return;
+        }
+
+        self.animator.update(dt);
         if self.animator.take_root_started() {
             self.carried_from = Some(root_tf);
         }
@@ -429,11 +448,6 @@ impl AnimatedInstance {
         // Keep entity transforms exact every frame, while throttling synchronous
         // GPU `refit_deformable_blas` submissions by camera distance & view cone.
         self.skin_accum_s += dt;
-        let eye = ctx.environment.camera_eye;
-        let cam_fwd = (ctx.environment.camera_target - eye).normalize_or_zero();
-        let to_ent = root_tf.position - eye;
-        let dist_sq = to_ent.length_sq();
-        let in_front = dist_sq <= 64.0 || cam_fwd == Vec3::ZERO || to_ent.dot(cam_fwd) > -2.0;
         let interval = if !in_front || dist_sq > 55.0 * 55.0 {
             f32::INFINITY
         } else if dist_sq > 20.0 * 20.0 {
@@ -462,6 +476,29 @@ impl AnimatedInstance {
         }
     }
 
+    /// Locks first-person `[actor_hud]` section transforms to `entity_tf` on BOTH
+    /// `transforms` and `previous_transforms` (with `culled = false`) so sub-tick
+    /// `alpha` interpolation never lags the weapon behind `camera_eye` or flickers!
+    pub fn lock_hud_transforms(&self, entity_tf: &Transform, ctx: &mut EngineContext) {
+        let tick = ctx.world.tick;
+        for part in &self.parts {
+            ctx.world
+                .transforms
+                .insert_tracked(part.render_entity, *entity_tf, tick);
+            ctx.world.previous_transforms.insert(
+                part.render_entity,
+                monorok::ecs::PreviousTransform(*entity_tf),
+            );
+            if let Some(r) = ctx
+                .world
+                .renderables
+                .get_mut_tracked(part.render_entity, tick)
+            {
+                r.culled = false;
+            }
+        }
+    }
+
     /// Evaluates the current `animator.pose()` without advancing time and
     /// syncs section transforms + deformable vertices to `root_tf`.
     pub fn refresh_pose_at(&mut self, root_tf: &Transform, ctx: &mut EngineContext) {
@@ -483,7 +520,11 @@ impl AnimatedInstance {
             && self.last_skinned_hidden == self.hidden
             && poses_nearly_equal(&self.last_skinned_pose, &pose)
         {
-            self.sync_transforms_only(entity_tf, ctx);
+            if *local_prefix != Mat4::IDENTITY {
+                self.lock_hud_transforms(entity_tf, ctx);
+            } else {
+                self.sync_transforms_only(entity_tf, ctx);
+            }
             return;
         }
         self.model_bones = evaluate_model_bones(
@@ -493,7 +534,8 @@ impl AnimatedInstance {
             &self.hidden,
         );
         let mut palette = build_skinning_palette(&self.model_bones, &self.inverse_bindposes);
-        if *local_prefix != Mat4::IDENTITY {
+        let is_hud_prefixed = *local_prefix != Mat4::IDENTITY;
+        if is_hud_prefixed {
             for mat in &mut palette {
                 *mat = *local_prefix * *mat;
             }
@@ -506,6 +548,19 @@ impl AnimatedInstance {
             ctx.world
                 .transforms
                 .insert_tracked(part.render_entity, *entity_tf, tick);
+            if is_hud_prefixed {
+                ctx.world.previous_transforms.insert(
+                    part.render_entity,
+                    monorok::ecs::PreviousTransform(*entity_tf),
+                );
+                if let Some(r) = ctx
+                    .world
+                    .renderables
+                    .get_mut_tracked(part.render_entity, tick)
+                {
+                    r.culled = false;
+                }
+            }
             if part.is_exclusively_hidden(&self.hidden) {
                 if let Some(r) = ctx
                     .world

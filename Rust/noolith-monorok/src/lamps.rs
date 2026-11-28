@@ -48,7 +48,7 @@ pub fn lumens(lamp: &Lamp) -> f32 {
 #[must_use]
 pub fn lumens_of(intensity: f32, range: f32) -> f32 {
     let half = (range * 0.5).clamp(0.5, 10.0);
-    let illuminance = (intensity / 5.0) * 0.55 * PI;
+    let illuminance = (intensity / 5.0) * 0.85 * PI;
     illuminance * (half * half + 0.25) / (1.0f32 - 0.0625).powi(2)
 }
 
@@ -146,7 +146,9 @@ pub fn fade_lamps(world: &mut World, eye: Vec3) {
         let fade = ll.lamp.fade_at((pos - eye).length() * 100.0);
         let intensity_lumens = lumens(&ll.lamp) * fade;
         let color = Vec3::new(ll.lamp.colour[0], ll.lamp.colour[1], ll.lamp.colour[2]);
-        let range_m = (ll.lamp.range / 100.0 * 0.82).clamp(0.5, 11.0);
+        // Match X-Ray's `1 - d^2 / R^2` outer-room reach against Monorok's steeper
+        // `(1 - (d / R_eff)^4)^2 / (d^2 + 0.25)` Karis window (`1.08x` cutoff radius).
+        let range_m = (ll.lamp.range / 100.0 * 1.08).clamp(0.5, 18.0);
 
         if ll.is_spot {
             world.point_lights.remove(*ent);
@@ -159,10 +161,11 @@ pub fn fade_lamps(world: &mut World, eye: Vec3) {
                     range_m,
                     inner_cone_rad: outer * 0.72,
                     outer_cone_rad: outer,
-                    source_radius_m: 0.05,
-                    // Static `level.light`s and `.ogf` bulbs sit inside lantern/cage meshes in
-                    // `gSceneTlas`; keeping `cast_shadows = false` prevents 100% self-occlusion.
-                    cast_shadows: false,
+                    // `>= 0.25` enables Monorok's cage-clearing opaque wall-shadow ray (`lDist - 0.52`),
+                    // preventing 50 cm lantern cages from self-occluding while stopping lamps from
+                    // bleeding through walls, floors, and ceilings into adjacent rooms!
+                    source_radius_m: 0.52,
+                    cast_shadows: ll.lamp.shadows,
                 },
                 tick,
             );
@@ -174,8 +177,8 @@ pub fn fade_lamps(world: &mut World, eye: Vec3) {
                     color,
                     intensity_lumens,
                     range_m,
-                    source_radius_m: 0.05,
-                    cast_shadows: false,
+                    source_radius_m: 0.52,
+                    cast_shadows: ll.lamp.shadows,
                 },
                 tick,
             );
@@ -197,7 +200,7 @@ mod tests {
         };
         let lamp = Lamp::new(0, &light, LampSettings::default(), 1.0, true);
         let mono = lumens(&lamp) / (25.0 + 0.25) * (1.0f32 - 0.0625).powi(2);
-        let target = 0.55 * PI;
+        let target = 0.85 * PI;
         assert!((mono / target - 1.0).abs() < 1e-4);
     }
 

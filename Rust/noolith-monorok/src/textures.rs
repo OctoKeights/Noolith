@@ -20,12 +20,16 @@ use noolith_data::texture_enhance::{
 pub const MAX_SCENE_TEXTURE_SIDE: u32 = 256;
 
 /// Maximum width/height retained on CPU for hero 3D material `.ntex` uploads
-/// (terrain splats, brick/concrete/wood walls, hands, weapons, and NPC outfits)
-/// into Monorok's `512x512` hardware-wrap mipmapped `gHiResPbrArray`.
-pub const MAX_HERO_TEXTURE_SIDE: u32 = 512;
+/// (terrain splats, brick/concrete/wood walls, props, doors, hands, weapons,
+/// and NPC outfits) into Monorok's `1024x1024` `16x`-anisotropic `gHiResPbrArray`.
+pub const MAX_HERO_TEXTURE_SIDE: u32 = 1_024;
 
-/// Maximum `gHiResPbrArray` layers registered in `EngineAssetStore` (`< 160`).
-pub const MAX_HIRES_3D_TEXTURES: usize = 156;
+/// Maximum width/height retained on CPU for hero reconstructed tangent-space
+/// `*_bump` normal maps (`brick/`, `crete/`, `wood/`, `mtl/`, `ston/`, `wpn/`, `act/`).
+pub const MAX_HERO_BUMP_SIDE: u32 = 512;
+
+/// Maximum `gHiResPbrArray` layers registered in `EngineAssetStore` (`< 224`).
+pub const MAX_HIRES_3D_TEXTURES: usize = 220;
 
 /// Maximum per-face resolution for decoded weather skybox cubemaps (`6x1` strip).
 pub const MAX_SKY_CUBE_FACE_SIDE: u32 = 256;

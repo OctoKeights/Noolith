@@ -413,7 +413,18 @@ fn is_hero_albedo_key(key: &str) -> bool {
     let rel = norm.strip_prefix("textures/").unwrap_or(&norm);
     [
         "detail/", "terrain/", "grnd/", "act/", "wpn/", "item/", "brick/", "crete/", "wood/",
-        "mtl/", "ston/", "tile/", "roof/", "wall/",
+        "mtl/", "ston/", "tile/", "roof/", "wall/", "prop/", "door/", "veh/", "trees/", "sign/",
+        "decal/", "fbr/", "wind/", "glas/",
+    ]
+    .iter()
+    .any(|prefix| rel.starts_with(prefix))
+}
+
+fn is_hero_bump_key(key: &str) -> bool {
+    let norm = key.replace('\\', "/").to_ascii_lowercase();
+    let rel = norm.strip_prefix("textures/").unwrap_or(&norm);
+    [
+        "brick/", "crete/", "wood/", "mtl/", "ston/", "wpn/", "act/", "grnd/", "door/",
     ]
     .iter()
     .any(|prefix| rel.starts_with(prefix))
@@ -447,16 +458,38 @@ struct ParsedStaticNmesh {
     sections: Vec<ParsedStaticSection>,
 }
 
+/// Returns `true` for static X-Ray additive glow cards (`Blend::Add` lightplanes,
+/// sun shafts, lamp halos) and fake translucent fog sheets (`fx_volumefog*`)
+/// that rely on rasterizer alpha/additive blending and would otherwise become
+/// solid white cutouts in Monorok's RayQuery path tracer.
+fn is_untraced_additive_or_fog_card(material: &MeshMaterial) -> bool {
+    if material.blend != BlendMode::Translucent {
+        return false;
+    }
+    if material.flags & MATERIAL_ADDITIVE != 0 {
+        return true;
+    }
+    let tex = material.textures.replace('\\', "/").to_ascii_lowercase();
+    let shd = material.shader.replace('\\', "/").to_ascii_lowercase();
+    tex.contains("fx_volumefog")
+        || tex.contains("fx_gradient")
+        || shd.contains("lightplanes")
+        || shd.contains("volumefog")
+}
+
 fn parse_static_nmesh_file(path: &Path) -> Result<ParsedStaticNmesh, String> {
     let bytes = fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
     let mesh = read_nmesh(&bytes).map_err(|e| format!("{}: {e}", path.display()))?;
     let bounds = collision::bounds(&mesh);
     let mut sections = Vec::with_capacity(mesh.sections.len());
     for section in &mesh.sections {
-        let Some(geometry) = Geometry::of_section(&mesh, section) else {
+        let Some(material) = mesh.materials.get(section.material_index as usize).cloned() else {
             continue;
         };
-        let Some(material) = mesh.materials.get(section.material_index as usize).cloned() else {
+        if is_untraced_additive_or_fog_card(&material) {
+            continue;
+        }
+        let Some(geometry) = Geometry::of_section(&mesh, section) else {
             continue;
         };
         let section_bounds = (!geometry.positions.is_empty()).then(|| {
@@ -630,14 +663,15 @@ impl Builder<'_> {
                     textures::decode_ntex_file_linear_rgba8(&path, MAX_SCENE_TEXTURE_SIDE)
                 }),
                 ImageJobKind::XrayBump(bump) => {
+                    let bump_side = if is_hero_bump_key(bump) {
+                        textures::MAX_HERO_BUMP_SIDE
+                    } else {
+                        MAX_SCENE_TEXTURE_SIDE
+                    };
                     let bump_path = root.join(format!("{bump}.ntex"));
-                    let bump_tex = textures::decode_ntex_file_linear_rgba8(
-                        &bump_path,
-                        MAX_SCENE_TEXTURE_SIDE,
-                    )?;
+                    let bump_tex = textures::decode_ntex_file_linear_rgba8(&bump_path, bump_side)?;
                     let err_path = root.join(format!("{bump}#.ntex"));
-                    let err_tex =
-                        textures::decode_ntex_file_linear_rgba8(&err_path, MAX_SCENE_TEXTURE_SIDE)?;
+                    let err_tex = textures::decode_ntex_file_linear_rgba8(&err_path, bump_side)?;
                     Some(textures::reconstruct_xray_normal_map(
                         &bump_tex,
                         Some(&err_tex),
@@ -849,6 +883,9 @@ impl Builder<'_> {
             let Some(material) = mesh.materials.get(section.material_index as usize) else {
                 continue;
             };
+            if !skinned && is_untraced_additive_or_fog_card(material) {
+                continue;
+            }
             let look = self.look(material);
             if let LookKind::Terrain(terrain) = &mut self.scene.looks[look].kind
                 && let Some(per_cm) = materials::terrain_uv_per_cm(&mesh, section)
@@ -1530,6 +1567,7 @@ pub fn load(
         &dedup_pieces,
         &builder.scene.meshes,
         &builder.scene.mesh_bounds,
+        &builder.scene.looks,
     ));
 
     let missing = std::mem::take(&mut builder.missing_textures);

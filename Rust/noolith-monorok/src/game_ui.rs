@@ -427,6 +427,30 @@ pub fn quad_to_sprite_aligned(
             if cx < sc.x1 || cx > sc.x2 || cy < sc.y1 || cy > sc.y2 {
                 return None;
             }
+        } else if quad.circular_clip {
+            // Keep `sx1..sx2, sy1..sy2` equal to the exact circular radar aperture `sc`
+            // so `ui_msdf_composite.slang` evaluates a true 360-degree 1-px anti-aliased
+            // circle even when standing near or beyond `bound_rect`!
+            let tx1 = (sc.x1 - sx1) / w;
+            let tx2 = (sc.x2 - sx1) / w;
+            let ty1 = (sc.y1 - sy1) / h;
+            let ty2 = (sc.y2 - sy1) / h;
+            let ((su1, su2), (sv1, sv2)) = match turn_mod {
+                1 => ((ty1, ty2), (1.0 - tx2, 1.0 - tx1)),
+                2 => ((1.0 - tx2, 1.0 - tx1), (1.0 - ty2, 1.0 - ty1)),
+                3 => ((1.0 - ty2, 1.0 - ty1), (tx1, tx2)),
+                _ => ((tx1, tx2), (ty1, ty2)),
+            };
+            let du = u2 - u1;
+            let dv = v2 - v1;
+            u2 = u1 + du * su2;
+            u1 += du * su1;
+            v2 = v1 + dv * sv2;
+            v1 += dv * sv1;
+            sx1 = sc.x1;
+            sy1 = sc.y1;
+            sx2 = sc.x2;
+            sy2 = sc.y2;
         } else {
             let cx1 = sx1.max(sc.x1);
             let cy1 = sy1.max(sc.y1);
@@ -501,6 +525,7 @@ pub fn quad_to_sprite_aligned(
         rotation_rad: quad.angle,
         uv_turn: turn_mod,
         additive: quad.additive,
+        circular_clip: quad.circular_clip,
     })
 }
 
@@ -581,6 +606,7 @@ pub struct GameUiManager {
     music: MenuMusic,
     music_end_secs: Option<f64>,
     death: DeathMenuTimer,
+    looked_at_cache: Option<(f64, u16)>,
 }
 
 impl GameUiManager {
@@ -593,6 +619,7 @@ impl GameUiManager {
         self.prev_mouse.clear();
         self.prev_keys.clear();
         self.death.reset();
+        self.looked_at_cache = None;
         self.state = GameUiState::default();
         self.paused = false;
     }
@@ -740,7 +767,18 @@ impl GameUiManager {
                 && !status.dead
                 && let Some(lp) = player
             {
-                let looked = Self::target_looked_at(lp, people, sc);
+                let looked = match self.looked_at_cache {
+                    Some((last_s, cached))
+                        if !pg.peek_use_request() && now_secs - last_s < 0.065 =>
+                    {
+                        cached
+                    }
+                    _ => {
+                        let fresh = Self::target_looked_at(lp, people, sc);
+                        self.looked_at_cache = Some((now_secs, fresh));
+                        fresh
+                    }
+                };
                 pg.show_use_tip(core, looked);
             }
         }
@@ -1385,6 +1423,7 @@ mod tests {
             color: color_argb(255, 255, 255, 255),
             additive: true,
             clipped: true,
+            circular_clip: false,
             scissor: Rect::new(20.0, 20.0, 180.0, 180.0),
             turn: -1,
             angle: 1.25,

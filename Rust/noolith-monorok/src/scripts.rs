@@ -342,11 +342,13 @@ pub struct Scripts {
     pub clock: Rc<GameClock>,
     pub front: Rc<Front>,
     pub game: String,
+    pub level: String,
     pub game_dir: PathBuf,
     pub actor: bool,
     pub alife: bool,
     pub switches: VecDeque<ALifeSwitch>,
     pub effect_runtime: ScriptEffectRuntime,
+    suppress_startup_teleport_s: f32,
     profile_run: Option<(f32, Instant, u64)>,
 }
 
@@ -431,11 +433,13 @@ impl Scripts {
             clock,
             front,
             game: game.to_owned(),
+            level: String::new(),
             game_dir: game_dir.to_path_buf(),
             actor: false,
             alife: false,
             switches: VecDeque::new(),
             effect_runtime: ScriptEffectRuntime::default(),
+            suppress_startup_teleport_s: 0.0,
             profile_run: None,
         })
     }
@@ -522,11 +526,13 @@ impl Scripts {
             clock,
             front,
             game: choice.game.clone(),
+            level: choice.level.clone(),
             game_dir: choice.game_dir.clone(),
             actor: false,
             alife,
             switches: VecDeque::new(),
             effect_runtime: ScriptEffectRuntime::default(),
+            suppress_startup_teleport_s: if saved.is_none() { 4.0 } else { 0.0 },
             profile_run: None,
         })
     }
@@ -571,6 +577,29 @@ impl Scripts {
             }
         } else {
             player_game.actor_for(Some(&self.engine));
+        }
+
+        if saved.is_none() && !kept_level_change {
+            // When spawning directly onto a mid-campaign Call of Pripyat level from the
+            // level picker (rather than arriving via Pilot or the Pripyat underpass), mark
+            // the arrival transition complete so space restrictors (`zat_b215_logic_jupiter`,
+            // `pri_a15_sr_cutscene`) don't yank the player away from the level start into
+            // Yanov Station or a sewer cutscene seconds later!
+            let skip_arrival_infos: &[&str] = if self.level.eq_ignore_ascii_case("jupiter") {
+                &["jup_travel_made", "jup_first_meet_made"]
+            } else if self.level.eq_ignore_ascii_case("pripyat") {
+                &["pri_a15_cutscene_end", "pas_b400_done"]
+            } else {
+                &[]
+            };
+            for &info in skip_arrival_infos {
+                if let Some(alife) = self.engine.alife() {
+                    alife.give_info(ACTOR, info);
+                }
+                let _ = self.engine.core().transfer_info_portion(ACTOR, info, true);
+            }
+        } else {
+            self.suppress_startup_teleport_s = 0.0;
         }
 
         let position = space::xray_position(player.feet());
@@ -626,6 +655,7 @@ impl Scripts {
         paused: bool,
         shell: &Shell,
         player: &mut LevelPlayer,
+        jolt: &monorok::physics::JoltWorld,
         mut env: Option<&mut LevelEnvironment>,
         torch: &mut PlayerTorch,
         input_enabled: &mut bool,
@@ -690,11 +720,23 @@ impl Scripts {
             }
         }
 
-        if let Some(pos) = self.front.actor_teleport.take() {
-            player.teleport(pos);
-        }
-        if let Some(heading) = self.front.actor_heading.take() {
-            player.set_heading(heading);
+        if self.suppress_startup_teleport_s > 0.0 {
+            if !paused {
+                self.suppress_startup_teleport_s = (self.suppress_startup_teleport_s - dt).max(0.0);
+            }
+            if self.front.actor_teleport.take().is_some() {
+                let _ = self.front.actor_heading.take();
+                if self.front.input_enabled.get() == Some(false) {
+                    self.front.input_enabled.set(Some(true));
+                }
+            }
+        } else {
+            if let Some(pos) = self.front.actor_teleport.take() {
+                player.teleport(pos, jolt);
+            }
+            if let Some(heading) = self.front.actor_heading.take() {
+                player.set_heading(heading);
+            }
         }
         if let Some(torch_want) = self.front.asked_torch.take() {
             if let Some(click) = torch.set_on(torch_want, player.rules.yaw, player.rules.pitch) {
@@ -799,6 +841,8 @@ impl Scripts {
         sound_files: SoundFiles,
         particle_lib: Option<Arc<ParticleLibrary>>,
     ) {
+        self.level.clone_from(&change.dest_level);
+        self.suppress_startup_teleport_s = 0.0;
         self.front.sounds.set_files(Some(sound_files));
         self.front.particles.set_library(particle_lib);
         self.engine.finish_level_change(change);

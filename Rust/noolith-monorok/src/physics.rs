@@ -257,6 +257,8 @@ pub struct LevelPhysics {
     expired_entities: Vec<Entity>,
     debris_library: Option<Option<Arc<PhysicsLibrary>>>,
     next_shell_group: usize,
+    script_sync_accum_s: f32,
+    has_active_script_motion: bool,
     pub sound_events: Vec<PhysicsSoundEvent>,
     pub particle_events: Vec<PhysicsParticleEvent>,
     pub wallmark_events: Vec<PhysicsWallmarkEvent>,
@@ -292,6 +294,8 @@ impl LevelPhysics {
             expired_entities: Vec::new(),
             debris_library: None,
             next_shell_group: 0,
+            script_sync_accum_s: 0.0,
+            has_active_script_motion: true,
             sound_events: Vec::new(),
             particle_events: Vec::new(),
             wallmark_events: Vec::new(),
@@ -842,6 +846,16 @@ impl LevelPhysics {
                         body: bodies[0],
                         local_offset,
                     });
+                } else {
+                    let (bmin, bmax) = model.bounds;
+                    let lo = space::position(bmin).min(space::position(bmax));
+                    let hi = space::position(bmin).max(space::position(bmax));
+                    if (hi - lo).length_sq() > 1e-4 {
+                        ctx.world.insert_custom(
+                            ent,
+                            crate::level::transform_aabb(lo, hi, world_render_tf),
+                        );
+                    }
                 }
                 rigid_entities_for_script.push((ent, local_offset));
                 render_entities.push(ent);
@@ -1138,6 +1152,13 @@ impl LevelPhysics {
                     body: handle,
                     local_offset: local_mesh_offset,
                 });
+            } else {
+                let lo = space::position(bmin).min(space::position(bmax));
+                let hi = space::position(bmin).max(space::position(bmax));
+                if (hi - lo).length_sq() > 1e-4 {
+                    ctx.world
+                        .insert_custom(ent, crate::level::transform_aabb(lo, hi, object.transform));
+                }
             }
             render_entities.push(ent);
         }
@@ -1668,9 +1689,19 @@ impl LevelPhysics {
     /// breakable joint locks, and prop damage events with `WorldObjectState`.
     #[allow(clippy::too_many_lines)]
     pub fn sync_scripted(&mut self, dt: f32, scripts: &Scripts, ctx: &mut EngineContext) {
+        self.script_sync_accum_s += dt;
+        if self.pending_world_damage.is_empty()
+            && !self.has_active_script_motion
+            && self.script_sync_accum_s < 0.05
+        {
+            return;
+        }
+        self.script_sync_accum_s = 0.0;
+
         let core = scripts.engine.core();
         let syncs = core.world_prop_syncs();
         if syncs.is_empty() && self.pending_world_damage.is_empty() {
+            self.has_active_script_motion = false;
             return;
         }
         let by_id: HashMap<u16, usize> = syncs
@@ -1707,12 +1738,14 @@ impl LevelPhysics {
         }
 
         if syncs.is_empty() {
+            self.has_active_script_motion = false;
             return;
         }
 
         let twist_axis = space::direction([1.0, 0.0, 0.0]);
         let tick = ctx.world.tick;
         let mut moved_kinematic = false;
+        let mut any_active_anim = false;
 
         for sp in &mut self.scripted {
             let Some(id) = sp.matched_id.filter(|&id| id != 0xFFFF) else {
@@ -1834,6 +1867,7 @@ impl LevelPhysics {
             if (sync.anim_active || !sync.cycle_anim.is_empty())
                 && let Some(ref mut anim) = sp.animated
             {
+                any_active_anim = true;
                 let local_keys: Option<Vec<Key>> = if !sync.cycle_anim.is_empty() {
                     if anim.last_cycle != sync.cycle_anim {
                         anim.last_cycle.clone_from(&sync.cycle_anim);
@@ -1893,6 +1927,7 @@ impl LevelPhysics {
             }
         }
 
+        self.has_active_script_motion = moved_kinematic || any_active_anim;
         if moved_kinematic {
             self.jolt.rebuild_broadphase();
         }

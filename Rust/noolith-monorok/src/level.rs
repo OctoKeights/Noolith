@@ -123,11 +123,10 @@ pub fn transform_aabb(min: Vec3, max: Vec3, transform: Transform) -> HomBounds {
     }
 }
 
-/// Maximum static world-space chunks produced per level so simultaneous old +
-/// new `VulkanAaaaPipeline` BLAS allocations (`2 * (5 * meshes + 70) < 4,096`)
-/// never hit `VK_ERROR_TOO_MANY_OBJECTS` while leaving generous mesh slots for
-/// grass, particles, HUD weapons, and online A-Life NPCs.
-const MAX_STATIC_CHUNKS: usize = 260;
+/// Maximum static world-space chunks produced per level so every unique level
+/// material keeps its own `Look` without cross-material merging while staying
+/// well inside Vulkan's `4,096` `maxMemoryAllocationCount` ceiling.
+const MAX_STATIC_CHUNKS: usize = 480;
 
 /// Starting XZ sector width (metres) for static piece chunking; doubled
 /// automatically on large maps until chunk count fits [`MAX_STATIC_CHUNKS`].
@@ -140,7 +139,7 @@ const CULL_DISTANCE_M: f32 = 315.0;
 /// Distance ceiling for small dynamic rigid-body props, lying items, and
 /// un-chunked point-placed entities so sub-pixel clutter across a `1 km` map
 /// does not bloat `gSceneTlas`.
-const PROP_CULL_DISTANCE_M: f32 = 135.0;
+const PROP_CULL_DISTANCE_M: f32 = 90.0;
 
 #[must_use]
 fn aabb_distance_sq(bounds: &HomBounds, p: Vec3) -> f32 {
@@ -231,7 +230,9 @@ pub fn update_camera_culling(world: &mut World, eye: Vec3, hom: Option<(&mut Lev
         let dy = bounds.max[1] - bounds.min[1];
         let dz = bounds.max[2] - bounds.min[2];
         let diag_sq = dx * dx + dy * dy + dz * dz;
-        let limit_sq = if diag_sq < 16.0 * 16.0 {
+        let limit_sq = if diag_sq < 1.8 * 1.8 {
+            52.0 * 52.0
+        } else if diag_sq < 16.0 * 16.0 {
             prop_dist_sq
         } else if diag_sq < 80.0 * 80.0 {
             255.0 * 255.0
@@ -247,8 +248,14 @@ pub fn update_camera_culling(world: &mut World, eye: Vec3, hom: Option<(&mut Lev
         let hom_active = hom.rasterizer.is_active();
         for (ent, bounds) in pairs {
             let far = far_for_bounds(&bounds);
+            let near_for_rt_occlusion = aabb_distance_sq(&bounds, eye) <= 60.0 * 60.0;
+            let cast_shadows = world.renderables.get(ent).is_some_and(|r| r.cast_shadows);
+            // Keep nearby shadow-casting roofs, ship hulls, ceilings, and exterior walls in
+            // `gSceneTlas` even when above/behind the camera frustum or behind an inner HOM
+            // partition so outdoor sun & sky rays never leak into enclosed buildings!
             let occluded = hom_active
                 && !far
+                && !(cast_shadows && near_for_rt_occlusion)
                 && !hom
                     .rasterizer
                     .is_aabb_visible(&vp_flat, bounds.min, bounds.max);
@@ -308,6 +315,7 @@ pub fn merge_static_pieces(
     pieces: &[Piece],
     template_meshes: &[RuntimeMeshAsset],
     mesh_bounds: &[Option<(Vec3, Vec3)>],
+    looks: &[Look],
 ) -> Vec<MergedStaticChunk> {
     let _ = MIN_CHUNK_SECTOR_M;
     if pieces.is_empty() {
@@ -453,6 +461,9 @@ pub fn merge_static_pieces(
     let mut accumulators: Vec<ChunkAccumulator> = Vec::with_capacity(used_chunks.max(16));
 
     for (gi, g) in groups.iter().enumerate() {
+        let is_wallmark = looks
+            .get(g.look)
+            .is_some_and(|l| matches!(l.kind, crate::scene::LookKind::Wallmark));
         for &(p_idx, center) in &g.members {
             let piece = &pieces[p_idx];
             let Some(src) = template_meshes.get(piece.mesh) else {
@@ -495,23 +506,33 @@ pub fn merge_static_pieces(
             acc.normals.reserve(src.positions.len());
             acc.uvs.reserve(src.positions.len());
             for (vi, &raw_p) in src.positions.iter().enumerate() {
+                let raw_n = src.normals.get(vi).copied().unwrap_or([0.0, 1.0, 0.0]);
+                let wn = if is_identity {
+                    let v = Vec3::new(raw_n[0], raw_n[1], raw_n[2]).normalize_or_zero();
+                    if v == Vec3::ZERO { Vec3::Y } else { v }
+                } else {
+                    let n = Vec3::new(raw_n[0], raw_n[1], raw_n[2]);
+                    let v = (tf.rotation * n.component_mul(inv_scale)).normalize_or_zero();
+                    if v == Vec3::ZERO { Vec3::Y } else { v }
+                };
+
                 let p = Vec3::new(raw_p[0], raw_p[1], raw_p[2]);
-                let wp = if is_identity {
+                let mut wp = if is_identity {
                     p
                 } else {
                     space::transform_point(tf, p)
                 };
+                if is_wallmark {
+                    // Offset static coplanar wallmarks 2.5 mm along their surface normal so
+                    // hardware ray queries (`rqPrimary`) never Z-fight against floor/wall tiles.
+                    wp += wn * 0.0025;
+                }
                 acc.min = acc.min.min(wp);
                 acc.max = acc.max.max(wp);
                 acc.positions.push([wp.x, wp.y, wp.z]);
-
-                let raw_n = src.normals.get(vi).copied().unwrap_or([0.0, 1.0, 0.0]);
                 if is_identity {
                     acc.normals.push(raw_n);
                 } else {
-                    let n = Vec3::new(raw_n[0], raw_n[1], raw_n[2]);
-                    let wn = (tf.rotation * n.component_mul(inv_scale)).normalize_or_zero();
-                    let wn = if wn == Vec3::ZERO { Vec3::Y } else { wn };
                     acc.normals.push([wn.x, wn.y, wn.z]);
                 }
 
@@ -557,28 +578,41 @@ pub fn merge_static_pieces(
         })
         .collect();
     if out.len() > MAX_STATIC_CHUNKS {
-        out.sort_by_key(|c| std::cmp::Reverse(c.mesh.indices.len()));
-        let tail = out.split_off(MAX_STATIC_CHUNKS);
-        if let Some(dst) = out.last_mut() {
-            for extra in tail {
+        // Coalesce spatial sub-sectors that share the exact same `(look, prop)` first so
+        // alpha-masked foliage/trees, glass, water, and distinct wall materials NEVER
+        // inherit a foreign material!
+        let mut merged_same_look: Vec<MergedStaticChunk> = Vec::with_capacity(out.len());
+        let mut by_look: HashMap<(usize, bool), usize> = HashMap::new();
+        for chunk in out {
+            if let Some(&dst_idx) = by_look.get(&(chunk.look, chunk.prop)) {
+                let dst = &mut merged_same_look[dst_idx];
                 if let Ok(base) = u32::try_from(dst.mesh.positions.len())
-                    && u32::try_from(extra.mesh.positions.len())
+                    && u32::try_from(chunk.mesh.positions.len())
                         .ok()
                         .and_then(|n| base.checked_add(n))
                         .is_some()
                 {
-                    dst.mesh.positions.extend(extra.mesh.positions);
-                    dst.mesh.normals.extend(extra.mesh.normals);
-                    dst.mesh.uvs.extend(extra.mesh.uvs);
-                    for idx in extra.mesh.indices {
+                    dst.mesh.positions.extend(chunk.mesh.positions);
+                    dst.mesh.normals.extend(chunk.mesh.normals);
+                    dst.mesh.uvs.extend(chunk.mesh.uvs);
+                    for idx in chunk.mesh.indices {
                         dst.mesh.indices.push(base + idx);
                     }
                     for k in 0..3 {
-                        dst.bounds.min[k] = dst.bounds.min[k].min(extra.bounds.min[k]);
-                        dst.bounds.max[k] = dst.bounds.max[k].max(extra.bounds.max[k]);
+                        dst.bounds.min[k] = dst.bounds.min[k].min(chunk.bounds.min[k]);
+                        dst.bounds.max[k] = dst.bounds.max[k].max(chunk.bounds.max[k]);
                     }
+                    continue;
                 }
+            } else {
+                by_look.insert((chunk.look, chunk.prop), merged_same_look.len());
             }
+            merged_same_look.push(chunk);
+        }
+        out = merged_same_look;
+        if out.len() > MAX_STATIC_CHUNKS {
+            out.sort_by_key(|c| std::cmp::Reverse(c.mesh.indices.len()));
+            out.truncate(MAX_STATIC_CHUNKS);
         }
     }
     out
@@ -638,6 +672,7 @@ pub struct ActiveLevel {
     pub hom: Option<LevelHom>,
     pub environment: Option<LevelEnvironment>,
     spawned_settings: SpawnSettings,
+    last_cull_pose: Option<(Vec3, Vec3, u8)>,
 }
 
 impl ActiveLevel {
@@ -735,7 +770,7 @@ impl ActiveLevel {
                 texture_ids[idx] = if tex.width > crate::textures::MAX_SCENE_TEXTURE_SIDE
                     || tex.height > crate::textures::MAX_SCENE_TEXTURE_SIDE
                 {
-                    crate::textures::register_hero_or_atlas_texture(&mut ctx.assets, tex, 108, 860)
+                    crate::textures::register_hero_or_atlas_texture(&mut ctx.assets, tex, 168, 860)
                 } else {
                     crate::textures::register_texture_capped(
                         &mut ctx.assets,
@@ -832,7 +867,12 @@ impl ActiveLevel {
                     prop: p.prop,
                 })
                 .collect();
-            merge_static_pieces(&dedup_pieces, &template_meshes, &scene.mesh_bounds)
+            merge_static_pieces(
+                &dedup_pieces,
+                &template_meshes,
+                &scene.mesh_bounds,
+                &scene.looks,
+            )
         });
         let mut piece_entities = Vec::with_capacity(merged_chunks.len());
         for chunk in merged_chunks {
@@ -1054,6 +1094,7 @@ impl ActiveLevel {
             hom,
             environment,
             spawned_settings: settings,
+            last_cull_pose: None,
         }
     }
 
@@ -1277,8 +1318,28 @@ impl ActiveLevel {
             grass.step(shell, eye, ctx);
         }
 
-        let _ = viewport;
-        update_camera_culling(&mut ctx.world, eye, None);
+        let target = if (ctx.environment.camera_target - eye).length_sq() > 1e-6 {
+            ctx.environment.camera_target
+        } else {
+            eye + Vec3::NEG_Z
+        };
+        let fwd = (target - eye).normalize_or_zero();
+        let reuse_cull = self.last_cull_pose.is_some_and(|(p_eye, p_fwd, age)| {
+            age < 2 && (eye - p_eye).length_sq() < 0.04 && fwd.dot(p_fwd) > 0.9994
+        });
+        if reuse_cull {
+            if let Some((_, _, ref mut age)) = self.last_cull_pose {
+                *age += 1;
+            }
+        } else {
+            let aspect = (viewport.0.max(1) as f32) / (viewport.1.max(1) as f32);
+            let fov_y_rad = ctx.environment.fov_y_degrees.to_radians().clamp(0.20, 2.60);
+            let proj = Mat4::perspective_infinite_reverse_z_rh(fov_y_rad, aspect, 0.05);
+            let view_proj = proj * Mat4::look_at_rh(eye, target, Vec3::Y);
+            let hom_arg = self.hom.as_mut().map(|h| (h, &view_proj));
+            update_camera_culling(&mut ctx.world, eye, hom_arg);
+            self.last_cull_pose = Some((eye, fwd, 0));
+        }
     }
 
     /// Despawns all entities belonging to this level when returning to the menu
@@ -1421,7 +1482,7 @@ mod tests {
             },
         ];
         let bounds = vec![Some((Vec3::ZERO, Vec3::new(1.0, 1.0, 0.0)))];
-        let chunks = merge_static_pieces(&pieces, &[tri], &bounds);
+        let chunks = merge_static_pieces(&pieces, &[tri], &bounds, &[]);
         assert_eq!(chunks.len(), 1);
         assert_eq!(chunks[0].look, 2);
         assert!(!chunks[0].prop);

@@ -17,14 +17,16 @@ use noolith_game::environment::{ClockSettings, Environment};
 use crate::shell::Shell;
 use crate::{log_debug, log_info, log_warn, space, textures};
 
-/// Calibrated midday sun illuminance (`56_000.0` lux -> `sun_scale = 1.75`
+/// Calibrated midday sun illuminance (`52_000.0` lux -> `sun_scale = 1.625`
 /// for weather sun colour `1.0`) balanced for X-Ray diffuse albedo ranges,
 /// Frostbite energy-conserving Disney diffuse, and `AgxPunchy` tonemapping.
-pub const SUN_LUX: f32 = 56_000.0;
+pub const SUN_LUX: f32 = 52_000.0;
 
-/// Base manual camera EV100 (`0.10` -> `exposure = 0.933`) before user
-/// `noolith.Exposure` stops.
-pub const EV100: f32 = 0.10;
+/// Base camera EV100 (`0.55` -> `exposure = 0.683`) centering Monorok's
+/// Unreal-style bounded `[baseEv - 2.10, baseEv + 1.25]` eye-adaptation window
+/// before user `noolith.Exposure` stops so outdoor skies and sunlit surfaces
+/// retain rich highlight headroom without washing out.
+pub const EV100: f32 = 0.55;
 
 /// Parses `"HH:MM"` (24-hour clock) into seconds since midnight (`noolith.Time`).
 #[must_use]
@@ -240,8 +242,8 @@ impl LevelEnvironment {
         let amb_luma = mix.ambient_color.x * 0.2126
             + mix.ambient_color.y * 0.7152
             + mix.ambient_color.z * 0.0722;
-        env.sky_intensity = (hemi_luma * 1.25).clamp(0.18, 1.25);
-        env.ambient_gi_boost = ((hemi_luma * 1.15 + amb_luma * 2.2) * 1.25).clamp(0.22, 1.65);
+        env.sky_intensity = (hemi_luma * 1.15).clamp(0.14, 1.15);
+        env.ambient_gi_boost = ((hemi_luma * 0.85 + amb_luma * 1.6) * 0.85).clamp(0.10, 0.75);
 
         let fog_scale = shell.settings.get("noolith.FogScale");
         env.volumetric_fog_density = 0.0;
@@ -249,11 +251,11 @@ impl LevelEnvironment {
             let density_scale = (fog_scale / 0.25).sqrt().clamp(0.35, 2.0);
             let raw_far = mix.fog_far.max(45.0);
             let raw_near = mix.fog_near.clamp(0.0, raw_far * 0.80);
-            let min_clear = if raw_far < 120.0 { 8.0 } else { 18.0 };
+            let min_clear = if raw_far < 120.0 { 12.0 } else { 28.0 };
             let start = (raw_near / density_scale).max(min_clear);
-            let span = (raw_far - raw_near).max(35.0) / density_scale;
-            let end = (start + span).clamp(start + 25.0, 400.0);
-            let rad_scale = (SUN_LUX / 32_000.0) * 0.62;
+            let span = (raw_far - raw_near).max(45.0) / density_scale;
+            let end = (start + span).clamp(start + 35.0, 420.0);
+            let rad_scale = env.sky_intensity * 0.64;
             let fog_lin = Vec3::new(
                 mix.fog_color.x.max(0.0).powf(2.2),
                 mix.fog_color.y.max(0.0).powf(2.2),
@@ -272,15 +274,15 @@ impl LevelEnvironment {
         env.weather_mode = w_mode;
         env.weather_intensity = w_int;
 
-        let inv_sky_int = 1.0 / env.sky_intensity.max(0.18);
+        let inv_sky_int = 1.0 / env.sky_intensity.max(0.14);
         env.sky_blend = mix.blend.clamp(0.0, 1.0);
         env.sky_rotation_rad = [-mix.sky_rotation, -mix.sky_rotation];
         env.sky_tint = Vec3::new(mix.sky_color.x, mix.sky_color.y, mix.sky_color.z).max(Vec3::ZERO)
-            * (2.15 * inv_sky_int);
+            * (1.55 * inv_sky_int);
         env.clouds_rotation_rad = -mix.clouds_rotation;
         env.clouds_color = Vec3::new(mix.clouds_color.x, mix.clouds_color.y, mix.clouds_color.z)
             .max(Vec3::ZERO)
-            * (2.0 * inv_sky_int);
+            * (1.55 * inv_sky_int);
         env.clouds_alpha = mix.clouds_color.w.clamp(0.0, 1.0);
         env.clouds_offset = [
             (self.seconds * 0.0035).fract(),
@@ -396,18 +398,18 @@ impl LevelEnvironment {
 /// `noolith.FOV` (and any active weapon ADS/scope zoom or `.anm` camera
 /// effector) into aspect-correct vertical FOV every frame.
 pub fn apply_post_settings(shell: &Shell, env: &mut SceneEnvironment) {
-    // Keep manual `EV100` active: Monorok's luminance-histogram auto-exposure
-    // (`targetEv = avgLog + 1.45`) boosts dim S.T.A.L.K.E.R. bunkers/shade by
-    // up to 4x and blows out lamps, windows, and skies.
-    env.auto_exposure = false;
+    // Enable Monorok's Unreal-style center-weighted eye adaptation (`[baseEv - 1.55,
+    // baseEv + 1.35]`) so stepping inside dark buildings smoothly opens up indoor
+    // detail over ~1.1 s while stepping back into daylight adapts down over ~0.35 s.
+    env.auto_exposure = true;
     // Disable sub-pixel primary-ray Halton jitter so thin wires, window frames,
     // and alpha-cutout foliage stay rock-steady without 1-px temporal crawl.
     env.enable_taa_jitter = false;
     // In `noolith.Exposure`, positive stops brighten the picture (lower EV100).
     env.exposure_ev100 = EV100 - shell.settings.get("noolith.Exposure");
-    env.bloom_intensity = (shell.settings.get("noolith.Bloom") * 0.35).clamp(0.0, 0.25);
-    env.contrast = (shell.settings.get("noolith.Contrast") * 1.06).clamp(0.5, 2.0);
-    env.saturation = (shell.settings.get("noolith.Saturation") * 1.20).clamp(0.0, 2.5);
+    env.bloom_intensity = (shell.settings.get("noolith.Bloom") * 0.28).clamp(0.0, 0.20);
+    env.contrast = (shell.settings.get("noolith.Contrast") * 1.10).clamp(0.5, 2.0);
+    env.saturation = (shell.settings.get("noolith.Saturation") * 1.24).clamp(0.0, 2.5);
     env.enable_volumetric_god_rays = false;
     env.god_ray_intensity = 0.0;
     env.chromatic_aberration = 0.0;
@@ -471,7 +473,7 @@ mod tests {
         assert_eq!(env.tonemap_mode, DisplayTonemap::AgxPunchy);
         assert!(env.contrast > 1.0 && env.contrast <= 2.0);
         assert!(env.saturation > 1.0 && env.saturation <= 2.5);
-        assert!(!env.auto_exposure);
+        assert!(env.auto_exposure);
         assert!(!env.enable_taa_jitter);
         // Must preserve vertical FOV computed by `LevelPlayer::sync_camera`!
         assert!((env.fov_y_degrees - 54.8).abs() < 1e-4);

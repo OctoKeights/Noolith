@@ -118,9 +118,16 @@ impl BenchmarkState {
                     times.slowest,
                 );
                 let sys_sum: f32 = self.systems.iter().sum();
+                let gt = ctx.live_overlay.gpu_timings;
                 log_info!(
-                    "Noolith: benchmark: the game's own systems took {:.2} ms of a frame",
+                    "Noolith: benchmark: the game's own systems took {:.2} ms of a frame \
+                     (GPU {:.2} ms: rt {:.2}, denoise {:.2}, post {:.2}, ui {:.2})",
                     sys_sum / self.frames.len() as f32 * 1000.0,
+                    gt.total_gpu_ms,
+                    gt.primary_or_vis_ms,
+                    gt.denoise_or_hiz_ms,
+                    gt.post_or_shade_ms,
+                    gt.ui_composite_ms,
                 );
             }
             None => log_warn!("Noolith: benchmark: no frame was timed"),

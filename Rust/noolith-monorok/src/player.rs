@@ -165,14 +165,44 @@ impl LevelPlayer {
         self.position + Vec3::Y * self.rules.eye_above_middle()
     }
 
-    /// Teleports the player's feet to `xray_feet` (X-Ray metres).
-    pub fn teleport(&mut self, xray_feet: [f32; 3]) {
+    /// Teleports the player's feet to `xray_feet` (X-Ray metres), snapping onto
+    /// any walkable floor slab immediately around `xray_feet` (starting from
+    /// waist height `0.95 m` so low vent/bunker ceilings are never pierced from
+    /// above, then falling back to `2.2 m` only over open void) so AI-grid or
+    /// patrol waypoints slightly beneath raised station floors never drop the
+    /// capsule beneath the world.
+    pub fn teleport(&mut self, xray_feet: [f32; 3], jolt: &JoltWorld) {
         let mono_feet = space::from_xray_position(xray_feet);
         self.position = mono_feet + Vec3::Y * self.rules.half_height();
         self.rules.velocity = [0.0; 3];
+        self.has_start = true;
         if self.rules.waiting {
             self.rules.place(true);
         }
+        if !self.rules.flying
+            && !self.rules.noclip
+            && let Some(floor_y) =
+                Self::probe_walkable_floor_y(jolt, mono_feet, SpatialQueryFilter::DEFAULT)
+        {
+            self.position.y = floor_y + self.rules.half_height() + 0.01;
+            self.rules.on_ground = true;
+        }
+    }
+
+    fn probe_walkable_floor_y(
+        jolt: &JoltWorld,
+        feet: Vec3,
+        filter: SpatialQueryFilter,
+    ) -> Option<f32> {
+        for (lift, dist) in [(0.95_f32, 8.0_f32), (2.2_f32, 12.0_f32)] {
+            if let Some(hit) =
+                jolt.cast_ray_filtered(feet + Vec3::Y * lift, Vec3::NEG_Y, dist, filter)
+                && rules::walkable([hit.normal.x, hit.normal.y, -hit.normal.z])
+            {
+                return Some(hit.point.y);
+            }
+        }
+        None
     }
 
     /// Teleports the player to an explicit X-Ray camera view (`noolith.Goto`).
@@ -210,11 +240,8 @@ impl LevelPlayer {
         let sweep_depth = (self.level_top_y - self.level_min_y + 60.0).max(500.0);
         if self.has_start {
             let feet = self.feet();
-            let near_from = feet + Vec3::Y * 0.5;
-            if let Some(hit) = jolt.cast_ray_filtered(near_from, Vec3::NEG_Y, 5.5, filter)
-                && rules::walkable([hit.normal.x, hit.normal.y, -hit.normal.z])
-            {
-                self.position.y = hit.point.y + HALF_HEIGHT + 0.01;
+            if let Some(floor_y) = Self::probe_walkable_floor_y(jolt, feet, filter) {
+                self.position.y = floor_y + HALF_HEIGHT + 0.01;
                 self.rules.place(true);
                 return;
             }
@@ -310,13 +337,11 @@ impl LevelPlayer {
             Controls::default()
         };
 
-        self.step_with_controls(
-            dt,
-            &controls,
-            shell.settings.get("noolith.WalkSpeed"),
-            &mut physics.jolt,
-            surfaces,
-        )
+        let walk_speed = {
+            let s = shell.settings.get("noolith.WalkSpeed");
+            if s > 0.05 { s } else { 1.4 }
+        };
+        self.step_with_controls(dt, &controls, walk_speed, &mut physics.jolt, surfaces)
     }
 
     /// Pure physics/kinematic movement step for `controls` (callable directly
@@ -337,6 +362,11 @@ impl LevelPlayer {
             if self.rules.waiting {
                 return None;
             }
+        }
+
+        if !self.rules.flying && !self.rules.noclip && self.position.y < self.level_min_y - 5.0 {
+            self.has_start = true;
+            self.try_place_on_ground(jolt, 0.0);
         }
 
         let filter = SpatialQueryFilter::DEFAULT;
@@ -479,7 +509,10 @@ impl LevelPlayer {
         let wanted_fov = shell.settings.get("noolith.FOV");
         let horiz_fov_deg = self.rules.update_view(wanted_fov, dt);
         let aspect = (viewport.0.max(1) as f32) / (viewport.1.max(1) as f32);
-        let mut vert_fov_deg = rules::vertical_fov(horiz_fov_deg, aspect).to_degrees();
+        // `Hor+` ultrawide scaling: keep vertical FOV calibrated to `16:9` on `21:9` / `32:9`
+        // monitors so ultrawide displays gain horizontal peripheral vision instead of zooming in!
+        let fov_ref_aspect = aspect.clamp(4.0 / 3.0, 16.0 / 9.0);
+        let mut vert_fov_deg = rules::vertical_fov(horiz_fov_deg, fov_ref_aspect).to_degrees();
 
         let eye = self.eye();
         let fwd = space::xray_direction(self.rules.view());

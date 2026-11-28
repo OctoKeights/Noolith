@@ -125,6 +125,8 @@ pub fn build_material(look: &Look, texture_ids: &[u32], settings: &DrawSettings)
                 material: RuntimeMaterialDesc {
                     base_color: if albedo.is_some() {
                         [1.0, 1.0, 1.0, 1.0]
+                    } else if *foliage || look.blend == Blend::Mask {
+                        [0.18, 0.21, 0.14, 1.0]
                     } else {
                         [0.46, 0.45, 0.43, 1.0]
                     },

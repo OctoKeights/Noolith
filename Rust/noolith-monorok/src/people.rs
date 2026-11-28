@@ -405,7 +405,6 @@ impl PeopleState {
         let place = match dying {
             Some(d) => d.place,
             None => {
-                physics.jolt.rebuild_broadphase();
                 let mut at = space::from_xray_position(switch.position);
                 if let Some(hit) = physics.jolt.cast_ray_filtered(
                     at + Vec3::Y * FLOOR_ABOVE_M,
@@ -756,6 +755,9 @@ impl PeopleState {
                     );
                     self.online.insert(sw.id, spawned);
                 }
+                if made > 0 {
+                    physics.jolt.rebuild_broadphase();
+                }
             }
 
             // 4. Sync online walker poses and motion states from `ALife`.
@@ -805,6 +807,7 @@ impl PeopleState {
         }
 
         // 5. Advance living skeletal animations, move kinematic hit capsules, and track corpse positions.
+        let mut any_hit_body_moved = false;
         for online in self.online.values_mut() {
             if let Some(ref mut inst) = online.walker {
                 inst.step(dt, ctx);
@@ -824,6 +827,7 @@ impl PeopleState {
                         .is_some_and(|b| (b.position - wanted_pos).length_sq() > 1e-4);
                     if moved && let Some(b) = physics.jolt.body_mut(hb) {
                         b.position = wanted_pos;
+                        any_hit_body_moved = true;
                     }
                 }
             } else if let Some(&first_body) = online.corpse_bodies.first()
@@ -837,6 +841,9 @@ impl PeopleState {
                 let inv_origin = space::invert_transform(&online.corpse_origin);
                 online.at = Some(body_tf.mul_transform(&inv_origin));
             }
+        }
+        if any_hit_body_moved {
+            physics.jolt.rebuild_broadphase();
         }
     }
 }
