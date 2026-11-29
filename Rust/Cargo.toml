@@ -18,8 +18,9 @@ license = "MIT"
 
 [workspace.dependencies]
 # Monorok Engine (https://github.com/OctoKeights/Monorok), zero third-party crates,
-# held to one commit by `rev` as Noolith holds rustbcx, rustb-vorbis and theora_nrp.
-monorok = { git = "https://github.com/OctoKeights/Monorok", rev = "deb347297a9001c9af8c3378e484abf600adf879", default-features = false, features = [
+# held to one release tag (crate version `0.13.0` == engine `v13.0`) as Noolith holds
+# rustbcx, rustb-vorbis and theora_nrp. Bump the tag, then `cargo update -p monorok`.
+monorok = { git = "https://github.com/OctoKeights/Monorok", tag = "v0.13.0", default-features = false, features = [
     "physics",
     "ai",
     "audio",
