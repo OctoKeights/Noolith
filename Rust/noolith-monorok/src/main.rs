@@ -300,6 +300,7 @@ struct NoolithApp {
     last_escape_down: bool,
     applied_fullscreen: bool,
     last_setting_fullscreen: bool,
+    applied_render_scale: f32,
     fixed_ticks_this_frame: u8,
 }
 
@@ -1144,6 +1145,8 @@ impl MonorokGame for NoolithApp {
         let setting_fs = shell.settings.is_on("noolith.Fullscreen");
         let initial_fs = !opts.windowed && setting_fs;
         ctx.set_borderless_fullscreen(initial_fs);
+        let init_render_scale = shell.settings.get("noolith.RenderScale").clamp(0.5, 1.0);
+        ctx.assets.set_render_scale(init_render_scale);
 
         let mut app = Self {
             shell,
@@ -1180,6 +1183,7 @@ impl MonorokGame for NoolithApp {
             last_escape_down: false,
             applied_fullscreen: initial_fs,
             last_setting_fullscreen: setting_fs,
+            applied_render_scale: init_render_scale,
             fixed_ticks_this_frame: 0,
         };
         if let Some(initial_choice) = start {
@@ -1188,7 +1192,7 @@ impl MonorokGame for NoolithApp {
         app
     }
 
-    fn fixed_update(&mut self, _ctx: &mut EngineContext, fixed_dt: f32) {
+    fn fixed_update(&mut self, ctx: &mut EngineContext, fixed_dt: f32) {
         if self.fixed_ticks_this_frame >= 2 {
             return;
         }
@@ -1197,7 +1201,7 @@ impl MonorokGame for NoolithApp {
             && let Some(ref mut lvl) = self.active_level
         {
             let paused = self.game_menu.open || self.game_ui.paused;
-            lvl.step_fixed(fixed_dt, f64::from(self.elapsed), paused);
+            lvl.step_fixed(&ctx.job_pool, fixed_dt, f64::from(self.elapsed), paused);
         }
     }
 
@@ -1233,6 +1237,16 @@ impl MonorokGame for NoolithApp {
                     ctx.set_borderless_fullscreen(setting_fs);
                 }
             }
+        }
+
+        let want_scale = self
+            .shell
+            .settings
+            .get("noolith.RenderScale")
+            .clamp(0.5, 1.0);
+        if (want_scale - self.applied_render_scale).abs() > 1e-4 {
+            self.applied_render_scale = want_scale;
+            ctx.assets.set_render_scale(want_scale);
         }
 
         // 1. Console input & scheduled commands.
@@ -1575,12 +1589,13 @@ impl MonorokGame for NoolithApp {
             let footstep = if paused {
                 None
             } else {
+                let mut surf_guard = lvl.level_sound.surfaces.lock().ok();
                 lvl.player.step_movement(
                     frame_dt,
                     controls_active,
                     &self.shell,
                     &mut lvl.physics,
-                    Some(&mut lvl.level_sound.surfaces),
+                    surf_guard.as_deref_mut(),
                     ctx,
                 )
             };
@@ -1790,17 +1805,20 @@ impl MonorokGame for NoolithApp {
 
             // Step particle effects & sprite batches.
             let p_board = self.scripts.as_ref().map(Scripts::particle_board);
-            lvl.particles.step(
-                frame_dt,
-                paused,
-                &cur_choice.game_dir,
-                &self.shell,
-                &cam_tf,
-                &mut self.particle_cache,
-                Some(&mut lvl.level_sound.surfaces),
-                p_board,
-                ctx,
-            );
+            {
+                let mut surf_guard = lvl.level_sound.surfaces.lock().ok();
+                lvl.particles.step(
+                    frame_dt,
+                    paused,
+                    &cur_choice.game_dir,
+                    &self.shell,
+                    &cam_tf,
+                    &mut self.particle_cache,
+                    surf_guard.as_deref_mut(),
+                    p_board,
+                    ctx,
+                );
+            }
 
             // Step level scene visuals, weather, grass, lamp fades, and HOM occlusion.
             lvl.step(frame_dt, paused, &self.shell, viewport, ctx);
@@ -1930,26 +1948,22 @@ impl MonorokGame for NoolithApp {
                     }
                 }
                 AppState::Playing => {
-                    let label = self.active_choice.as_ref().map_or_else(
-                        || "Level".to_owned(),
-                        |ch| {
-                            if let Some(ref lvl) = self.active_level {
-                                format!(
-                                    "{} / {} ({} pieces)",
-                                    ch.game, ch.level, lvl.cell_or_piece_count
-                                )
-                            } else {
-                                format!("{} / {}", ch.game, ch.level)
-                            }
-                        },
-                    );
                     if self.game_menu.open || !self.game_ui.state.menu_active {
+                        let fallback_label;
+                        let label: &str = if let Some(ref lvl) = self.active_level {
+                            &lvl.overlay_label
+                        } else if let Some(ref ch) = self.active_choice {
+                            fallback_label = format!("{} / {}", ch.game, ch.level);
+                            &fallback_label
+                        } else {
+                            "Level"
+                        };
                         game_menu::build_in_level_overlay(
                             &mut ctx.ui_tree,
                             &mut self.ui_driver,
                             &mut ctx.sprite_batcher,
                             &self.game_menu,
-                            &label,
+                            label,
                             &self.shell,
                             viewport,
                         );
@@ -2043,8 +2057,8 @@ fn main() -> ExitCode {
     let engine = Engine {
         window: WindowConfig {
             title: "Noolith".to_owned(),
-            width: 1280,
-            height: 720,
+            width: 1920,
+            height: 1080,
             borderless_fullscreen: start_fullscreen,
             dpi_scale_percent: 100,
             hdr_scrgb: false,
@@ -2053,7 +2067,10 @@ fn main() -> ExitCode {
     };
 
     BOOTSTRAP_OPTIONS.with(|slot| *slot.borrow_mut() = Some(parsed));
-    match engine.run_windowed::<NoolithRunner>(!unattended, None) {
+    // Always run with a live swapchain (`visible = true`) so 1920x1080+ `--screenshot`
+    // and `--test` runs use zero-copy hardware presentation and capture full native
+    // swapchain resolution instead of Monorok's `<= 1600x900` / `320x180` offscreen CI cap.
+    match engine.run_windowed::<NoolithRunner>(true, None) {
         Ok(_) if !EXIT_FAILED.load(Ordering::SeqCst) => ExitCode::SUCCESS,
         Ok(_) => ExitCode::FAILURE,
         Err(err) => {

@@ -183,18 +183,25 @@ pub fn update_hom_occlusion(world: &mut World, hom: &mut LevelHom, view_proj: &M
     let tick = world.tick;
     if !hom.rasterizer.is_active() {
         for (ent, _) in pairs {
-            if let Some(r) = world.renderables.get_mut_tracked(ent, tick) {
+            if world.renderables.get(ent).is_some_and(|r| r.culled)
+                && let Some(r) = world.renderables.get_mut_tracked(ent, tick)
+            {
                 r.culled = false;
             }
         }
         return;
     }
     for (ent, bounds) in pairs {
-        let visible = hom
+        let want_culled = !hom
             .rasterizer
             .is_aabb_visible(&vp_flat, bounds.min, bounds.max);
-        if let Some(r) = world.renderables.get_mut_tracked(ent, tick) {
-            r.culled = !visible;
+        if world
+            .renderables
+            .get(ent)
+            .is_some_and(|r| r.culled != want_culled)
+            && let Some(r) = world.renderables.get_mut_tracked(ent, tick)
+        {
+            r.culled = want_culled;
         }
     }
 }
@@ -203,24 +210,51 @@ pub fn update_hom_occlusion(world: &mut World, hom: &mut LevelHom, view_proj: &M
 /// `(0, 0, 0)`) with camera-relative `315 m` distance culling and optional
 /// `level.hom` view-occlusion culling.
 pub fn update_camera_culling(world: &mut World, eye: Vec3, hom: Option<(&mut LevelHom, &Mat4)>) {
+    let mut render_ents = Vec::new();
+    let mut pairs = Vec::new();
+    update_camera_culling_scratch(world, eye, hom, &mut render_ents, &mut pairs);
+}
+
+fn update_camera_culling_scratch(
+    world: &mut World,
+    eye: Vec3,
+    hom: Option<(&mut LevelHom, &Mat4)>,
+    render_ents: &mut Vec<Entity>,
+    pairs: &mut Vec<(Entity, HomBounds)>,
+) {
     let max_dist_sq = CULL_DISTANCE_M * CULL_DISTANCE_M;
     let prop_dist_sq = PROP_CULL_DISTANCE_M * PROP_CULL_DISTANCE_M;
     let tick = world.tick;
 
-    let render_ents: Vec<Entity> = world.renderables.iter().map(|(e, _)| e).collect();
-    for ent in render_ents {
-        let culled = world.transforms.get(ent).is_some_and(|tr| {
+    render_ents.clear();
+    {
+        let hom_col = world.custom_column::<HomBounds>();
+        render_ents.extend(world.renderables.iter().filter_map(|(ent, _)| {
+            if hom_col.is_some_and(|col| col.get(ent).is_some()) {
+                None
+            } else {
+                Some(ent)
+            }
+        }));
+    }
+    for &ent in render_ents.iter() {
+        let want_culled = world.transforms.get(ent).is_some_and(|tr| {
             *tr != Transform::IDENTITY && (tr.position - eye).length_sq() > prop_dist_sq
         });
-        if let Some(r) = world.renderables.get_mut_tracked(ent, tick) {
-            r.culled = culled;
+        if world
+            .renderables
+            .get(ent)
+            .is_some_and(|r| r.culled != want_culled)
+            && let Some(r) = world.renderables.get_mut_tracked(ent, tick)
+        {
+            r.culled = want_culled;
         }
     }
 
-    let pairs: Vec<(Entity, HomBounds)> = world
-        .custom_column::<HomBounds>()
-        .map(|col| col.iter().map(|(e, &b)| (e, b)).collect())
-        .unwrap_or_default();
+    pairs.clear();
+    if let Some(col) = world.custom_column::<HomBounds>() {
+        pairs.extend(col.iter().map(|(e, &b)| (e, b)));
+    }
     if pairs.is_empty() {
         return;
     }
@@ -244,30 +278,57 @@ pub fn update_camera_culling(world: &mut World, eye: Vec3, hom: Option<(&mut Lev
 
     if let Some((hom, view_proj)) = hom {
         let vp_flat = flatten_mat4(view_proj);
-        hom.rasterizer.prepare(&hom.triangles, &vp_flat);
+        hom.rasterizer
+            .prepare_with_eye(&hom.triangles, &vp_flat, Some([eye.x, eye.y, eye.z]));
         let hom_active = hom.rasterizer.is_active();
-        for (ent, bounds) in pairs {
-            let far = far_for_bounds(&bounds);
-            let near_for_rt_occlusion = aabb_distance_sq(&bounds, eye) <= 60.0 * 60.0;
-            let cast_shadows = world.renderables.get(ent).is_some_and(|r| r.cast_shadows);
+        for &(ent, ref bounds) in pairs.iter() {
+            let dist_sq = aabb_distance_sq(bounds, eye);
+            let far = {
+                let dx = bounds.max[0] - bounds.min[0];
+                let dy = bounds.max[1] - bounds.min[1];
+                let dz = bounds.max[2] - bounds.min[2];
+                let diag_sq = dx * dx + dy * dy + dz * dz;
+                let limit_sq = if diag_sq < 1.8 * 1.8 {
+                    52.0 * 52.0
+                } else if diag_sq < 16.0 * 16.0 {
+                    prop_dist_sq
+                } else if diag_sq < 80.0 * 80.0 {
+                    255.0 * 255.0
+                } else {
+                    max_dist_sq
+                };
+                dist_sq > limit_sq
+            };
+            let Some(cur_r) = world.renderables.get(ent) else {
+                continue;
+            };
+            let near_for_rt_occlusion = dist_sq <= 60.0 * 60.0;
             // Keep nearby shadow-casting roofs, ship hulls, ceilings, and exterior walls in
             // `gSceneTlas` even when above/behind the camera frustum or behind an inner HOM
             // partition so outdoor sun & sky rays never leak into enclosed buildings!
             let occluded = hom_active
                 && !far
-                && !(cast_shadows && near_for_rt_occlusion)
+                && !(cur_r.cast_shadows && near_for_rt_occlusion)
                 && !hom
                     .rasterizer
                     .is_aabb_visible(&vp_flat, bounds.min, bounds.max);
-            if let Some(r) = world.renderables.get_mut_tracked(ent, tick) {
-                r.culled = far || occluded;
+            let want_culled = far || occluded;
+            if cur_r.culled != want_culled
+                && let Some(r) = world.renderables.get_mut_tracked(ent, tick)
+            {
+                r.culled = want_culled;
             }
         }
     } else {
-        for (ent, bounds) in pairs {
-            let far = far_for_bounds(&bounds);
-            if let Some(r) = world.renderables.get_mut_tracked(ent, tick) {
-                r.culled = far;
+        for &(ent, ref bounds) in pairs.iter() {
+            let want_culled = far_for_bounds(bounds);
+            if world
+                .renderables
+                .get(ent)
+                .is_some_and(|r| r.culled != want_culled)
+                && let Some(r) = world.renderables.get_mut_tracked(ent, tick)
+            {
+                r.culled = want_culled;
             }
         }
     }
@@ -676,8 +737,12 @@ pub struct ActiveLevel {
     pub grass: Option<LevelGrass>,
     pub hom: Option<LevelHom>,
     pub environment: Option<LevelEnvironment>,
+    pub overlay_label: String,
     spawned_settings: SpawnSettings,
     last_cull_pose: Option<(Vec3, Vec3, u8)>,
+    lamp_fade_cache: lamps::LampFadeCache,
+    cull_render_ents: Vec<Entity>,
+    cull_hom_pairs: Vec<(Entity, HomBounds)>,
 }
 
 impl ActiveLevel {
@@ -1026,10 +1091,12 @@ impl ActiveLevel {
             player.rules.yaw,
             player.rules.pitch,
         );
-        let level_sound = LevelSound::load(
+        let level_sound = LevelSound::load_with_surfaces(
             &choice.game_dir,
             &choice.level,
             scene.material_library.clone(),
+            grass.as_ref().map(LevelGrass::shared_surfaces),
+            Some(player.eye()),
         );
         let particle_lib = particle_cache.get(&choice.game_dir);
         let mut particles = LevelParticles::default();
@@ -1102,8 +1169,15 @@ impl ActiveLevel {
             grass,
             hom,
             environment,
+            overlay_label: format!(
+                "{} / {} ({} pieces)",
+                choice.game, choice.level, raw_piece_count
+            ),
             spawned_settings: settings,
             last_cull_pose: None,
+            lamp_fade_cache: lamps::LampFadeCache::default(),
+            cull_render_ents: Vec::new(),
+            cull_hom_pairs: Vec::new(),
         }
     }
 
@@ -1259,14 +1333,25 @@ impl ActiveLevel {
                     &noolith_game::lamps::lamps(&self.lights, lamp_settings),
                 );
             }
+            self.lamp_fade_cache.invalidate();
         }
         self.spawned_settings = next;
     }
 
     /// Steps deterministic 60 Hz Jolt physics when `!paused`.
-    pub fn step_fixed(&mut self, fixed_dt: f32, elapsed_s: f64, paused: bool) {
+    pub fn step_fixed(
+        &mut self,
+        job_pool: &monorok::core::JobPool,
+        fixed_dt: f32,
+        elapsed_s: f64,
+        paused: bool,
+    ) {
+        // Monorok's `RenderCullAndSortSystem` runs on every `fixed_update` tick and
+        // overwrites `Renderable::culled` with `150 m` origin-centric culling, so force
+        // `ActiveLevel::step` to restore camera-centric culling on this frame.
+        self.last_cull_pose = None;
         if !paused {
-            self.physics.step_fixed(fixed_dt, elapsed_s);
+            self.physics.step_fixed(job_pool, fixed_dt, elapsed_s);
         }
     }
 
@@ -1316,11 +1401,10 @@ impl ActiveLevel {
         }
 
         let eye = ctx.environment.camera_eye;
-        lamps::fade_lamps(&mut ctx.world, eye);
+        lamps::fade_lamps_cached(&mut ctx.world, eye, &mut self.lamp_fade_cache);
 
         if let Some(ref mut grass) = self.grass {
-            let wind_anomalies = self.anomalies.nearby_wind_sources(eye, 45.0);
-            grass.step(dt, paused, shell, eye, &wind_anomalies, ctx);
+            grass.step(dt, paused, shell, eye, &[], ctx);
         }
 
         let target = if (ctx.environment.camera_target - eye).length_sq() > 1e-6 {
@@ -1342,7 +1426,13 @@ impl ActiveLevel {
             let proj = Mat4::perspective_infinite_reverse_z_rh(fov_y_rad, aspect, 0.05);
             let view_proj = proj * Mat4::look_at_rh(eye, target, Vec3::Y);
             let hom_arg = self.hom.as_mut().map(|h| (h, &view_proj));
-            update_camera_culling(&mut ctx.world, eye, hom_arg);
+            update_camera_culling_scratch(
+                &mut ctx.world,
+                eye,
+                hom_arg,
+                &mut self.cull_render_ents,
+                &mut self.cull_hom_pairs,
+            );
             self.last_cull_pose = Some((eye, fwd, 0));
         }
     }

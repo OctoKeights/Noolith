@@ -737,8 +737,8 @@ pub type PrintFn = Rc<dyn Fn(&str)>;
 /// The actor's statistics: the count and the points, per section and detail.
 pub type ActorStatistics = BTreeMap<String, BTreeMap<String, (i32, i32)>>;
 
-const ENGINE_KEY: &CStr = c"noolith.engine";
 const AUTO_LOAD_TABLE: &CStr = c"XRAY_AutoLoadMetaTable";
+static ENGINE_KEY_TAG: u8 = 0;
 
 /// The engine as the functions it gives the scripts see it.
 pub struct Core {
@@ -839,6 +839,9 @@ pub struct Core {
     pub(crate) active_cam: Cell<i32>,
     pub(crate) blocked_actions: Cell<u64>,
     pub(crate) hud_adjust_enabled: Cell<bool>,
+    pub(crate) traceback_ref: Cell<c_int>,
+    pub(crate) call_member_ref: Cell<c_int>,
+    pub(crate) device_ref: Cell<c_int>,
 }
 
 unsafe fn pop_string(l: *mut lua_State) -> String {
@@ -857,18 +860,24 @@ unsafe fn pop_string(l: *mut lua_State) -> String {
     }
 }
 
-unsafe fn push_text(l: *mut lua_State, text: &str) {
+pub(crate) unsafe fn push_text(l: *mut lua_State, text: &str) {
     // SAFETY: the callers pass a live Lua state, as every function on the Lua side
     // has.
     unsafe {
-        let bytes = to_game_bytes(text);
+        if text.is_ascii() {
+            lua_pushlstring(l, text.as_ptr().cast(), text.len());
+            return;
+        }
         let mut stack_buf = [0u8; 256];
-        if bytes.len() <= stack_buf.len() {
-            let len = bytes.len();
-            stack_buf[..len].copy_from_slice(&bytes);
-            drop(bytes);
+        if text.len() <= stack_buf.len() {
+            let mut len = 0usize;
+            for c in text.chars() {
+                stack_buf[len] = if (c as u32) < 256 { c as u8 } else { b'?' };
+                len += 1;
+            }
             lua_pushlstring(l, stack_buf.as_ptr().cast(), len);
         } else {
+            let bytes = to_game_bytes(text);
             lua_pushlstring(l, bytes.as_ptr().cast(), bytes.len());
         }
     }
@@ -925,7 +934,8 @@ pub(crate) unsafe fn core_of<'a>(l: *mut lua_State) -> Option<&'a Core> {
     // SAFETY: the callers pass a live Lua state, as every function on the Lua side
     // has.
     unsafe {
-        lua_getfield(l, LUA_REGISTRYINDEX, ENGINE_KEY.as_ptr());
+        lua_pushlightuserdata(l, (&raw const ENGINE_KEY_TAG).cast_mut().cast());
+        lua_rawget(l, LUA_REGISTRYINDEX);
         let core = lua_touserdata(l, -1).cast::<Core>();
         lua_settop(l, -2);
         core.as_ref()
@@ -948,6 +958,21 @@ impl Stack {
 }
 
 impl Core {
+    /// Pushes the cached `traceback` C closure onto `l` without allocating a new closure.
+    #[inline]
+    pub(crate) unsafe fn push_traceback(&self, l: *mut lua_State) {
+        // SAFETY: callers pass the live `lua_State` owned by this `Core`.
+        unsafe {
+            let r = self.traceback_ref.get();
+            if r >= 0 {
+                lua_rawgeti(l, LUA_REGISTRYINDEX, r);
+            } else {
+                lua_pushcclosure(l, traceback, 0);
+                lua_pushvalue(l, -1);
+                self.traceback_ref.set(luaL_ref(l, LUA_REGISTRYINDEX));
+            }
+        }
+    }
     pub(crate) fn weak(&self) -> std::rc::Weak<Core> {
         self.self_weak.get().cloned().unwrap_or_default()
     }
@@ -1904,10 +1929,21 @@ impl Drop for Engine {
             // SAFETY: the engine's own Lua state, which lives as long as the engine does.
             unsafe { luaJIT_profile_stop(self.core.state()) };
         }
-        // SAFETY: clearing the registry pointer before `lua_close` runs finalizers.
+        // SAFETY: clearing the registry pointer and cached refs before `lua_close` runs finalizers.
         unsafe {
+            for cell in [
+                &self.core.traceback_ref,
+                &self.core.call_member_ref,
+                &self.core.device_ref,
+            ] {
+                let r = cell.replace(LUA_NOREF);
+                if r >= 0 {
+                    luaL_unref(self.core.l, LUA_REGISTRYINDEX, r);
+                }
+            }
+            lua_pushlightuserdata(self.core.l, (&raw const ENGINE_KEY_TAG).cast_mut().cast());
             lua_pushnil(self.core.l);
-            lua_setfield(self.core.l, LUA_REGISTRYINDEX, ENGINE_KEY.as_ptr());
+            lua_rawset(self.core.l, LUA_REGISTRYINDEX);
         }
     }
 }
@@ -2008,14 +2044,18 @@ impl Engine {
             active_cam: Cell::new(0),
             blocked_actions: Cell::new(0),
             hud_adjust_enabled: Cell::new(false),
+            traceback_ref: Cell::new(LUA_NOREF),
+            call_member_ref: Cell::new(LUA_NOREF),
+            device_ref: Cell::new(LUA_NOREF),
         });
         let _ = core.self_weak.set(Rc::downgrade(&core));
         let core_ptr = Rc::as_ptr(&core);
         // SAFETY: `core_ptr` comes from `Rc::as_ptr(&core)`, which never moves and
-        // outlives `lua` (and `Engine::drop` clears `ENGINE_KEY` before `lua_close`).
+        // outlives `lua` (and `Engine::drop` clears `ENGINE_KEY_TAG` before `lua_close`).
         unsafe {
+            lua_pushlightuserdata(l, (&raw const ENGINE_KEY_TAG).cast_mut().cast());
             lua_pushlightuserdata(l, core_ptr.cast_mut().cast::<c_void>());
-            lua_setfield(l, LUA_REGISTRYINDEX, ENGINE_KEY.as_ptr());
+            lua_rawset(l, LUA_REGISTRYINDEX);
         }
         let mut engine = Engine { lua, core };
         if let Err(error) = crate::exports::register_all(&mut engine.lua) {

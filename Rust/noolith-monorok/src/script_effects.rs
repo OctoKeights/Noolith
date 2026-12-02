@@ -64,8 +64,7 @@ impl SoundBoard {
 
     fn seconds(&self, name: &str) -> Option<f32> {
         let files = self.files.borrow();
-        let sound = files.as_ref()?.get(name)?;
-        Some(sound.seconds() as f32)
+        files.as_ref()?.seconds(name).map(|s| s as f32)
     }
 
     pub fn start(&self, play: &SoundPlay) -> u32 {

@@ -40,6 +40,14 @@ enum AskedWeatherFx {
     Stop,
 }
 
+fn set_str_if_changed(cell: &RefCell<String>, val: &str) {
+    if cell.borrow().as_str() != val {
+        let mut slot = cell.borrow_mut();
+        slot.clear();
+        slot.push_str(val);
+    }
+}
+
 /// Shared host state queried and mutated by LuaJIT scripts during a frame.
 #[derive(Default)]
 pub struct Front {
@@ -691,8 +699,8 @@ impl Scripts {
                 self.front.wfx_playing.set(e.is_wfx_playing());
                 self.front.wfx_time.set(e.wfx_time());
                 self.front.rain_factor.set(e.rain_factor());
-                *self.front.weather.borrow_mut() = e.weather_name().to_owned();
-                *self.front.base_weather.borrow_mut() = e.base_weather_name().to_owned();
+                set_str_if_changed(&self.front.weather, e.weather_name());
+                set_str_if_changed(&self.front.base_weather, e.base_weather_name());
             }
             self.front.torch_on.set(torch.is_on());
 
@@ -773,8 +781,8 @@ impl Scripts {
                     AskedWeatherFx::Stop => e.stop_weather_fx(),
                 }
             }
-            *self.front.weather.borrow_mut() = e.weather_name().to_owned();
-            *self.front.base_weather.borrow_mut() = e.base_weather_name().to_owned();
+            set_str_if_changed(&self.front.weather, e.weather_name());
+            set_str_if_changed(&self.front.base_weather, e.base_weather_name());
             self.front.wfx_playing.set(e.is_wfx_playing());
             self.front.wfx_time.set(e.wfx_time());
             self.front.rain_factor.set(e.rain_factor());

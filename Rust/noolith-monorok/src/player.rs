@@ -74,6 +74,8 @@ pub struct LevelPlayer {
     wait_elapsed: f32,
     last_space_down: bool,
     pub last_ground_body: Option<BodyHandle>,
+    last_wade_xz: [f32; 2],
+    last_wade_flotation: Option<f32>,
 }
 
 impl LevelPlayer {
@@ -104,6 +106,8 @@ impl LevelPlayer {
                 wait_elapsed: 0.0,
                 last_space_down: false,
                 last_ground_body: None,
+                last_wade_xz: [f32::INFINITY; 2],
+                last_wade_flotation: None,
             };
         }
 
@@ -123,6 +127,8 @@ impl LevelPlayer {
                 wait_elapsed: 0.0,
                 last_space_down: false,
                 last_ground_body: None,
+                last_wade_xz: [f32::INFINITY; 2],
+                last_wade_flotation: None,
             };
         }
 
@@ -137,6 +143,8 @@ impl LevelPlayer {
                 wait_elapsed: 0.0,
                 last_space_down: false,
                 last_ground_body: None,
+                last_wade_xz: [f32::INFINITY; 2],
+                last_wade_flotation: None,
             }
         } else {
             Self {
@@ -149,6 +157,8 @@ impl LevelPlayer {
                 wait_elapsed: 0.0,
                 last_space_down: false,
                 last_ground_body: None,
+                last_wade_xz: [f32::INFINITY; 2],
+                last_wade_flotation: None,
             }
         }
     }
@@ -393,12 +403,20 @@ impl LevelPlayer {
             && !self.rules.flying
             && let Some(surf) = surfaces
         {
-            let foot_unreal = space::unreal_position(self.feet());
-            if let Some(hit) = surf.find_surface(foot_unreal, 160.0, 20.0, Skip::None)
-                && hit.liquid
-                && let Some(mtl) = hit.material.and_then(|idx| surf.material(idx))
-            {
-                self.rules.wade(mtl.flotation, dt);
+            let feet = self.feet();
+            let dx = feet.x - self.last_wade_xz[0];
+            let dz = feet.z - self.last_wade_xz[1];
+            if dx * dx + dz * dz >= 0.18 * 0.18 {
+                self.last_wade_xz = [feet.x, feet.z];
+                let foot_unreal = space::unreal_position(feet);
+                self.last_wade_flotation = surf
+                    .find_surface(foot_unreal, 160.0, 20.0, Skip::None)
+                    .filter(|hit| hit.liquid)
+                    .and_then(|hit| hit.material.and_then(|idx| surf.material(idx)))
+                    .map(|mtl| mtl.flotation);
+            }
+            if let Some(flotation) = self.last_wade_flotation {
+                self.rules.wade(flotation, dt);
             }
         }
 

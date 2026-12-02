@@ -171,6 +171,20 @@ fn get(part: &Part) -> Option<Wnd> {
     part.borrow().clone()
 }
 
+fn set_text_fmt(wnd: &Wnd, args: std::fmt::Arguments<'_>) {
+    use std::io::Write;
+    let mut buf = [0u8; 48];
+    let mut cursor = std::io::Cursor::new(&mut buf[..]);
+    if cursor.write_fmt(args).is_ok() {
+        let pos = cursor.position() as usize;
+        if let Ok(s) = std::str::from_utf8(&buf[..pos]) {
+            wnd.set_text(s);
+            return;
+        }
+    }
+    wnd.set_text(&args.to_string());
+}
+
 /// Sets an indicator's level: 0 hidden, 1 green, 2 yellow and 3 red.
 fn set_level(indicator: &Part, base: &str, level: i32) {
     let Some(indicator) = get(indicator) else {
@@ -181,7 +195,20 @@ fn set_level(indicator: &Part, base: &str, level: i32) {
         return;
     }
     const COLOURS: [&str; 4] = ["", "_green", "_yellow", "_red"];
-    indicator.init_texture(&format!("{}{}", base, COLOURS[level.min(3) as usize]));
+    let suffix = COLOURS[level.min(3) as usize];
+    let mut buf = [0u8; 64];
+    let total = base.len() + suffix.len();
+    if total <= buf.len() {
+        buf[..base.len()].copy_from_slice(base.as_bytes());
+        buf[base.len()..total].copy_from_slice(suffix.as_bytes());
+        if let Ok(name) = std::str::from_utf8(&buf[..total]) {
+            indicator.init_texture(name);
+            indicator.set_stretch_texture(true);
+            indicator.show(true);
+            return;
+        }
+    }
+    indicator.init_texture(&format!("{base}{suffix}"));
     indicator.set_stretch_texture(true);
     indicator.show(true);
 }
@@ -335,31 +362,36 @@ fn update_active_item(d: &HudData, actor: &ActorRef) {
 
 /// Shows an item's icon from ui\ui_icon_equipment.
 fn set_equipment_icon(icon: &Wnd, info: &ItemInfo) {
-    icon.init_texture("ui\\ui_icon_equipment");
+    if icon.st().item.borrow().texture() != "ui\\ui_icon_equipment" {
+        icon.init_texture("ui\\ui_icon_equipment");
+    }
     icon.set_texture_rect(icon_rect(info));
     icon.set_stretch_texture(true);
 }
 
 /// Grenades in hand: how many of the kind the actor has, and its icon.
 fn show_grenades(d: &HudData, actor: &Actor, item: &ItemRef, info: &ItemInfo) {
-    let section = item.borrow().section.clone();
-    let n = actor
-        .inventory
-        .all()
-        .iter()
-        .filter(|i| {
-            let i = i.borrow();
-            i.info
-                .as_ref()
-                .is_some_and(|info| info.kind == ItemKind::Grenade)
-                && i.section == section
-        })
-        .count();
+    let n = {
+        let borrowed = item.borrow();
+        let section = borrowed.section.as_str();
+        actor
+            .inventory
+            .items()
+            .iter()
+            .filter(|i| {
+                let i = i.borrow();
+                i.info
+                    .as_ref()
+                    .is_some_and(|info| info.kind == ItemKind::Grenade)
+                    && i.section == section
+            })
+            .count()
+    };
     if let Some(cur_ammo) = get(&d.cur_ammo) {
-        cur_ammo.set_text(&n.to_string());
+        set_text_fmt(&cur_ammo, format_args!("{n}"));
     }
     if let Some(ammo_combined) = get(&d.ammo_combined) {
-        ammo_combined.set_text(&n.to_string());
+        set_text_fmt(&ammo_combined, format_args!("{n}"));
     }
     if let Some(fmj_ammo) = get(&d.fmj_ammo) {
         fmj_ammo.set_text("");
@@ -383,18 +415,24 @@ fn show_weapon(d: &HudData, actor: &Actor, item: &ItemRef, info: &ItemInfo) {
     }
     if gl_mode {
         if let Some(cur_ammo) = get(&d.cur_ammo) {
-            cur_ammo.set_text(&item.borrow().grenade_ammo.to_string());
+            set_text_fmt(&cur_ammo, format_args!("{}", item.borrow().grenade_ammo));
         }
         let g_classes = &info.grenade_classes;
         if let Some(fmj_ammo) = get(&d.fmj_ammo) {
-            fmj_ammo.set_text(&actor.inventory.ammo_count(&g_classes[0]).to_string());
+            set_text_fmt(
+                &fmj_ammo,
+                format_args!("{}", actor.inventory.ammo_count(&g_classes[0])),
+            );
         }
         if let Some(ap_ammo) = get(&d.ap_ammo) {
-            ap_ammo.set_text(&if g_classes.len() > 1 {
-                actor.inventory.ammo_count(&g_classes[1]).to_string()
+            if g_classes.len() > 1 {
+                set_text_fmt(
+                    &ap_ammo,
+                    format_args!("{}", actor.inventory.ammo_count(&g_classes[1])),
+                );
             } else {
-                String::new()
-            });
+                ap_ammo.set_text("");
+            }
         }
         if let Some(fire_mode) = get(&d.fire_mode) {
             fire_mode.show(false);
@@ -405,7 +443,10 @@ fn show_weapon(d: &HudData, actor: &Actor, item: &ItemRef, info: &ItemInfo) {
             .clamp(0, g_classes.len() as i32 - 1);
         if let Some(ammo_combined) = get(&d.ammo_combined) {
             let total_g = actor.inventory.ammo_count(&g_classes[g_kind as usize]);
-            ammo_combined.set_text(&format!("{}/{total_g}", item.borrow().grenade_ammo));
+            set_text_fmt(
+                &ammo_combined,
+                format_args!("{}/{total_g}", item.borrow().grenade_ammo),
+            );
         }
         let ammo = actor
             .inventory
@@ -417,29 +458,38 @@ fn show_weapon(d: &HudData, actor: &Actor, item: &ItemRef, info: &ItemInfo) {
         return;
     }
     if let Some(cur_ammo) = get(&d.cur_ammo) {
-        cur_ammo.set_text(&item.borrow().ammo.to_string());
+        set_text_fmt(&cur_ammo, format_args!("{}", item.borrow().ammo));
     }
     let classes = &info.ammo_classes;
     if classes.is_empty() {
         if let Some(ammo_combined) = get(&d.ammo_combined) {
-            ammo_combined.set_text(&item.borrow().ammo.to_string());
+            set_text_fmt(&ammo_combined, format_args!("{}", item.borrow().ammo));
         }
         return;
     }
     let kind = item.borrow().ammo_type.clamp(0, classes.len() as i32 - 1);
     if let Some(ammo_combined) = get(&d.ammo_combined) {
         let total = actor.inventory.ammo_count(&classes[kind as usize]);
-        ammo_combined.set_text(&format!("{}/{total}", item.borrow().ammo));
+        set_text_fmt(
+            &ammo_combined,
+            format_args!("{}/{total}", item.borrow().ammo),
+        );
     }
     if let Some(fmj_ammo) = get(&d.fmj_ammo) {
-        fmj_ammo.set_text(&actor.inventory.ammo_count(&classes[0]).to_string());
+        set_text_fmt(
+            &fmj_ammo,
+            format_args!("{}", actor.inventory.ammo_count(&classes[0])),
+        );
     }
     if let Some(ap_ammo) = get(&d.ap_ammo) {
-        ap_ammo.set_text(&if classes.len() > 1 {
-            actor.inventory.ammo_count(&classes[1]).to_string()
+        if classes.len() > 1 {
+            set_text_fmt(
+                &ap_ammo,
+                format_args!("{}", actor.inventory.ammo_count(&classes[1])),
+            );
         } else {
-            String::new()
-        });
+            ap_ammo.set_text("");
+        }
     }
     if let Some(fire_mode) = get(&d.fire_mode) {
         // The weapon's current queue size, with -1 for automatic ("A"). Before it's in
@@ -455,11 +505,11 @@ fn show_weapon(d: &HudData, actor: &Actor, item: &ItemRef, info: &ItemInfo) {
         {
             mode = actor.weapon.fire_mode();
         }
-        fire_mode.set_text(&if mode < 0 {
-            "A".to_string()
+        if mode < 0 {
+            fire_mode.set_text("A");
         } else {
-            mode.to_string()
-        });
+            set_text_fmt(&fire_mode, format_args!("{mode}"));
+        }
     }
     let ammo = actor
         .inventory
@@ -767,6 +817,12 @@ pub trait HudExt: Window {
 
     /// Updates the quick slots' icons and counts (also drawn by the inventory).
     fn update_quick_slots(&self) {
+        const QUICK_IDS: [&str; 4] = [
+            "quick_use_str_1",
+            "quick_use_str_2",
+            "quick_use_str_3",
+            "quick_use_str_4",
+        ];
         let d = self.hud();
         for (i, text) in d.quick_texts.iter().enumerate() {
             let Some(text) = get(text) else { continue };
@@ -774,12 +830,11 @@ pub trait HudExt: Window {
                 continue;
             }
             // The key's name, three letters at most ("F1,": up to the comma).
-            let mut key: String =
-                with_ui(|ui| ui.strings.translate(&format!("quick_use_str_{}", i + 1)))
-                    .unwrap_or_default()
-                    .chars()
-                    .take(3)
-                    .collect();
+            let mut key: String = with_ui(|ui| ui.strings.translate(QUICK_IDS[i]))
+                .unwrap_or_default()
+                .chars()
+                .take(3)
+                .collect();
             if key.chars().count() == 3 && key.ends_with(',') {
                 key.pop();
             }
@@ -789,6 +844,7 @@ pub trait HudExt: Window {
             return;
         };
         let actor = actor.borrow();
+        let inv_items = actor.inventory.items();
         for (i, slot) in d.quick_icons.iter().enumerate() {
             let Some(slot) = get(slot) else { continue };
             let section = &actor.quick_slots[i];
@@ -809,15 +865,13 @@ pub trait HudExt: Window {
                 continue;
             };
             let mut count = 0i32;
-            for it in actor.inventory.all() {
+            for it in inv_items {
                 let it = it.borrow();
                 if it.section == *section {
                     count = count.wrapping_add(it.portions.max(1));
                 }
             }
-            slot.init_texture("ui\\ui_icon_equipment");
-            slot.set_texture_rect(icon_rect(&info));
-            slot.set_stretch_texture(true);
+            set_equipment_icon(&slot, &info);
             slot.texture_on();
             slot.set_texture_color(if count != 0 {
                 WHITE
@@ -825,7 +879,7 @@ pub trait HudExt: Window {
                 color_argb(100, 255, 255, 255)
             });
             if let Some(counter) = counter {
-                counter.set_text(&format!("x{count}"));
+                set_text_fmt(&counter, format_args!("x{count}"));
                 counter.show(true);
                 counter.set_texture_color(if count != 0 {
                     WHITE
@@ -1290,11 +1344,15 @@ pub fn hud_update(this: &dyn Window) {
             let t = d.minimap_time.get();
             let hour = (t / 3_600_000) % 24;
             let minute = (t / 60_000) % 60;
-            clock.set_text(&format!("{hour:02}:{minute:02}"));
+            set_text_fmt(&clock, format_args!("{hour:02}:{minute:02}"));
         }
         if let Some(counter) = get(&d.minimap_counter) {
             let c = d.minimap_contacts.get();
-            counter.set_text(&if c > 0 { c.to_string() } else { String::new() });
+            if c > 0 {
+                set_text_fmt(&counter, format_args!("{c}"));
+            } else {
+                counter.set_text("");
+            }
         }
     }
     let actor = d.actor.borrow().clone();

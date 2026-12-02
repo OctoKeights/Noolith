@@ -295,6 +295,10 @@ impl Inventory {
         self.items.clone()
     }
 
+    pub fn items(&self) -> &[ItemRef] {
+        &self.items
+    }
+
     /// Returns whether the outfit of a section leaves room for a helmet
     /// (`helmet_avaliable`, on unless said).
     fn helmet_available(&self, catalogue: &ItemCatalogue, section: &str) -> bool {

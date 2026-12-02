@@ -82,6 +82,7 @@ pub const SETTINGS: &[Setting] = &[
     slider("Saturation", "noolith.Saturation", 0.0, 2.0, 1.0),
     slider("Contrast", "noolith.Contrast", 0.5, 1.5, 1.0),
     slider("Field of view", "noolith.FOV", 60.0, 110.0, 75.0),
+    slider("Render scale (FSR)", "noolith.RenderScale", 0.5, 1.0, 1.0),
     slider(
         "Mouse sensitivity",
         "noolith.MouseSensitivity",

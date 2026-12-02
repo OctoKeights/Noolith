@@ -208,6 +208,84 @@ pub fn read_ogg_params(ogg: &[u8]) -> SoundParams {
     params
 }
 
+/// Reads the Vorbis identification sample rate (`\x01vorbis` header) from `head`.
+fn read_vorbis_sample_rate(head: &[u8]) -> Option<u32> {
+    if head.len() < 58 || !head.starts_with(b"OggS") {
+        return None;
+    }
+    let segs = usize::from(head[26]);
+    let pkt_start = 27usize.checked_add(segs)?;
+    let pkt = head.get(pkt_start..)?;
+    let rest = pkt.strip_prefix(b"\x01vorbis")?;
+    if rest.len() < 9 {
+        return None;
+    }
+    let rate = u32::from_le_bytes([rest[5], rest[6], rest[7], rest[8]]);
+    (rate > 0).then_some(rate)
+}
+
+/// Scans `tail` backwards for the last valid `OggS` page with a positive `granulepos`.
+fn last_ogg_granulepos(tail: &[u8]) -> Option<i64> {
+    if tail.len() < 27 {
+        return None;
+    }
+    for pos in (0..=tail.len() - 27).rev() {
+        if &tail[pos..pos + 4] != b"OggS" || tail[pos + 4] != 0 {
+            continue;
+        }
+        let segs = usize::from(tail[pos + 26]);
+        if pos + 27 + segs > tail.len() {
+            continue;
+        }
+        let gp = i64::from_le_bytes([
+            tail[pos + 6],
+            tail[pos + 7],
+            tail[pos + 8],
+            tail[pos + 9],
+            tail[pos + 10],
+            tail[pos + 11],
+            tail[pos + 12],
+            tail[pos + 13],
+        ]);
+        if gp > 0 {
+            return Some(gp);
+        }
+    }
+    None
+}
+
+/// Computes an Ogg Vorbis buffer's duration in seconds from its identification
+/// header and final `OggS` page `granulepos` without decoding Vorbis PCM.
+pub fn read_ogg_duration_seconds(ogg: &[u8]) -> Option<f64> {
+    let rate = read_vorbis_sample_rate(ogg)?;
+    let gp = last_ogg_granulepos(ogg)?;
+    Some(gp as f64 / f64::from(rate))
+}
+
+/// Probes an `.ogg` file's duration in seconds on disk by reading only the
+/// first `256` bytes and last `8 KiB`, falling back to `decode_ogg` only if
+/// a giant final page exceeds `8 KiB`.
+pub fn probe_ogg_file_duration(path: &std::path::Path) -> Option<f64> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut f = std::fs::File::open(path).ok()?;
+    let len = f.metadata().ok()?.len();
+    if len < 58 {
+        return None;
+    }
+    let mut head = [0u8; 256];
+    let n_head = f.read(&mut head).ok()?;
+    let rate = read_vorbis_sample_rate(&head[..n_head])?;
+    let tail_len = len.min(16 * 1024) as usize;
+    f.seek(SeekFrom::End(-(tail_len as i64))).ok()?;
+    let mut tail = vec![0u8; tail_len];
+    f.read_exact(&mut tail).ok()?;
+    if let Some(gp) = last_ogg_granulepos(&tail) {
+        return Some(gp as f64 / f64::from(rate));
+    }
+    let bytes = std::fs::read(path).ok()?;
+    decode_ogg(&bytes).ok().map(|d| d.seconds())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

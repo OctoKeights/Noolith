@@ -1169,8 +1169,13 @@ pub fn window_update(this: &dyn Window) {
 }
 
 pub fn window_draw(this: &dyn Window) {
-    for c in this.children() {
-        if c.is_shown() && !c.get_custom_draw() {
+    let len = this.base().children.borrow().len();
+    for idx in 0..len {
+        let child = this.base().children.borrow().get(idx).cloned();
+        if let Some(c) = child
+            && c.is_shown()
+            && !c.get_custom_draw()
+        {
             c.draw();
         }
     }
@@ -1871,7 +1876,7 @@ impl TextLines {
 /// Draws a font's text at a point in UI units (with the font's own alignment
 /// around x).
 pub fn draw_text(font: &Font, utf8: &str, x: f32, y: f32, color: Color, align: TextAlign) {
-    if !has_ui() || font.texture.is_empty() {
+    if !has_ui() || font.texture.is_empty() || utf8.is_empty() {
         return;
     }
     let width = if align == TextAlign::Left {
@@ -1885,25 +1890,23 @@ pub fn draw_text(font: &Font, utf8: &str, x: f32, y: f32, color: Color, align: T
         TextAlign::Left => x,
     };
     let h = font.ui_height();
-    let mut quads = Vec::new();
-    for code in font.codes(utf8) {
-        let Some(g) = font.glyph(code) else { continue };
-        let w = g.width * font.scale;
-        if w > 0.0 && code != u32::from(b' ') {
-            quads.push(DrawQuad {
-                texture: font.texture.clone(),
-                color,
-                texels: Rect::new(g.x, g.y, g.x + g.width, g.y + font.height),
-                screen: Rect::new(px, y, px + w, y + h),
-                ..DrawQuad::default()
-            });
-        }
-        px += w * font.interval;
-    }
     with_ui(|ui| {
-        for quad in quads {
-            ui.add_quad(quad);
-        }
+        font.for_each_code(utf8, |code| {
+            let Some(g) = font.glyph(code) else {
+                return;
+            };
+            let w = g.width * font.scale;
+            if w > 0.0 && code != u32::from(b' ') {
+                ui.add_quad(DrawQuad {
+                    texture: font.texture.clone(),
+                    color,
+                    texels: Rect::new(g.x, g.y, g.x + g.width, g.y + font.height),
+                    screen: Rect::new(px, y, px + w, y + h),
+                    ..DrawQuad::default()
+                });
+            }
+            px += w * font.interval;
+        });
     });
 }
 

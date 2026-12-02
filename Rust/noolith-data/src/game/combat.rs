@@ -345,8 +345,10 @@ impl BoneDamage {
 
     /// `HitScale`: returns the hit and wound scales of a bone ("" for none).
     pub fn scale(&self, bone: &str, aim_bullet: bool) -> (f32, f32) {
-        // `init_bones`: a bone the section doesn't list has the defaults.
-        let Some(known) = self.bones.get(&lower(bone)).filter(|_| !bone.is_empty()) else {
+        if bone.is_empty() {
+            return (self.default_hit, self.default_wound);
+        }
+        let Some(known) = lookup_bone_ascii(&self.bones, bone) else {
             return (self.default_hit, self.default_wound);
         };
         let mut scale = if aim_bullet { known.aim } else { 0.0 };
@@ -358,7 +360,21 @@ impl BoneDamage {
 
     /// Returns the bone's hit animation index (-1 for none).
     pub fn anim_index(&self, bone: &str) -> i32 {
-        self.bones.get(&lower(bone)).map_or(-1, |known| known.anim)
+        lookup_bone_ascii(&self.bones, bone).map_or(-1, |known| known.anim)
+    }
+}
+
+/// Zero-allocation stack ASCII lowercasing lookup into a `BTreeMap<String, V>`.
+fn lookup_bone_ascii<'a, V>(map: &'a BTreeMap<String, V>, bone: &str) -> Option<&'a V> {
+    if bone.is_ascii() && bone.len() <= 64 {
+        let mut buf = [0u8; 64];
+        for (i, b) in bone.bytes().enumerate() {
+            buf[i] = b.to_ascii_lowercase();
+        }
+        let s = std::str::from_utf8(&buf[..bone.len()]).ok()?;
+        map.get(s)
+    } else {
+        map.get(&lower(bone))
     }
 }
 
@@ -448,7 +464,7 @@ impl BoneProtections {
     }
 
     fn of(&self, bone: &str) -> &ProtectedBone {
-        self.bones.get(&lower(bone)).unwrap_or(&self.defaults)
+        lookup_bone_ascii(&self.bones, bone).unwrap_or(&self.defaults)
     }
 
     pub fn protection(&self, bone: &str) -> f32 {

@@ -11,6 +11,7 @@ use crate::engine::{Core, LogLevel};
 use crate::engine_class::ScriptClass;
 use crate::exports::{QUIET, quiet};
 use crate::exports_game::namespace_function;
+use crate::ffi::*;
 use crate::game_object::{GameObject, ObjectRef};
 use crate::math::Fvector;
 use crate::server_objects::Kind;
@@ -118,24 +119,33 @@ fn inside(stack: &mut Stack) -> Result<i32, String> {
         );
         return boolean(stack, false);
     };
-    let s = server.try_borrow().map_err(|_| QUIET.to_string())?;
-    let mut shapes = RestrictorShapes::default();
-    shapes.set_transform(
-        &[s.position.x, s.position.y, s.position.z],
-        &[s.angle.x, s.angle.y, s.angle.z],
-    );
-    for shape in &s.shapes {
-        if shape.kind == noolith_data::game::server_entities::SpawnShapeType::Sphere {
-            shapes.add_sphere(
-                &[shape.sphere[0], shape.sphere[1], shape.sphere[2]],
-                shape.sphere[3],
-            );
-        } else {
-            shapes.add_box(&shape.box_matrix);
-        }
-    }
-    let held = shapes.inside(&[point.x, point.y, point.z], epsilon);
-    drop(s);
+    let held = {
+        let obj_ref = object.try_borrow().map_err(|_| QUIET.to_string())?;
+        let mut cache = obj_ref.restrictor_shapes.borrow_mut();
+        let shapes = match cache.as_mut() {
+            Some(shapes) => shapes,
+            None => {
+                let s = server.try_borrow().map_err(|_| QUIET.to_string())?;
+                let mut built = RestrictorShapes::default();
+                built.set_transform(
+                    &[s.position.x, s.position.y, s.position.z],
+                    &[s.angle.x, s.angle.y, s.angle.z],
+                );
+                for shape in &s.shapes {
+                    if shape.kind == noolith_data::game::server_entities::SpawnShapeType::Sphere {
+                        built.add_sphere(
+                            &[shape.sphere[0], shape.sphere[1], shape.sphere[2]],
+                            shape.sphere[3],
+                        );
+                    } else {
+                        built.add_box(&shape.box_matrix);
+                    }
+                }
+                cache.insert(built)
+            }
+        };
+        shapes.inside(&[point.x, point.y, point.z], epsilon)
+    };
     boolean(stack, held)
 }
 
@@ -493,14 +503,34 @@ pub fn register_objects(lua: &mut Lua) -> Result<(), String> {
         })
         .register()?;
     lua.register("device", |s| {
+        if let Some((l, cached)) = s.core().map(|c| (c.state(), c.device_ref.get())) {
+            if cached >= 0 {
+                // SAFETY: `l` is the engine's Lua state; `device_ref` is owned by `Core`.
+                unsafe { lua_rawgeti(l, LUA_REGISTRYINDEX, cached) };
+                return Ok(1);
+            }
+            s.push_object(RenderDevice)?;
+            if let Some(core) = s.core() {
+                // SAFETY: `l` is the engine's Lua state; top holds the pushed `RenderDevice`.
+                let r = unsafe {
+                    lua_pushvalue(l, -1);
+                    luaL_ref(l, LUA_REGISTRYINDEX)
+                };
+                core.device_ref.set(r);
+            }
+            return Ok(1);
+        }
         s.push_object(RenderDevice)?;
         Ok(1)
     });
 
     namespace_function(lua, "level", "object_by_id", |s| {
-        let found = s.core().and_then(|core| core.find_object(int(s, 1) as u16));
-        match found {
-            Some(object) => s.push_object(ObjectHandle(object))?,
+        let Some(core) = s.core() else {
+            s.push(&Value::Nil);
+            return Ok(1);
+        };
+        match core.find_object(int(s, 1) as u16) {
+            Some(object) => core.push_game_object(&object),
             None => s.push(&Value::Nil),
         }
         Ok(1)

@@ -30,8 +30,8 @@ use crate::materials::dynamic_wallmark_material;
 use crate::models::RuntimeModels;
 use crate::people::{Hurt, PeopleState};
 use crate::physics::{
-    LAYER_SINGLE_PROP, LevelPhysics, PropHit, pack_body_handle, quat_from_rotation_arc,
-    unpack_body_handle,
+    KINEMATIC_INV_MASS, LAYER_SINGLE_PROP, LevelPhysics, PropHit, pack_body_handle,
+    quat_from_rotation_arc, unpack_body_handle,
 };
 use crate::player::LevelPlayer;
 use crate::scripts::Scripts;
@@ -63,7 +63,7 @@ fn build_tracer_pool_mesh() -> RuntimeMeshAsset {
         indices.extend([b, b + 1, b + 2, b, b + 2, b + 3]);
     }
     RuntimeMeshAsset {
-        positions: vec![[0.0, -10_000.0, 0.0]; verts],
+        positions: vec![[0.0, 0.0, 0.0]; verts],
         normals: vec![[0.0, 1.0, 0.0]; verts],
         uvs,
         indices,
@@ -395,7 +395,7 @@ impl BulletsState {
         weapon_frame: &WeaponFrameOut,
         people: &PeopleState,
         physics: &mut LevelPhysics,
-        mut level_sound: Option<&mut LevelSound>,
+        level_sound: Option<&mut LevelSound>,
         runtime_models: &mut RuntimeModels,
         sound_sys: &mut SoundSystem,
         ctx: &mut EngineContext,
@@ -466,8 +466,11 @@ impl BulletsState {
                     people,
                     player,
                 };
-                let surfaces = level_sound.as_deref_mut().map(|ls| &mut ls.surfaces);
-                self.flights.step(dt, &mut tracer, surfaces)
+                let mut surf_guard = level_sound
+                    .as_deref()
+                    .and_then(|ls| ls.surfaces.lock().ok());
+                self.flights
+                    .step(dt, &mut tracer, surf_guard.as_deref_mut())
             };
             let som_after: Option<&SomMesh> = level_sound.as_deref().and_then(|ls| ls.som.as_ref());
             let ds = draw_settings(shell);
@@ -812,7 +815,10 @@ impl BulletsState {
                 if let Some(hit) =
                     jolt.cast_ray_filtered(det_mono, to / dist, dist, SpatialQueryFilter::DEFAULT)
                     && Some(hit.body) != ignore
-                    && jolt.body(hit.body).is_some_and(|b| b.inv_mass == 0.0)
+                    && jolt
+                        .body(hit.body)
+                        .is_some_and(|b| b.inv_mass <= KINEMATIC_INV_MASS * 2.0)
+                    && people.flesh_of_body(hit.body).is_none()
                 {
                     return 0.0;
                 }

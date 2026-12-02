@@ -24,7 +24,7 @@ use noolith_script::player::PlayerGame;
 
 use crate::level::{SpawnedLyingItem, draw_settings};
 use crate::models::RuntimeModels;
-use crate::physics::{LAYER_SINGLE_PROP, LevelPhysics};
+use crate::physics::{ALL_LOCKED_AXES, KINEMATIC_INV_MASS, LAYER_SINGLE_PROP, LevelPhysics};
 use crate::player::LevelPlayer;
 use crate::scene::PhysicModel;
 use crate::shell::Shell as AppShell;
@@ -445,15 +445,26 @@ impl LevelItems {
         let feet = player.feet();
 
         // 2. Move A-Life pathing artefacts (`moved_alife_artefact_pos`).
+        let mut moved_artefact = false;
         if let Some(core_ref) = core {
             for entry in self.entries.values() {
                 if let Some(target_xray) = player_game.moved_alife_artefact_pos(core_ref, entry.id)
                     && let Some(&first_body) = entry.bodies.first()
-                    && let Some(b) = physics.jolt.body_mut(first_body)
                 {
-                    b.inv_mass = 0.0;
-                    b.velocity = Vec3::ZERO;
-                    b.position = space::from_xray_position(target_xray) - entry.centre_offset;
+                    let was_moving = physics
+                        .jolt
+                        .body(first_body)
+                        .is_some_and(|b| b.inv_mass > 0.0);
+                    if let Some(b) = physics.jolt.body_mut(first_body) {
+                        if was_moving {
+                            b.inv_mass = KINEMATIC_INV_MASS;
+                            b.gravity_scale = 0.0;
+                            b.locked_axes = ALL_LOCKED_AXES;
+                        }
+                        b.velocity = Vec3::ZERO;
+                        b.position = space::from_xray_position(target_xray) - entry.centre_offset;
+                        moved_artefact = true;
+                    }
                 }
             }
         }
@@ -467,6 +478,14 @@ impl LevelItems {
         {
             let mut world_items = player_game.world().borrow_mut();
             for entry in self.entries.values() {
+                let awake = moved_artefact
+                    || entry
+                        .bodies
+                        .iter()
+                        .any(|&h| physics.jolt.body(h).is_some_and(|b| !b.sleeping));
+                if !awake {
+                    continue;
+                }
                 if let Some(centre) = entry.world_centre(physics)
                     && (sync_all || (centre - eye).length_sq() < NEAR_SYNC_M * NEAR_SYNC_M)
                 {
@@ -478,7 +497,13 @@ impl LevelItems {
         for entry in self.entries.values() {
             let show = !player_game.is_world_item_hidden(entry.id);
             for &re in &entry.render_entities {
-                if let Some(r) = ctx.world.renderables.get_mut_tracked(re, tick) {
+                if ctx
+                    .world
+                    .renderables
+                    .get(re)
+                    .is_some_and(|r| r.visible != show)
+                    && let Some(r) = ctx.world.renderables.get_mut_tracked(re, tick)
+                {
                     r.visible = show;
                 }
             }

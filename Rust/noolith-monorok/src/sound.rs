@@ -6,9 +6,9 @@
 //! channels, and physics collision sounds. Port of `NoolithSound.cpp` (on
 //! `unreal-last`) and `sound.rs` (on `bevy-last`).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, mpsc};
 
 use monorok::audio::{AudioBus, ReverbZone3D};
 use monorok::core::Vec3;
@@ -154,6 +154,12 @@ impl SoundFiles {
     }
 
     #[must_use]
+    pub fn seconds(&self, name: &str) -> Option<f64> {
+        let mut guard = self.cache.lock().ok()?;
+        guard.duration(&self.game_dir, name)
+    }
+
+    #[must_use]
     pub fn get(&self, name: &str) -> Option<Arc<DecodedSound>> {
         let mut guard = self.cache.lock().ok()?;
         match guard.load(&self.game_dir, name) {
@@ -174,11 +180,11 @@ struct UploadedClip {
     channels: i32,
 }
 
-/// Per-level acoustic environment: `Surfaces` (for footsteps, bullets, and
-/// particle collision regions), `level.som`, `level.snd_env`, `level.snd_static`,
-/// and weather `AmbientSounds`.
+/// Per-level acoustic environment: shared `Surfaces` (for grass, footsteps,
+/// wading, bullets, and particle collision regions), `level.som`,
+/// `level.snd_env`, `level.snd_static`, and weather `AmbientSounds`.
 pub struct LevelSound {
-    pub surfaces: Surfaces,
+    pub surfaces: Arc<Mutex<Surfaces>>,
     pub footsteps: Footsteps,
     pub last_surface_name: String,
     pub som: Option<SomMesh>,
@@ -189,6 +195,7 @@ pub struct LevelSound {
     static_owners: HashMap<usize, (u64, Option<f64>)>,
     pub ambient: AmbientSounds,
     reverb_timer: f32,
+    last_reverb_probe: Option<(Vec3, i32)>,
 }
 
 impl LevelSound {
@@ -198,12 +205,30 @@ impl LevelSound {
         level_name: &str,
         material_library: Option<Arc<GameMaterialLibrary>>,
     ) -> Self {
+        Self::load_with_surfaces(game_dir, level_name, material_library, None, None)
+    }
+
+    #[must_use]
+    pub fn load_with_surfaces(
+        game_dir: &Path,
+        level_name: &str,
+        material_library: Option<Arc<GameMaterialLibrary>>,
+        shared_surfaces: Option<Arc<Mutex<Surfaces>>>,
+        warm_eye: Option<Vec3>,
+    ) -> Self {
         let level_dir = game_dir.join("levels").join(level_name);
-        let surfaces = Surfaces::with_library(
-            &level_dir,
-            material_library.map(|arc| (*arc).clone()),
-            Vec::new(),
-        );
+        let surfaces = shared_surfaces.unwrap_or_else(|| {
+            Arc::new(Mutex::new(Surfaces::with_library(
+                &level_dir,
+                material_library.map(|arc| (*arc).clone()),
+                Vec::new(),
+            )))
+        });
+        if let Some(eye) = warm_eye
+            && let Ok(mut surf) = surfaces.lock()
+        {
+            surf.warm_around(space::unreal_position(eye), 6_400.0);
+        }
 
         let som = std::fs::read(level_dir.join("level.som"))
             .ok()
@@ -247,6 +272,7 @@ impl LevelSound {
             static_owners: HashMap::new(),
             ambient: AmbientSounds::default(),
             reverb_timer: 1.0,
+            last_reverb_probe: None,
         }
     }
 
@@ -279,12 +305,22 @@ struct ManagedLoop {
     entity: Option<Entity>,
 }
 
+struct DecodedPcmMsg {
+    key: (PathBuf, String),
+    clip: Option<(Vec<f32>, SoundParams, f64, i32)>,
+}
+
 /// Persistent Monorok audio coordinator across launcher menus and levels.
 #[derive(Default)]
 pub struct SoundSystem {
     cache: Arc<Mutex<SoundCache>>,
     uploaded: HashMap<(PathBuf, String), Option<UploadedClip>>,
+    decoding: HashSet<(PathBuf, String)>,
+    deferred_plays: Vec<(PathBuf, PlaySound)>,
+    worker_tx: Option<mpsc::Sender<(PathBuf, String, String)>>,
+    worker_rx: Option<mpsc::Receiver<DecodedPcmMsg>>,
     managed_loops: HashMap<u64, Vec<ManagedLoop>>,
+    loops_dirty: bool,
     loop_sync_timer: f32,
     next_owner_id: u64,
 }
@@ -314,8 +350,112 @@ impl SoundSystem {
     }
 
     pub fn clear_cache(&mut self) {
+        self.decoding.clear();
+        self.deferred_plays.clear();
         if let Ok(mut g) = self.cache.lock() {
             *g = SoundCache::default();
+        }
+    }
+
+    fn ensure_worker(&mut self) {
+        if self.worker_tx.is_some() {
+            return;
+        }
+        let cache = Arc::clone(&self.cache);
+        let (cmd_tx, cmd_rx) = mpsc::channel::<(PathBuf, String, String)>();
+        let (res_tx, res_rx) = mpsc::channel::<DecodedPcmMsg>();
+        if std::thread::Builder::new()
+            .name("noolith-audio".into())
+            .spawn(move || {
+                while let Ok((game_dir, norm, raw_name)) = cmd_rx.recv() {
+                    let key = (game_dir.clone(), norm);
+                    let mut stereo_r: Option<Arc<DecodedSound>> = None;
+                    let decoded = cache.lock().ok().and_then(|mut guard| {
+                        match guard.load(&game_dir, &raw_name) {
+                            Ok(Some(s)) => Some(s),
+                            Ok(None) => {
+                                let left_name = format!("{raw_name}_l");
+                                guard
+                                    .load(&game_dir, &left_name)
+                                    .ok()
+                                    .flatten()
+                                    .inspect(|_| {
+                                        stereo_r = guard
+                                            .load(&game_dir, &format!("{raw_name}_r"))
+                                            .ok()
+                                            .flatten();
+                                    })
+                            }
+                            Err(problem) => {
+                                log_debug!("Noolith: {problem}");
+                                None
+                            }
+                        }
+                    });
+                    let clip = decoded.and_then(|dec| {
+                        let mut pcm = pcm_to_mono_48k(&dec);
+                        if let Some(ref right_dec) = stereo_r {
+                            let pcm_r = pcm_to_mono_48k(right_dec);
+                            for (l, &r) in pcm.iter_mut().zip(pcm_r.iter()) {
+                                *l = (*l + r) * 0.5;
+                            }
+                        }
+                        (!pcm.is_empty()).then_some((
+                            pcm,
+                            dec.params,
+                            dec.seconds(),
+                            if stereo_r.is_some() { 2 } else { dec.channels },
+                        ))
+                    });
+                    if res_tx.send(DecodedPcmMsg { key, clip }).is_err() {
+                        return;
+                    }
+                }
+            })
+            .is_ok()
+        {
+            self.worker_tx = Some(cmd_tx);
+            self.worker_rx = Some(res_rx);
+        }
+    }
+
+    fn drain_decoded(
+        &mut self,
+        som: Option<&SomMesh>,
+        listener: Vec3,
+        shell: &Shell,
+        ctx: &mut EngineContext,
+    ) {
+        let mut ready = Vec::new();
+        if let Some(ref rx) = self.worker_rx {
+            while let Ok(msg) = rx.try_recv() {
+                ready.push(msg);
+            }
+        }
+        if ready.is_empty() {
+            return;
+        }
+        for msg in ready {
+            self.decoding.remove(&msg.key);
+            let uploaded = msg
+                .clip
+                .map(|(pcm, params, seconds, channels)| UploadedClip {
+                    id: ctx.register_audio_pcm_48k(pcm),
+                    params,
+                    seconds,
+                    channels,
+                });
+            self.uploaded.insert(msg.key, uploaded);
+        }
+        let pending = std::mem::take(&mut self.deferred_plays);
+        for (dir, req) in pending {
+            let norm = noolith_game::sound::sound_file(&req.sound);
+            let key = (dir.clone(), norm);
+            if self.decoding.contains(&key) {
+                self.deferred_plays.push((dir, req));
+            } else if self.uploaded.get(&key).copied().flatten().is_some() {
+                let _ = self.play(&dir, &req, som, listener, shell, ctx);
+            }
         }
     }
 
@@ -330,6 +470,8 @@ impl SoundSystem {
     }
 
     pub fn stop_all_loops(&mut self, ctx: &mut EngineContext) {
+        self.deferred_plays.clear();
+        self.loops_dirty = false;
         for (_, loops) in self.managed_loops.drain() {
             for mut ml in loops {
                 if let Some(ent) = ml.entity.take() {
@@ -348,9 +490,9 @@ impl SoundSystem {
         at: Option<Vec3>,
         volume: f32,
         distances: Option<(f32, f32)>,
-        som: Option<&SomMesh>,
-        listener: Vec3,
-        shell: &Shell,
+        _som: Option<&SomMesh>,
+        _listener: Vec3,
+        _shell: &Shell,
         ctx: &mut EngineContext,
     ) {
         let Some(loops) = self.managed_loops.get_mut(&owner) else {
@@ -369,7 +511,7 @@ impl SoundSystem {
                     .insert_tracked(ent, Transform::from_position(pos), tick);
             }
         }
-        self.sync_loop_emitters(som, listener, shell, ctx);
+        self.loops_dirty = true;
     }
 
     fn sync_loop_emitters(
@@ -576,7 +718,31 @@ impl SoundSystem {
             return None;
         }
 
-        let clip = self.resolve_clip(game_dir, &req.sound, ctx)?;
+        let norm = noolith_game::sound::sound_file(&req.sound);
+        let key = (game_dir.to_path_buf(), norm.clone());
+        let clip = if let Some(cached) = self.uploaded.get(&key) {
+            (*cached)?
+        } else if req.category != SoundCategory::Ui && req.category != SoundCategory::Music {
+            let est_dur = self.files_for(game_dir).seconds(&req.sound);
+            if est_dur.is_none() {
+                self.uploaded.insert(key, None);
+                return None;
+            }
+            self.ensure_worker();
+            if let Some(ref tx) = self.worker_tx {
+                if self.decoding.insert(key.clone()) {
+                    let _ = tx.send((game_dir.to_path_buf(), norm, req.sound.clone()));
+                }
+                if self.deferred_plays.len() < 64 {
+                    self.deferred_plays
+                        .push((game_dir.to_path_buf(), req.clone()));
+                }
+                return est_dur;
+            }
+            self.resolve_clip(game_dir, &req.sound, ctx)?
+        } else {
+            self.resolve_clip(game_dir, &req.sound, ctx)?
+        };
         let base_vol = clip.params.base_volume.clamp(0.05, 2.0);
         // X-Ray plays stereo clips 2D even if a position was requested.
         let spatial_pos = req.at.filter(|_| clip.channels <= 1);
@@ -680,13 +846,15 @@ impl SoundSystem {
         ctx: &mut EngineContext,
     ) {
         ctx.set_bus_gain_db(AudioBus::Master, 0.0);
+        self.drain_decoded(level_sound.som.as_ref(), listener, shell, ctx);
 
         if paused {
             return;
         }
 
         self.loop_sync_timer += dt;
-        if self.loop_sync_timer >= 0.10 {
+        if self.loops_dirty || self.loop_sync_timer >= 0.10 {
+            self.loops_dirty = false;
             self.loop_sync_timer = 0.0;
             self.sync_loop_emitters(level_sound.som.as_ref(), listener, shell, ctx);
         }
@@ -694,34 +862,35 @@ impl SoundSystem {
         // 1. Player footstep on the `gamemtl.xr` surface underfoot.
         if let Some(fs) = footstep {
             let foot_unreal = space::unreal_position(foot_pos);
-            let (step_snd, mtl_name) = level_sound.footsteps.step(
-                &mut level_sound.surfaces,
-                foot_unreal,
-                fs.step,
-                fs.volume,
-            );
-            if !mtl_name.is_empty() {
-                level_sound.last_surface_name = mtl_name;
-            }
-            if let Some(play) = step_snd {
-                let at = space::position(play.at);
-                let _ = self.play(
-                    game_dir,
-                    &PlaySound {
-                        sound: play.sound,
-                        at: Some(at),
-                        volume: play.volume,
-                        pitch: 1.0,
-                        looped: false,
-                        owner: None,
-                        distances: None,
-                        category: SoundCategory::Footstep,
-                    },
-                    level_sound.som.as_ref(),
-                    listener,
-                    shell,
-                    ctx,
-                );
+            let step_res = level_sound.surfaces.lock().ok().map(|mut surf| {
+                level_sound
+                    .footsteps
+                    .step(&mut surf, foot_unreal, fs.step, fs.volume)
+            });
+            if let Some((step_snd, mtl_name)) = step_res {
+                if !mtl_name.is_empty() {
+                    level_sound.last_surface_name = mtl_name;
+                }
+                if let Some(play) = step_snd {
+                    let at = space::position(play.at);
+                    let _ = self.play(
+                        game_dir,
+                        &PlaySound {
+                            sound: play.sound,
+                            at: Some(at),
+                            volume: play.volume,
+                            pitch: 1.0,
+                            looped: false,
+                            owner: None,
+                            distances: None,
+                            category: SoundCategory::Footstep,
+                        },
+                        level_sound.som.as_ref(),
+                        listener,
+                        shell,
+                        ctx,
+                    );
+                }
             }
         }
 
@@ -761,14 +930,13 @@ impl SoundSystem {
         let game_ms = env
             .as_ref()
             .map_or(9.0 * 3_600_000.0, |e| e.time() * 1000.0);
-        let active_owners_snapshot: std::collections::HashSet<usize> =
-            level_sound.static_owners.keys().copied().collect();
         let files_handle = self.files_for(game_dir);
+        let static_owners_ref = &level_sound.static_owners;
         let cmds = level_sound.static_sounds.update(
             now_s,
             game_ms,
-            |idx| active_owners_snapshot.contains(&idx),
-            |_idx, snd_name| files_handle.get(snd_name).map(|s| s.seconds()),
+            |idx| static_owners_ref.contains_key(&idx),
+            |_idx, snd_name| files_handle.seconds(snd_name),
         );
         for cmd in cmds {
             match cmd {
@@ -850,8 +1018,10 @@ impl SoundSystem {
             update_listener_reverb(listener, jolt, level_sound, shell, ctx);
         }
 
-        for prob in level_sound.surfaces.problems.drain(..) {
-            log_warn!("Noolith: {prob}");
+        if let Ok(mut surf) = level_sound.surfaces.try_lock() {
+            for prob in surf.problems.drain(..) {
+                log_warn!("Noolith: {prob}");
+            }
         }
     }
 }
@@ -864,6 +1034,14 @@ fn update_listener_reverb(
     ctx: &mut EngineContext,
 ) {
     let strength = reverb::level(shell.settings.get("noolith.Reverb"));
+    let strength_q = (strength * 1000.0) as i32;
+    if let Some((prev_pos, prev_q)) = level_sound.last_reverb_probe
+        && prev_q == strength_q
+        && (listener - prev_pos).length_sq() < 0.50 * 0.50
+    {
+        return;
+    }
+    level_sound.last_reverb_probe = Some((listener, strength_q));
     ctx.clear_reverb_zones();
     if strength <= 0.0 {
         level_sound.current_env_name = "off".to_owned();

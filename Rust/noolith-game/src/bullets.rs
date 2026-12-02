@@ -115,8 +115,25 @@ pub struct Struck {
 
 struct Flight {
     bullet: Bullet,
-    /// What it doesn't meet: who fired it.
-    ignored: Vec<u64>,
+    /// What it doesn't meet: who fired it, plus penetrated bodies (up to `PASSES`).
+    ignored: [u64; PASSES + 1],
+    ignored_len: u8,
+}
+
+impl Flight {
+    #[inline]
+    fn ignored_slice(&self) -> &[u64] {
+        &self.ignored[..usize::from(self.ignored_len)]
+    }
+
+    #[inline]
+    fn push_ignored(&mut self, body: u64) {
+        let idx = usize::from(self.ignored_len);
+        if idx < self.ignored.len() {
+            self.ignored[idx] = body;
+            self.ignored_len += 1;
+        }
+    }
 }
 
 /// The bullets in flight.
@@ -176,10 +193,19 @@ fn impact(
 impl Flights {
     /// Bullets leave the barrel (`Fire`). The shooter's own body isn't met.
     pub fn fire(&mut self, shots: &[Shot], config: &BallisticsConfig, shooter: Option<u64>) {
+        let mut ignored = [0u64; PASSES + 1];
+        let ignored_len = match shooter {
+            Some(id) => {
+                ignored[0] = id;
+                1
+            }
+            None => 0,
+        };
         for shot in shots {
             self.flights.push(Flight {
                 bullet: Bullet::new(shot, config),
-                ignored: shooter.into_iter().collect(),
+                ignored,
+                ignored_len,
             });
         }
     }
@@ -264,7 +290,7 @@ fn fly(
     let mut start = from;
     let mut reached = to;
     for _ in 0..PASSES {
-        let Some(met) = tracer.trace(start, to, &flight.ignored) else {
+        let Some(met) = tracer.trace(start, to, flight.ignored_slice()) else {
             break;
         };
         let surface = match &met.creature {
@@ -278,9 +304,8 @@ fn fly(
             None if met.level => surfaces
                 .as_deref_mut()
                 .and_then(|surfaces| {
-                    surfaces.find_material_at(converted(met.point), SURFACE_TOLERANCE)
+                    surfaces.find_material_index_at(converted(met.point), SURFACE_TOLERANCE)
                 })
-                .and_then(|hit| hit.material)
                 .or(met.material),
             None => met.material,
         };
@@ -313,12 +338,12 @@ fn fly(
         let struck_hit = match &met.creature {
             Some(creature) => {
                 // Through a body once.
-                flight.ignored.push(met.body);
+                flight.push_ignored(met.body);
                 Some(flight.bullet.make_hit(&hit, &creature.bone))
             }
             None if !hit.passed || breakable_mtl => {
                 if hit.passed {
-                    flight.ignored.push(met.body);
+                    flight.push_ignored(met.body);
                 }
                 Some(flight.bullet.make_hit(&hit, ""))
             }

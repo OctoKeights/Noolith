@@ -1302,7 +1302,11 @@ impl Zone {
             // `feel_touch_update`: what touches the zone now.
             let mut touching: Vec<&ZoneObject> = Vec::new();
             for o in nearby {
-                if distance(&o.centre, &centre) > self.sphere_radius + o.radius {
+                let dx = o.centre[0] - centre[0];
+                let dy = o.centre[1] - centre[1];
+                let dz = o.centre[2] - centre[2];
+                let reach = self.sphere_radius + o.radius;
+                if dx * dx + dy * dy + dz * dz > reach * reach {
                     continue;
                 }
                 if self.settings.kind == ZoneKind::Radioactive && !o.actor {

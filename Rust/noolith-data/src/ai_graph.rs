@@ -145,6 +145,8 @@ pub struct LevelGraph {
     column_length: u32,
     /// Sorted by xz, as the compiler writes them.
     vertices: Vec<LevelVertex>,
+    /// L1-resident per-column start offsets (`len == column_length + 1`) bounding `first_of_cell`.
+    row_offsets: Vec<u32>,
 }
 
 impl Default for LevelGraph {
@@ -158,6 +160,7 @@ impl Default for LevelGraph {
             row_length: 1,
             column_length: 1,
             vertices: Vec::new(),
+            row_offsets: Vec::new(),
         }
     }
 }
@@ -306,7 +309,28 @@ impl LevelGraph {
             }
             graph.vertices.push(v);
         }
+        graph.build_row_offsets();
         Ok(graph)
+    }
+
+    fn build_row_offsets(&mut self) {
+        let cols = self.column_length as usize;
+        let row_len = self.row_length.max(1);
+        let mut offsets = vec![0u32; cols + 1];
+        let mut cur_col = 0usize;
+        for (idx, v) in self.vertices.iter().enumerate() {
+            let v_col = ((v.xz / row_len) as usize).min(cols);
+            while cur_col < v_col {
+                cur_col += 1;
+                offsets[cur_col] = idx as u32;
+            }
+        }
+        let total = self.vertices.len() as u32;
+        while cur_col < cols {
+            cur_col += 1;
+            offsets[cur_col] = total;
+        }
+        self.row_offsets = offsets;
     }
 
     pub fn version(&self) -> u32 {
@@ -360,6 +384,14 @@ impl LevelGraph {
     /// Returns the first vertex of a cell, which those after it follow (the
     /// vertices are sorted by cell).
     fn first_of_cell(&self, xz: u32) -> usize {
+        let col = (xz / self.row_length.max(1)) as usize;
+        if col + 1 < self.row_offsets.len() {
+            let start = self.row_offsets[col] as usize;
+            let end = (self.row_offsets[col + 1] as usize).min(self.vertices.len());
+            if start <= end {
+                return start + self.vertices[start..end].partition_point(|v| v.xz < xz);
+            }
+        }
         self.vertices.partition_point(|v| v.xz < xz)
     }
 

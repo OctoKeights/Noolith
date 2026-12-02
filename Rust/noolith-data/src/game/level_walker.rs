@@ -169,11 +169,26 @@ impl LevelWalker {
         let mut i = 0;
         while i < centres.len() {
             let mut far = i;
-            for (j, centre) in centres.iter().enumerate().skip(i + 1) {
-                if !LevelWalker::straight(graph, from_vertex, &from, centre) {
-                    break;
+            let rem = centres.len() - 1 - i;
+            if rem > 0
+                && LevelWalker::straight(graph, from_vertex, &from, &centres[centres.len() - 1])
+            {
+                far = centres.len() - 1;
+            } else {
+                let mut step_j = i + 4;
+                while step_j < centres.len()
+                    && LevelWalker::straight(graph, from_vertex, &from, &centres[step_j])
+                {
+                    far = step_j;
+                    step_j += 4;
                 }
-                far = j;
+                let fine_end = step_j.min(centres.len());
+                for (j, centre) in centres.iter().enumerate().take(fine_end).skip(far + 1) {
+                    if !LevelWalker::straight(graph, from_vertex, &from, centre) {
+                        break;
+                    }
+                    far = j;
+                }
             }
             self.points.push(centres[far]);
             from = centres[far];
@@ -192,6 +207,8 @@ impl LevelWalker {
     /// 4 is the usual).
     pub fn update(&mut self, graph: &LevelGraph, seconds: f32, speed: f32, turn_speed: f32) {
         let mut distance = max_f32(0.0, seconds * speed);
+        let prev_x = self.position[0];
+        let prev_z = self.position[2];
         while distance > 0.0 && self.next < self.points.len() {
             let corner = self.points[self.next];
             let (dx, dz) = (corner[0] - self.position[0], corner[2] - self.position[2]);
@@ -217,11 +234,15 @@ impl LevelWalker {
         if self.next >= self.points.len() {
             self.stop();
         }
-        // On the ground of the cell it's over (the floor below, if there are several).
-        let v = vertex_under(graph, self.position[0], self.position[1], self.position[2]);
-        if graph.valid_vertex_id(v) {
-            self.vertex = v;
-            self.position[1] = graph.plane_y(v, self.position[0], self.position[2]);
+        // Skip 500k-vertex graph probe when stationary on an already-resolved vertex!
+        let moved_xz =
+            (self.position[0] - prev_x).abs() > 1e-6 || (self.position[2] - prev_z).abs() > 1e-6;
+        if moved_xz || !graph.valid_vertex_id(self.vertex) {
+            let v = vertex_under(graph, self.position[0], self.position[1], self.position[2]);
+            if graph.valid_vertex_id(v) {
+                self.vertex = v;
+                self.position[1] = graph.plane_y(v, self.position[0], self.position[2]);
+            }
         }
     }
 
@@ -276,8 +297,13 @@ impl LevelWalker {
                 continue;
             }
             let (dx, dz) = (self.position[0] - o.pos[0], self.position[2] - o.pos[2]);
-            let dist = (dx * dx + dz * dz).sqrt();
             let min_sep = self_radius + o.radius + 0.12;
+            let max_reach = min_sep + 0.85;
+            let dist_sq = dx * dx + dz * dz;
+            if dist_sq >= max_reach * max_reach {
+                continue;
+            }
+            let dist = dist_sq.sqrt();
             if dist < min_sep {
                 let (nx, nz) = if dist > 1e-4 {
                     (dx / dist, dz / dist)

@@ -108,6 +108,12 @@ pub struct GameObject {
     pub playing_sounds: Vec<PlayingSound>,
     pub death_sound_enabled: bool,
     pub world: crate::exports_world::WorldObjectState,
+    /// Cached Lua `ObjectHandle` userdata registry ref (`LUA_NOREF` when unset).
+    pub(crate) lua_ref: std::cell::Cell<c_int>,
+    /// Cached `(position, level_vertex_id, game_vertex_id)`.
+    pub(crate) cached_vertices: std::cell::Cell<Option<([f32; 3], u32, u16)>>,
+    /// Cached `RestrictorShapes` for `game_object:inside`.
+    pub(crate) restrictor_shapes: RefCell<Option<noolith_data::game::shapes::RestrictorShapes>>,
 }
 
 /// A script animation still to play
@@ -296,6 +302,9 @@ impl GameObject {
             playing_sounds: Vec::new(),
             death_sound_enabled: true,
             world: crate::exports_world::WorldObjectState::default(),
+            lua_ref: std::cell::Cell::new(LUA_NOREF),
+            cached_vertices: std::cell::Cell::new(None),
+            restrictor_shapes: RefCell::new(None),
         }
     }
 
@@ -338,13 +347,31 @@ pub struct PostEffectorStore {
 impl Core {
     /// Pushes a level object for the scripts (a `game_object`).
     pub fn push_game_object(&self, object: &ObjectRef) {
-        let mut stack = Stack { l: self.state() };
+        let l = self.state();
+        if let Ok(o) = object.try_borrow() {
+            let r = o.lua_ref.get();
+            if r >= 0 {
+                // SAFETY: `l` is the engine's Lua state; `r` is owned by `object`.
+                unsafe { lua_rawgeti(l, LUA_REGISTRYINDEX, r) };
+                return;
+            }
+        }
+        let mut stack = Stack { l };
         if stack
             .push_object(crate::exports_objects::ObjectHandle(object.clone()))
             .is_err()
         {
             // SAFETY: the engine's own Lua state, which lives as long as the engine does.
-            unsafe { lua_pushnil(self.state()) };
+            unsafe { lua_pushnil(l) };
+            return;
+        }
+        if let Ok(o) = object.try_borrow() {
+            // SAFETY: `l` is the engine's Lua state; top holds the newly pushed `ObjectHandle`.
+            let r = unsafe {
+                lua_pushvalue(l, -1);
+                luaL_ref(l, LUA_REGISTRYINDEX)
+            };
+            o.lua_ref.set(r);
         }
     }
 
@@ -368,27 +395,32 @@ impl Core {
         })
     }
 
-    pub fn object_level_vertex(&self, object: &GameObject) -> u32 {
+    fn resolve_object_vertices(&self, object: &GameObject) -> (u32, u16) {
+        let pos = object.desc.position;
+        if let Some((cached_pos, lv, gv)) = object.cached_vertices.get()
+            && cached_pos == pos
+        {
+            return (lv, gv);
+        }
         let level = self.level_name();
         if level.is_empty() {
-            return INVALID_VERTEX;
+            return (INVALID_VERTEX, INVALID_GAME_VERTEX);
         }
-        self.graphs()
-            .borrow_mut()
+        let mut graphs = self.graphs().borrow_mut();
+        let lv = graphs
             .level(&level)
-            .map_or(INVALID_VERTEX, |graph| {
-                graph.vertex_near(&object.desc.position)
-            })
+            .map_or(INVALID_VERTEX, |graph| graph.vertex_near(&pos));
+        let gv = graphs.game_vertex_at(&level, &pos);
+        object.cached_vertices.set(Some((pos, lv, gv)));
+        (lv, gv)
+    }
+
+    pub fn object_level_vertex(&self, object: &GameObject) -> u32 {
+        self.resolve_object_vertices(object).0
     }
 
     pub fn object_game_vertex(&self, object: &GameObject) -> u16 {
-        let level = self.level_name();
-        if level.is_empty() {
-            return INVALID_GAME_VERTEX;
-        }
-        self.graphs()
-            .borrow_mut()
-            .game_vertex_at(&level, &object.desc.position)
+        self.resolve_object_vertices(object).1
     }
 
     /// `game_object:bind_object`: the binder at `index` of the stack is the
@@ -410,10 +442,11 @@ impl Core {
     /// Lets go of the binder and the callbacks.
     fn clear_binder(&self, object: &ObjectRef) {
         self.clear_world_state(object);
-        let (binder, callbacks, enemy_cb, cover_cb) = {
+        let (binder, lua_ref, callbacks, enemy_cb, cover_cb) = {
             let mut o = object.borrow_mut();
             (
                 o.binder.take(),
+                o.lua_ref.replace(LUA_NOREF),
                 std::mem::take(&mut o.callbacks),
                 o.person.enemy_callback.take(),
                 o.person.smart_cover_target_selector.take(),
@@ -424,6 +457,9 @@ impl Core {
         unsafe {
             if let Some(binder) = binder {
                 luaL_unref(l, LUA_REGISTRYINDEX, binder);
+            }
+            if lua_ref >= 0 {
+                luaL_unref(l, LUA_REGISTRYINDEX, lua_ref);
             }
             for callback in callbacks.values() {
                 luaL_unref(l, LUA_REGISTRYINDEX, callback.function);
@@ -566,7 +602,7 @@ impl Core {
         // SAFETY: the engine's own Lua state, which lives as long as the engine does.
         let failed = unsafe {
             let top = lua_gettop(l);
-            lua_pushcclosure(l, crate::engine::traceback, 0);
+            self.push_traceback(l);
             lua_rawgeti(l, LUA_REGISTRYINDEX, callback.function);
             let mut count = arguments.len() as c_int;
             if let Some(this) = callback.object {

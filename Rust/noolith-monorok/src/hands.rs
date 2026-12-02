@@ -179,7 +179,14 @@ fn spawn_hud_instance(
     )
 }
 
-/// First-person `[actor_hud]` hands, active weapon, secondary detector, and
+fn active_weapon_hidden_key(game: &PlayerGame) -> Option<(String, u8, bool)> {
+    let actor = game.actor()?;
+    let item = actor.borrow().active_item()?;
+    let item = item.borrow();
+    Some((item.section.clone(), item.addons, item.grenade_ammo > 0))
+}
+
+///First-person `[actor_hud]` hands, active weapon, secondary detector, and
 /// muzzle flash state.
 #[derive(Default)]
 pub struct HandsState {
@@ -199,6 +206,7 @@ pub struct HandsState {
     secondary_local_prefix: Mat4,
     secondary_desc: Option<HudItemDesc>,
     hidden: Vec<usize>,
+    last_hidden_key: Option<(String, u8, bool)>,
     random: u32,
     skin_accum_s: f32,
     sec_skin_accum_s: f32,
@@ -234,7 +242,7 @@ impl HandsState {
                     item_sections.push(it.borrow().section.clone());
                 }
             }
-            for it in a.inventory.all() {
+            for it in a.inventory.items() {
                 let sec = it.borrow().section.clone();
                 if item_sections.len() < 16 && !item_sections.contains(&sec) {
                     item_sections.push(sec);
@@ -292,6 +300,28 @@ impl HandsState {
         self.showing = false;
         self.loaded = None;
         self.played = None;
+        self.last_hidden_key = None;
+    }
+
+    fn set_hud_visible_state(&mut self, visible: bool, ctx: &mut EngineContext) {
+        if let Some(ref arms) = self.arms {
+            arms.set_visible(visible, ctx);
+        }
+        if let Some(ref mut item) = self.item {
+            item.set_visible(visible, ctx);
+            if visible {
+                item.skinned_once = false;
+            }
+        }
+        if !visible {
+            if let Some(ref s_arms) = self.secondary_arms {
+                s_arms.set_visible(false, ctx);
+            }
+            if let Some(ref s_item) = self.secondary_item {
+                s_item.set_visible(false, ctx);
+            }
+        }
+        self.showing = visible;
     }
 
     fn hide_secondary(&mut self, ctx: &mut EngineContext) {
@@ -396,16 +426,26 @@ impl HandsState {
         let current: Option<Rc<HudItemDesc>> = hud.current().filter(|_| hud.visible()).cloned();
         let hidden_hud = !PlayerGame::weapon_shown(core) || weapon_frame.scope_shown;
 
-        let Some(current) = current.filter(|_| !hidden_hud) else {
+        let Some(current) = current else {
             if self.showing || self.loaded.is_some() {
                 self.hide(ctx);
             }
-            if hidden_hud && self.played != Some(hud.motion_serial()) {
+            return bursts;
+        };
+        if hidden_hud {
+            if self.loaded.as_deref() == Some(current.section.as_str()) {
+                if self.showing {
+                    self.set_hud_visible_state(false, ctx);
+                }
+            } else if self.showing || self.loaded.is_some() {
+                self.hide(ctx);
+            }
+            if self.played != Some(hud.motion_serial()) {
                 self.played = Some(hud.motion_serial());
                 hud.set_motion_length(0.0);
             }
             return bursts;
-        };
+        }
 
         let (mut in_view, on_anchor) = placing(&hud.measures(wide), current.monolithic);
         let mut aim_moving = false;
@@ -466,6 +506,7 @@ impl HandsState {
                 Some(&mut item_anim),
                 &mut self.random,
             );
+            self.last_hidden_key = active_weapon_hidden_key(player_game);
             self.hidden =
                 hidden_bones(player_game, &current, &item_rm.scene.skeleton).unwrap_or_default();
 
@@ -539,7 +580,7 @@ impl HandsState {
             }
             self.showing = true;
             self.skin_accum_s = 0.0;
-        } else if !self.showing {
+        } else if !self.showing && self.item.is_none() {
             if self.played != Some(hud.motion_serial()) {
                 self.played = Some(hud.motion_serial());
                 hud.set_motion_length(0.0);
@@ -547,15 +588,23 @@ impl HandsState {
             return bursts;
         } else {
             let mut force_skin = self.wide != wide;
-            self.wide = wide;
-            if let Some(ref mut item_inst) = self.item
-                && let Some(new_hidden) =
-                    hidden_bones(player_game, &current, item_inst.animator.skeleton())
-                        .filter(|h| *h != self.hidden)
-            {
-                item_inst.set_hidden(new_hidden.clone());
-                self.hidden = new_hidden;
+            if !self.showing {
+                self.set_hud_visible_state(true, ctx);
                 force_skin = true;
+            }
+            self.wide = wide;
+            let cur_hidden_key = active_weapon_hidden_key(player_game);
+            if cur_hidden_key != self.last_hidden_key {
+                self.last_hidden_key = cur_hidden_key;
+                if let Some(ref mut item_inst) = self.item
+                    && let Some(new_hidden) =
+                        hidden_bones(player_game, &current, item_inst.animator.skeleton())
+                            .filter(|h| *h != self.hidden)
+                {
+                    item_inst.set_hidden(new_hidden.clone());
+                    self.hidden = new_hidden;
+                    force_skin = true;
+                }
             }
             if self.played != Some(hud.motion_serial()) {
                 let serial = hud.motion_serial();

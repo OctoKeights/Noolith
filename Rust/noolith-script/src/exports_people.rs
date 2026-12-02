@@ -36,6 +36,8 @@ pub struct Kept {
     sound_folders: RefCell<BTreeMap<String, BTreeSet<String>>>,
     /// The sound player's random numbers.
     random: RefCell<Mt19937>,
+    /// Cached `(neutral_threshold, friend_threshold)` from `[game_relations]`.
+    relation_thresholds: std::cell::Cell<Option<(i32, i32)>>,
 }
 
 impl Default for Kept {
@@ -44,6 +46,7 @@ impl Default for Kept {
             sound_collections: RefCell::default(),
             sound_folders: RefCell::default(),
             random: RefCell::new(Mt19937::new(0x50D)),
+            relation_thresholds: std::cell::Cell::new(None),
         }
     }
 }
@@ -358,14 +361,21 @@ impl Core {
                 .is_some_and(|server| server.try_borrow().is_ok_and(|s| s.kind.is_trader()))
         };
         if person(&from) && person(&to) {
-            let threshold = |line: &str, fallback: i32| {
-                self.system_ini()
-                    .borrow()
-                    .read_string("game_relations", line)
-                    .map_or(fallback, atoi)
+            let (neutral, friendly) = match self.people.relation_thresholds.get() {
+                Some(pair) => pair,
+                None => {
+                    let sys = self.system_ini();
+                    let sys = sys.borrow();
+                    let n = sys
+                        .read_string("game_relations", "attitude_neutal_threshold")
+                        .map_or(-300, atoi); // sic, as X-Ray reads it
+                    let f = sys
+                        .read_string("game_relations", "attitude_friend_threshold")
+                        .map_or(1000, atoi);
+                    self.people.relation_thresholds.set(Some((n, f)));
+                    (n, f)
+                }
             };
-            let neutral = threshold("attitude_neutal_threshold", -300); // sic, as X-Ray reads it
-            let friendly = threshold("attitude_friend_threshold", 1000);
             let attitude = alife.general_goodwill(self, from_id, to_id);
             if attitude < neutral {
                 2
@@ -489,7 +499,7 @@ impl Core {
         // SAFETY: `l` is the engine's Lua state; `fn_ref` and `obj_ref` are live registry refs.
         unsafe {
             let top = lua_gettop(l);
-            lua_pushcclosure(l, crate::engine::traceback, 0);
+            self.push_traceback(l);
             lua_rawgeti(l, LUA_REGISTRYINDEX, fn_ref);
             let mut argc = 2;
             if let Some(obj_ref) = obj_ref {
@@ -517,41 +527,43 @@ impl Core {
     /// `get_enemy`).
     pub fn best_enemy_of(&self, viewer_ref: &ObjectRef) -> Option<ObjectRef> {
         let now = self.host().time_global();
-        let (viewer_id, viewer_pos) = {
+        let (viewer_id, viewer_pos, max_range_sq) = {
             let Ok(v) = viewer_ref.try_borrow() else {
                 return None;
             };
             if v.desc.id == 0 || !self.object_alive(&v) {
                 return None;
             }
-            (v.desc.id, v.position())
+            let max_r = if v.world.sniper_fire_mode {
+                120.0f32
+            } else {
+                80.0f32
+            };
+            (v.desc.id, v.position(), max_r * max_r)
         };
         let alife = self.alife()?;
-        let online: Vec<(u16, ObjectRef)> = self
-            .objects
-            .borrow()
-            .iter()
-            .map(|(id, o)| (*id, o.clone()))
-            .collect();
         let mut candidates: Vec<(f32, ObjectRef)> = Vec::new();
-        for (cand_id, cand_ref) in online {
-            if cand_id == viewer_id {
-                continue;
-            }
-            let is_creature = cand_id == 0
-                || alife
-                    .object(cand_id)
-                    .is_some_and(|s| s.try_borrow().is_ok_and(|srv| srv.kind.is(Kind::Creature)));
-            if !is_creature {
-                continue;
-            }
-            let perceived_dist = {
+        {
+            let objects = self.objects.borrow();
+            for (&cand_id, cand_ref) in objects.iter() {
+                if cand_id == viewer_id {
+                    continue;
+                }
+                let is_creature = cand_id == 0
+                    || alife.object(cand_id).is_some_and(|s| {
+                        s.try_borrow().is_ok_and(|srv| srv.kind.is(Kind::Creature))
+                    });
+                if !is_creature {
+                    continue;
+                }
                 let (Ok(v), Ok(c)) = (viewer_ref.try_borrow(), cand_ref.try_borrow()) else {
                     continue;
                 };
-                if !self.object_alive(&c) || v.person.disabled_memories.contains(&cand_id) {
+                if c.dead || v.person.disabled_memories.contains(&cand_id) {
                     continue;
                 }
+                let delta = c.position() - viewer_pos;
+                let dist_sq = delta.square_magnitude();
                 let hit_recent = v.world.last_hit_who == cand_id
                     && v.world.last_hit_time != 0
                     && now.wrapping_sub(v.world.last_hit_time) < 30_000;
@@ -560,16 +572,22 @@ impl Core {
                     .forced_visible
                     .get(&cand_id)
                     .is_some_and(|&t| now.wrapping_sub(t) < 15_000);
+                if !hit_recent && !forced_recent && dist_sq > max_range_sq {
+                    continue;
+                }
+                if !self.object_alive(&c) {
+                    continue;
+                }
                 if !hit_recent && !forced_recent && !self.can_see(&v, &c) {
                     continue;
                 }
-                viewer_pos.distance_to(c.position())
-            };
-            if self.relation_type(viewer_id, cand_id) == 2 {
-                candidates.push((perceived_dist, cand_ref));
+                drop((v, c));
+                if self.relation_type(viewer_id, cand_id) == 2 {
+                    candidates.push((dist_sq.sqrt(), cand_ref.clone()));
+                }
             }
         }
-        candidates.sort_by(|a, b| a.0.total_cmp(&b.0));
+        candidates.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
         candidates
             .into_iter()
             .map(|(_, cand)| cand)

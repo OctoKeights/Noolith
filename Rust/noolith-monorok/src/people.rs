@@ -27,7 +27,7 @@ use crate::environment::LevelEnvironment;
 use crate::level::draw_settings;
 use crate::materials::DrawSettings;
 use crate::models::{self, AnimatedInstance, Placing, RuntimeModels, bone_transform};
-use crate::physics::{LAYER_SINGLE_PROP, LevelPhysics};
+use crate::physics::{ALL_LOCKED_AXES, KINEMATIC_INV_MASS, LAYER_SINGLE_PROP, LevelPhysics};
 use crate::scripts::Scripts;
 use crate::shell::Shell as AppShell;
 use crate::{log_debug, log_trace, space};
@@ -517,7 +517,7 @@ impl PeopleState {
                     position: place.position + Vec3::Y * y_offset,
                     velocity: Vec3::ZERO,
                     half_extents: shape.half_extents(),
-                    inv_mass: 0.0,
+                    inv_mass: KINEMATIC_INV_MASS,
                     restitution: 0.0,
                     friction: 0.5,
                 },
@@ -525,6 +525,8 @@ impl PeopleState {
             );
             if let Some(b) = physics.jolt.body_mut(handle) {
                 b.layers = CollisionLayers::new(LAYER_SINGLE_PROP, u32::MAX);
+                b.gravity_scale = 0.0;
+                b.locked_axes = ALL_LOCKED_AXES;
                 b.sleeping = true;
             }
             self.flesh_by_body.insert(handle, fl);

@@ -171,12 +171,14 @@ pub fn skin_mesh_section(
 pub struct SkinnedPart {
     pub render_entity: Entity,
     pub instance_mesh_id: u32,
+    pub template_index: usize,
     pub valid_mesh: bool,
     pub gpu_skinned: bool,
     pub bind_positions: Arc<Vec<[f32; 3]>>,
     pub bind_normals: Arc<Vec<[f32; 3]>>,
     pub skin: Option<Arc<Skin>>,
-    pub prev_cols: Arc<Mutex<Vec<[[f32; 4]; 4]>>>,
+    pub prev_cols: Vec<[[f32; 4]; 4]>,
+    pub curr_cols: Vec<[[f32; 4]; 4]>,
 }
 
 /// Hard ceiling on `EngineAssetStore` meshes leaving generous headroom above
@@ -237,40 +239,67 @@ impl SkinnedPart {
         place: Transform,
         ctx: &mut EngineContext,
     ) -> Self {
+        Self::spawn_pooled(
+            template,
+            0,
+            None,
+            skin,
+            material_slot,
+            cast_shadows,
+            visible,
+            place,
+            ctx,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn spawn_pooled(
+        template: &RuntimeMeshAsset,
+        template_index: usize,
+        recycled: Option<(u32, bool)>,
+        skin: Option<Arc<Skin>>,
+        material_slot: u32,
+        cast_shadows: bool,
+        visible: bool,
+        place: Transform,
+        ctx: &mut EngineContext,
+    ) -> Self {
         let bind_positions = Arc::new(template.positions.clone());
         let bind_normals = Arc::new(template.normals.clone());
         let valid_geom = template.positions.len() >= 3
             && template.indices.len() >= 3
             && template.indices.len().is_multiple_of(3);
-        let under_cap = valid_geom && ctx.assets.mesh_count() < MAX_STORE_MESHES;
-        let (instance_mesh_id, gpu_skinned, kept_skin, kept_vis) = if under_cap {
-            let mut mesh_copy = template.clone();
-            mesh_copy.deformable = skin.is_some();
-            let id = ctx.assets.register_mesh(mesh_copy);
-            let stream_ok = if let Some(ref skin_arc) = skin {
-                let v_len = template.positions.len();
-                let uvs = if template.uvs.len() == v_len {
-                    template.uvs.clone()
+        let (instance_mesh_id, gpu_skinned, valid_mesh, kept_skin, kept_vis) =
+            if let Some((recycled_id, recycled_gpu)) = recycled.filter(|_| valid_geom) {
+                (recycled_id, recycled_gpu, true, skin, visible)
+            } else if valid_geom && ctx.assets.mesh_count() < MAX_STORE_MESHES {
+                let mut mesh_copy = template.clone();
+                mesh_copy.deformable = skin.is_some();
+                let id = ctx.assets.register_mesh(mesh_copy);
+                let stream_ok = if let Some(ref skin_arc) = skin {
+                    let v_len = template.positions.len();
+                    let uvs = if template.uvs.len() == v_len {
+                        template.uvs.clone()
+                    } else {
+                        vec![[0.0, 0.0]; v_len]
+                    };
+                    let joints_u32: Vec<[u32; 4]> =
+                        skin_arc.0.iter().map(|j| j.map(u32::from)).collect();
+                    ctx.assets.register_gpu_skin_stream(
+                        id,
+                        template.positions.clone(),
+                        template.normals.clone(),
+                        uvs,
+                        joints_u32,
+                        skin_arc.1.clone(),
+                    )
                 } else {
-                    vec![[0.0, 0.0]; v_len]
+                    false
                 };
-                let joints_u32: Vec<[u32; 4]> =
-                    skin_arc.0.iter().map(|j| j.map(u32::from)).collect();
-                ctx.assets.register_gpu_skin_stream(
-                    id,
-                    template.positions.clone(),
-                    template.normals.clone(),
-                    uvs,
-                    joints_u32,
-                    skin_arc.1.clone(),
-                )
+                (id, stream_ok, true, skin, visible)
             } else {
-                false
+                (0, false, false, None, false)
             };
-            (id, stream_ok, skin, visible)
-        } else {
-            (0, false, None, false)
-        };
         let render_entity = ctx.world.spawn();
         ctx.world
             .transforms
@@ -289,12 +318,14 @@ impl SkinnedPart {
         Self {
             render_entity,
             instance_mesh_id,
-            valid_mesh: under_cap,
+            template_index,
+            valid_mesh,
             gpu_skinned,
             bind_positions,
             bind_normals,
             skin: kept_skin,
-            prev_cols: Arc::new(Mutex::new(Vec::new())),
+            prev_cols: Vec::new(),
+            curr_cols: Vec::new(),
         }
     }
 
@@ -321,26 +352,28 @@ impl SkinnedPart {
 
     /// Streams `palette` to GPU compute skinning (`csSkinVerticesBatch`) when
     /// available, falling back to CPU `skin_mesh_section` otherwise.
-    pub fn apply_palette(&self, palette: &[Mat4], assets: &mut EngineAssetStore) {
+    pub fn apply_palette(&mut self, palette: &[Mat4], assets: &mut EngineAssetStore) {
         let Some(ref skin) = self.skin else {
             return;
         };
         if self.gpu_skinned && !palette.is_empty() {
-            let curr_cols: Vec<[[f32; 4]; 4]> = palette.iter().map(|m| m.cols).collect();
-            if let Ok(mut prev) = self.prev_cols.lock() {
-                if prev.len() != curr_cols.len() {
-                    prev.clone_from(&curr_cols);
-                }
-                if assets.update_gpu_skin_bones(self.instance_mesh_id, &curr_cols, &prev) {
-                    prev.clone_from(&curr_cols);
-                    return;
-                }
+            self.curr_cols.clear();
+            self.curr_cols.extend(palette.iter().map(|m| m.cols));
+            if self.prev_cols.len() != self.curr_cols.len() {
+                self.prev_cols.clone_from(&self.curr_cols);
+            }
+            if assets.update_gpu_skin_bones(self.instance_mesh_id, &self.curr_cols, &self.prev_cols)
+            {
+                self.prev_cols.clone_from(&self.curr_cols);
+                return;
             }
         }
         let (pos, nrm) = skin_mesh_section(&self.bind_positions, &self.bind_normals, skin, palette);
         assets.update_deformable_mesh(self.instance_mesh_id, pos, nrm);
     }
 }
+
+type RecycledMeshBuckets = Arc<Mutex<Vec<Vec<(u32, bool)>>>>;
 
 /// Live animated skeletal instance (`ANoolithAnimatedModel`).
 pub struct AnimatedInstance {
@@ -356,9 +389,12 @@ pub struct AnimatedInstance {
     pub spawned_character: bool,
     pub skinned_once: bool,
     pub skin_accum_s: f32,
+    pose_buf: Vec<Key>,
+    palette_buf: Vec<Mat4>,
     last_skinned_pose: Vec<Key>,
     last_skinned_prefix: Mat4,
     last_skinned_hidden: Vec<usize>,
+    recycle_pool: Option<RecycledMeshBuckets>,
 }
 
 impl AnimatedInstance {
@@ -514,11 +550,11 @@ impl AnimatedInstance {
         local_prefix: &Mat4,
         ctx: &mut EngineContext,
     ) {
-        let pose = self.animator.pose();
+        self.animator.pose_into(&mut self.pose_buf);
         if self.skinned_once
             && self.last_skinned_prefix == *local_prefix
             && self.last_skinned_hidden == self.hidden
-            && poses_nearly_equal(&self.last_skinned_pose, &pose)
+            && poses_nearly_equal(&self.last_skinned_pose, &self.pose_buf)
         {
             if *local_prefix != Mat4::IDENTITY {
                 self.lock_hud_transforms(entity_tf, ctx);
@@ -527,21 +563,35 @@ impl AnimatedInstance {
             }
             return;
         }
-        self.model_bones = evaluate_model_bones(
-            self.animator.skeleton(),
-            &pose,
-            self.hold_root,
-            &self.hidden,
-        );
-        let mut palette = build_skinning_palette(&self.model_bones, &self.inverse_bindposes);
-        let is_hud_prefixed = *local_prefix != Mat4::IDENTITY;
-        if is_hud_prefixed {
-            for mat in &mut palette {
-                *mat = *local_prefix * *mat;
+        self.model_bones.clear();
+        for (index, key) in self.pose_buf.iter().enumerate() {
+            let held = self.hold_root && self.animator.skeleton().parents[index].is_none();
+            let mut local = if held {
+                Transform::IDENTITY
+            } else {
+                bone_transform(key)
+            };
+            if self.hidden.contains(&index) {
+                local.scale = Vec3::ZERO;
             }
+            let model_tf = match self.animator.skeleton().parents[index] {
+                Some(parent) => self.model_bones[parent].mul_transform(&local),
+                None => local,
+            };
+            self.model_bones.push(model_tf);
+        }
+        let is_hud_prefixed = *local_prefix != Mat4::IDENTITY;
+        self.palette_buf.clear();
+        for (bone_tf, inv_bp) in self.model_bones.iter().zip(self.inverse_bindposes.iter()) {
+            let m = bone_tf.to_matrix() * *inv_bp;
+            self.palette_buf.push(if is_hud_prefixed {
+                *local_prefix * m
+            } else {
+                m
+            });
         }
         let tick = ctx.world.tick;
-        for part in &self.parts {
+        for part in &mut self.parts {
             if !part.valid_mesh {
                 continue;
             }
@@ -579,18 +629,26 @@ impl AnimatedInstance {
             {
                 r.visible = true;
             }
-            part.apply_palette(&palette, &mut ctx.assets);
+            part.apply_palette(&self.palette_buf, &mut ctx.assets);
         }
-        self.last_skinned_pose = pose;
+        self.last_skinned_pose.clone_from(&self.pose_buf);
         self.last_skinned_prefix = *local_prefix;
         self.last_skinned_hidden.clone_from(&self.hidden);
         self.skinned_once = true;
     }
 
     pub fn despawn(self, ctx: &mut EngineContext) {
+        let mut pool_guard = self.recycle_pool.as_ref().and_then(|p| p.lock().ok());
         for part in self.parts {
+            if part.valid_mesh
+                && let Some(ref mut buckets) = pool_guard
+                && let Some(bucket) = buckets.get_mut(part.template_index)
+            {
+                bucket.push((part.instance_mesh_id, part.gpu_skinned));
+            }
             ctx.world.despawn(part.render_entity);
         }
+        drop(pool_guard);
         ctx.world.despawn(self.root_entity);
     }
 }
@@ -655,9 +713,12 @@ pub fn spawn_scene_animated(
         spawned_character: !placed.prop,
         skinned_once: false,
         skin_accum_s: (root_entity.index % 7) as f32 * 0.014,
+        pose_buf: Vec::new(),
+        palette_buf: Vec::new(),
         last_skinned_pose: Vec::new(),
         last_skinned_prefix: Mat4::IDENTITY,
         last_skinned_hidden: Vec::new(),
+        recycle_pool: None,
     };
     inst.refresh_pose_at(&placed.transform, ctx);
     inst
@@ -685,6 +746,7 @@ pub struct RuntimeModel {
     pub inverse_bindposes: Arc<Vec<Mat4>>,
     cached_materials: Mutex<CachedModelMaterials>,
     cached_static_meshes: Mutex<Option<Vec<u32>>>,
+    recycled_meshes: RecycledMeshBuckets,
 }
 
 impl RuntimeModel {
@@ -819,21 +881,21 @@ impl RuntimeModels {
         false
     }
 
-    /// Uploads finished worker-thread model loads into `ctx.assets` once all
-    /// currently in-flight reads settle so waves coalesce into a single GPU
-    /// `topology_generation` update.
+    /// Uploads any finished worker-thread model loads into `ctx.assets` without
+    /// head-of-line blocking behind slower reads still in flight.
     pub fn finish_reading(&mut self, ctx: &mut EngineContext) {
         if self.reading.is_empty() {
             return;
         }
-        if self
+        let mut ready_keys: Vec<String> = self
             .reading
-            .values()
-            .any(|r| r.slot.lock().ok().is_none_or(|g| g.is_none()))
-        {
+            .iter()
+            .filter(|(_, r)| r.slot.lock().ok().is_some_and(|g| g.is_some()))
+            .map(|(k, _)| k.clone())
+            .collect();
+        if ready_keys.is_empty() {
             return;
         }
-        let mut ready_keys: Vec<String> = self.reading.keys().cloned().collect();
         ready_keys.sort();
         for key in ready_keys {
             let Some(reading) = self.reading.remove(&key) else {
@@ -954,6 +1016,7 @@ fn upload_loaded_model(
         .map(|s| s.map(Arc::new))
         .collect();
     let inv_bp = Arc::new(inverse_bindposes(&loaded.model.skeleton));
+    let mesh_len = loaded.meshes.len();
     Some(Arc::new(RuntimeModel {
         scene: loaded.model,
         template_meshes: loaded.meshes,
@@ -963,6 +1026,7 @@ fn upload_loaded_model(
         inverse_bindposes: inv_bp,
         cached_materials: Mutex::new(None),
         cached_static_meshes: Mutex::new(None),
+        recycled_meshes: Arc::new(Mutex::new(vec![Vec::new(); mesh_len])),
     }))
 }
 
@@ -989,9 +1053,16 @@ pub fn spawn_runtime(
         let Some(&(mat_slot, look_shadows)) = mat_slots.get(l_idx) else {
             continue;
         };
+        let recycled = model
+            .recycled_meshes
+            .lock()
+            .ok()
+            .and_then(|mut buckets| buckets.get_mut(m_idx)?.pop());
         let skin = model.mesh_skins.get(m_idx).cloned().flatten();
-        parts.push(SkinnedPart::spawn(
+        parts.push(SkinnedPart::spawn_pooled(
             template,
+            m_idx,
+            recycled,
             skin,
             mat_slot,
             placing.shadows && look_shadows,
@@ -1014,9 +1085,12 @@ pub fn spawn_runtime(
         spawned_character: false,
         skinned_once: false,
         skin_accum_s: (root_entity.index % 7) as f32 * 0.014,
+        pose_buf: Vec::new(),
+        palette_buf: Vec::new(),
         last_skinned_pose: Vec::new(),
         last_skinned_prefix: Mat4::IDENTITY,
         last_skinned_hidden: Vec::new(),
+        recycle_pool: Some(Arc::clone(&model.recycled_meshes)),
     };
     inst.refresh_pose_at(&placing.place, ctx);
     inst
@@ -1087,7 +1161,7 @@ mod tests {
             deformable: true,
         };
         let skin: Skin = (vec![[0, 0, 0, 0]; 3], vec![[1.0, 0.0, 0.0, 0.0]; 3]);
-        let part = SkinnedPart::spawn(
+        let mut part = SkinnedPart::spawn(
             &template,
             Some(Arc::new(skin)),
             0,

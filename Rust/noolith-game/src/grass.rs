@@ -77,16 +77,28 @@ pub struct GrassChanges {
 /// (radians) and scaled.
 pub type GrassInstance = DetailInstance;
 
+/// Fast precomputed `(sin, cos, scale)` variant of [`place`] avoiding per-vertex trig.
+#[inline]
+pub fn place_precomputed(
+    sin: f32,
+    cos: f32,
+    scale: f32,
+    position: [f32; 3],
+    point: [f32; 3],
+) -> [f32; 3] {
+    let [x, y, z] = point.map(|k| k * scale);
+    [
+        x * cos - y * sin + position[0],
+        x * sin + y * cos + position[1],
+        z + position[2],
+    ]
+}
+
 /// Where a point of a detail object goes for an instance, as Unreal's
 /// FTransform of the yaw, the scale and the position.
 pub fn place(instance: &GrassInstance, point: [f32; 3]) -> [f32; 3] {
     let (sin, cos) = instance.yaw.sin_cos();
-    let [x, y, z] = point.map(|k| k * instance.scale);
-    [
-        x * cos - y * sin + instance.position[0],
-        x * sin + y * cos + instance.position[1],
-        z + instance.position[2],
-    ]
+    place_precomputed(sin, cos, instance.scale, instance.position, point)
 }
 
 /// A level's detail objects and the blocks of them made.
@@ -125,6 +137,11 @@ impl Grass {
 
     pub fn objects(&self) -> &[DetailObject] {
         self.details.objects()
+    }
+
+    #[must_use]
+    pub fn details_clone(&self) -> DetailData {
+        self.details.clone()
     }
 
     /// A detail object's texture: the level's own if it has it
@@ -242,9 +259,9 @@ impl Grass {
         let density = density.clamp(0.1, 2.0);
         let mut ground = |x: f32, y: f32, top: f32, bottom: f32| {
             surfaces
-                .find_surface([x, y, top], 0.0, top - bottom, Skip::Passable)
-                .filter(|hit| !hit.liquid)
-                .map(|hit| hit.ground_z)
+                .find_ground_height([x, y, top], 0.0, top - bottom, Skip::Passable)
+                .filter(|&(_, liquid)| !liquid)
+                .map(|(ground_z, _)| ground_z)
         };
         let mut instances = Vec::new();
         for sy in 0..BLOCK_SLOTS {

@@ -65,15 +65,15 @@ fn cp1251_char(byte: u8) -> char {
 
 /// Returns the Windows-1251 byte of a code point, or '?' if the code page lacks
 /// it.
-fn cp1251_byte(code: u32) -> u8 {
+pub(crate) fn cp1251_byte(code: u32) -> u8 {
     match code {
-        0x00..=0x7F => u8::try_from(code).ok(),
-        0x0410..=0x044F => u8::try_from(code - 0x0410).ok().map(|offset| 0xC0 + offset),
+        0x00..=0x7F => code as u8,
+        0x0410..=0x044F => 0xC0 + (code - 0x0410) as u8,
         _ => (0x80..=0xBF)
             .zip(CP1251_HIGH)
-            .find_map(|(byte, high)| (u32::from(high) == code).then_some(byte)),
+            .find_map(|(byte, high)| (u32::from(high) == code).then_some(byte))
+            .unwrap_or(b'?'),
     }
-    .unwrap_or(b'?')
 }
 
 /// Converts Windows-1251 (the original games' encoding) to Unicode. The port of
@@ -85,7 +85,7 @@ pub fn cp1251_to_utf8(bytes: &[u8]) -> String {
 
 /// How many continuation bytes follow a UTF-8 lead byte, or `None` if the byte
 /// can't start a character.
-fn continuation_count(lead: u8) -> Option<usize> {
+pub(crate) fn continuation_count(lead: u8) -> Option<usize> {
     match lead {
         0x00..=0x7F => Some(0),
         0xC0..=0xDF => Some(1),

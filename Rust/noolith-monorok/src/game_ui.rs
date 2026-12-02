@@ -10,7 +10,7 @@ use std::rc::Rc;
 
 use monorok::EngineContext;
 use monorok::core::{Vec2, Vec3, Vec4};
-use monorok::input::{InputEvent, KeyCode, MouseButton};
+use monorok::input::{InputEvent, MouseButton};
 use monorok::ui::Sprite;
 use noolith_data::game::combat::Difficulty;
 use noolith_data::saved_game::{SavedGame, last_saved_game, saved_game_extension};
@@ -28,7 +28,7 @@ use noolith_script::player::PlayerGame;
 
 use crate::environment::LevelEnvironment;
 use crate::game::{GameSession, StartWeapon};
-use crate::keys;
+use crate::keys::{self, KeySet, MouseSet};
 use crate::people::PeopleState;
 use crate::player::LevelPlayer;
 use crate::scripts::Scripts;
@@ -69,9 +69,9 @@ pub enum GameUiTransition {
 }
 
 /// Maximum number of `1024x1024` UI sprite/font sheets placed into Monorok's
-/// dedicated high-resolution `gUiHiResAtlas` (`64` tiles total), falling back
-/// cleanly to `gPbrAtlas` beyond this cap.
-const MAX_HIRES_UI_TEXTURES: usize = 62;
+/// dedicated high-resolution `16,384x16,384` sparse `gUiHiResAtlas` (`256` tiles
+/// total), falling back cleanly to `gPbrAtlas` beyond this cap.
+const MAX_HIRES_UI_TEXTURES: usize = 250;
 
 /// Maximum aspect ratio (`16:9`) for X-Ray's `*_16.xml` widescreen UI layouts
 /// so ultrawide (`21:9`, `32:9`) monitors never horizontally stretch HUD icons,
@@ -153,11 +153,13 @@ pub struct UiTextureCache {
     game_dir: Option<PathBuf>,
     white_id: Option<u32>,
     entries: HashMap<String, Option<CachedUiTexture>>,
+    raw_keys: HashMap<String, String>,
 }
 
 impl UiTextureCache {
     pub fn clear(&mut self) {
         self.entries.clear();
+        self.raw_keys.clear();
     }
 
     pub fn set_game_dir(&mut self, dir: Option<&Path>) {
@@ -166,6 +168,7 @@ impl UiTextureCache {
         }
         self.game_dir = dir.map(Path::to_path_buf);
         self.entries.clear();
+        self.raw_keys.clear();
     }
 
     /// Pre-registers `$white` and core HUD, font, inventory, PDA, and dialog
@@ -215,7 +218,7 @@ impl UiTextureCache {
             })
             .collect();
         names.sort();
-        let budget = 54usize.saturating_sub(ctx.assets.ui_texture_count());
+        let budget = 240usize.saturating_sub(ctx.assets.ui_texture_count());
         let to_warm: Vec<String> = names
             .into_iter()
             .map(|(_, key)| key)
@@ -256,22 +259,27 @@ impl UiTextureCache {
         if name.is_empty() || name == "$white" {
             return Some(self.ensure_white(ctx));
         }
-        let norm = lower(&name.replace('\\', "/"));
-        let key = norm.trim_start_matches('/');
+        if !self.raw_keys.contains_key(name) {
+            let norm = lower(&name.replace('\\', "/"));
+            let trimmed = norm.trim_start_matches('/').to_owned();
+            self.raw_keys.insert(name.to_owned(), trimmed);
+        }
+        let key = self.raw_keys.get(name)?;
         if key.is_empty() {
             return Some(self.ensure_white(ctx));
         }
-        if !self.entries.contains_key(key) {
+        if !self.entries.contains_key(key.as_str()) {
             let loaded = self
                 .game_dir
                 .as_deref()
                 .and_then(|dir| load_ui_texture(dir, key, now_secs, ctx));
-            self.entries.insert(key.to_owned(), loaded);
+            self.entries.insert(key.clone(), loaded);
         }
-        let entry = self.entries.get_mut(key)?.as_mut()?;
+        let entry = self.entries.get_mut(key.as_str())?.as_mut()?;
         if let Some(ref mut vid) = entry.video
-            && updated_videos.insert(key.to_owned())
+            && !updated_videos.contains(key.as_str())
         {
+            updated_videos.insert(key.clone());
             if now_secs - vid.shown_secs > 0.5 {
                 vid.start_secs += now_secs - vid.shown_secs;
             }
@@ -601,8 +609,9 @@ pub struct GameUiManager {
     pub textures: UiTextureCache,
     pub queued_commands: Vec<UiCommand>,
     held_keys: BTreeSet<i32>,
-    prev_mouse: BTreeSet<MouseButton>,
-    prev_keys: BTreeSet<KeyCode>,
+    prev_mouse: MouseSet,
+    prev_keys: KeySet,
+    updated_videos: HashSet<String>,
     music: MenuMusic,
     music_end_secs: Option<f64>,
     death: DeathMenuTimer,
@@ -796,15 +805,8 @@ impl GameUiManager {
         let dialog_open = in_playing && !menu_active && PlayerGame::is_game_dialog_open(core);
         let captures_input = menu_active || dialog_open;
 
-        let cur_mouse: BTreeSet<MouseButton> = keys::ALL_MOUSE_BUTTONS
-            .into_iter()
-            .filter(|&b| ctx.is_mouse_down(b))
-            .collect();
-        let cur_keys: BTreeSet<KeyCode> = keys::ALL_KEY_CODES
-            .iter()
-            .copied()
-            .filter(|&k| ctx.is_key_down(k))
-            .collect();
+        let cur_mouse = MouseSet::poll(ctx);
+        let cur_keys = KeySet::poll(ctx);
 
         if !game_menu_open && !console_open && !unattended {
             let (cx, cy) = ctx.cursor_position_px();
@@ -819,21 +821,21 @@ impl GameUiManager {
                     (MouseButton::Right, 1),
                     (MouseButton::Middle, 2),
                 ] {
-                    if cur_mouse.contains(&btn) && !self.prev_mouse.contains(&btn) {
+                    if cur_mouse.contains(btn) && !self.prev_mouse.contains(btn) {
                         core.ui_mouse_move(ux, uy);
                         core.ui_mouse_button(code, true);
                     }
-                    if !cur_mouse.contains(&btn) && self.prev_mouse.contains(&btn) {
+                    if !cur_mouse.contains(btn) && self.prev_mouse.contains(btn) {
                         core.ui_mouse_move(ux, uy);
                         core.ui_mouse_button(code, false);
                     }
                 }
                 for btn in [MouseButton::Back, MouseButton::Forward] {
                     let dik = keys::dik_of_button(btn);
-                    if cur_mouse.contains(&btn) && !self.prev_mouse.contains(&btn) && dik != 0 {
+                    if cur_mouse.contains(btn) && !self.prev_mouse.contains(btn) && dik != 0 {
                         core.ui_key(dik, true);
                     }
-                    if !cur_mouse.contains(&btn) && self.prev_mouse.contains(&btn) && dik != 0 {
+                    if !cur_mouse.contains(btn) && self.prev_mouse.contains(btn) && dik != 0 {
                         core.ui_key(dik, false);
                     }
                 }
@@ -841,14 +843,14 @@ impl GameUiManager {
                 if wheel.abs() > 1e-3 {
                     core.ui_mouse_wheel(wheel);
                 }
-                for &k in cur_keys.difference(&self.prev_keys) {
+                for k in cur_keys.difference(self.prev_keys) {
                     let dik = keys::dik_of_key(k);
                     if dik != 0 {
                         self.held_keys.insert(dik);
                         core.ui_key(dik, true);
                     }
                 }
-                for &k in self.prev_keys.difference(&cur_keys) {
+                for k in self.prev_keys.difference(cur_keys) {
                     let dik = keys::dik_of_key(k);
                     if dik != 0 {
                         self.held_keys.remove(&dik);
@@ -858,7 +860,7 @@ impl GameUiManager {
                 for ev in events {
                     match *ev {
                         InputEvent::KeyPressed(k)
-                            if !cur_keys.contains(&k) && !self.prev_keys.contains(&k) =>
+                            if !cur_keys.contains(k) && !self.prev_keys.contains(k) =>
                         {
                             let dik = keys::dik_of_key(k);
                             if dik != 0 {
@@ -879,7 +881,7 @@ impl GameUiManager {
             } else {
                 self.held_keys.clear();
                 if core.has_active_tutorial() {
-                    for &k in cur_keys.difference(&self.prev_keys) {
+                    for k in cur_keys.difference(self.prev_keys) {
                         let dik = keys::dik_of_key(k);
                         if dik != 0 {
                             core.tutorial_key(dik);
@@ -887,8 +889,8 @@ impl GameUiManager {
                     }
                     for ev in events {
                         if let InputEvent::KeyPressed(k) = *ev
-                            && !cur_keys.contains(&k)
-                            && !self.prev_keys.contains(&k)
+                            && !cur_keys.contains(k)
+                            && !self.prev_keys.contains(k)
                         {
                             let dik = keys::dik_of_key(k);
                             if dik != 0 {
@@ -935,11 +937,10 @@ impl GameUiManager {
             .filter(|v| !v.is_empty());
         if core.has_ui_context() {
             let ui_ctx = core.ui_context();
-            let quads = ui_ctx.borrow().draw.quads.clone();
-            drop(ui_ctx);
+            let ui_borrow = ui_ctx.borrow();
             let centered_panel = captures_input || tutorial_video.is_some();
             self.emit_quads(
-                &quads,
+                &ui_borrow.draw.quads,
                 now_secs,
                 tutorial_video.as_deref(),
                 viewport,
@@ -968,12 +969,11 @@ impl GameUiManager {
         menu_active: bool,
         ctx: &mut EngineContext,
     ) {
-        let mut updated_videos = HashSet::new();
-        let mut sprites = Vec::with_capacity(quads.len() + 2);
+        self.updated_videos.clear();
         let (ui_x, ui_w, vh) = ui_canvas_metrics(viewport);
         if menu_active && ui_x > 1.0 {
             for (bx, bw, z) in [(0.0, ui_x + 1.0, 0i32), (ui_x + ui_w - 1.0, ui_x + 1.0, 1)] {
-                sprites.push(Sprite {
+                ctx.sprite_batcher.push(Sprite {
                     position: Vec2::new(bx, 0.0),
                     size: Vec2::new(bw, vh),
                     uv_min: Vec2::ZERO,
@@ -986,29 +986,40 @@ impl GameUiManager {
                 });
             }
         }
+        // `SpriteBatcher` sorts by `(layer, atlas_texture_id, z_order)`. Coalesce
+        // consecutive quads sharing the same `(atlas_texture_id, additive, circular_clip)`
+        // into one `layer` (ordered by `z_order = idx`) so multi-glyph text blocks and
+        // icon grids batch together while preserving exact painter's order across texture
+        // transitions!
+        let mut cur_layer: i16 = 99;
+        let mut last_batch_key: Option<(u32, bool, bool)> = None;
         for (idx, quad) in quads.iter().enumerate() {
             let Some((tex_id, tex_size)) = self.textures.resolve(
                 &quad.texture,
                 now_secs,
                 tutorial_video,
-                &mut updated_videos,
+                &mut self.updated_videos,
                 ctx,
             ) else {
                 continue;
             };
-            // `SpriteBatcher` sorts by `(layer, atlas_texture_id, z_order)`, so encode
-            // painter's draw index directly into `layer` to preserve exact X-Ray UI order
-            // across `.ogm` videos, HUD bezels, and text glyphs.
-            let layer = 100i16.saturating_add((idx.min(30_000)) as i16);
-            let z = (idx.min(i16::MAX as usize)) as i16;
-            if let Some(sp) =
-                quad_to_sprite_aligned(quad, tex_id, tex_size, viewport, centered_panel, layer, z)
-            {
-                sprites.push(sp);
+            let batch_key = (tex_id, quad.additive, quad.circular_clip);
+            if last_batch_key != Some(batch_key) {
+                cur_layer = cur_layer.saturating_add(1).min(30_100);
+                last_batch_key = Some(batch_key);
             }
-        }
-        for sp in sprites {
-            ctx.sprite_batcher.push(sp);
+            let z = (idx.min(i16::MAX as usize)) as i16;
+            if let Some(sp) = quad_to_sprite_aligned(
+                quad,
+                tex_id,
+                tex_size,
+                viewport,
+                centered_panel,
+                cur_layer,
+                z,
+            ) {
+                ctx.sprite_batcher.push(sp);
+            }
         }
     }
 

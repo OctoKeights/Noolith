@@ -278,11 +278,27 @@ impl Ini {
         self.override_names = override_names;
     }
 
-    /// Where the section with this name (in any case) is, or would go.
+    /// Where the section with this name (in any case) is, or would go (`0` heap allocations for ASCII).
     fn position(&self, section: &str) -> Result<usize, usize> {
-        let key = lower(section);
-        self.sections
-            .binary_search_by(|have| have.name.as_str().cmp(key.as_str()))
+        if section.is_ascii() {
+            self.sections.binary_search_by(|have| {
+                have.name
+                    .bytes()
+                    .map(|b| b.to_ascii_lowercase())
+                    .cmp(section.bytes().map(|b| b.to_ascii_lowercase()))
+            })
+        } else {
+            let key = lower(section);
+            self.sections
+                .binary_search_by(|have| have.name.as_str().cmp(key.as_str()))
+        }
+    }
+
+    /// Single-pass section + line lookup distinguishing missing section (`Err(false)`) vs missing line (`Err(true)`).
+    pub fn try_read_str(&self, section: &str, line: &str) -> Result<Option<&str>, bool> {
+        let sec = self.find_section(section).ok_or(false)?;
+        let item = sec.find(line).ok_or(true)?;
+        Ok(item.has_value.then_some(item.value.as_str()))
     }
 
     /// Returns the section with this name, in any case, or `None`.

@@ -12,11 +12,11 @@ use std::path::Path;
 use std::sync::Arc;
 
 use monorok::EngineContext;
-use monorok::core::{Mat4, Quat, Vec3};
+use monorok::core::{JobPool, Mat4, Quat, Vec3};
 use monorok::ecs::{Entity, Renderable, Transform};
 use monorok::physics::{
-    BodyHandle, ColliderShape, CollisionEvent, CollisionLayers, CompoundSubShape, JointConstraint,
-    JoltWorld, RayHit, RigidBodyDesc, SpatialQueryFilter,
+    Aabb, BodyHandle, ColliderShape, CollisionEvent, CollisionLayers, CompoundSubShape,
+    JointConstraint, JoltWorld, LockedAxes, RayHit, RigidBodyDesc, SpatialQueryFilter,
 };
 use noolith_data::game::combat::{Hit, HitType};
 use noolith_data::game_materials::GameMaterialLibrary;
@@ -41,6 +41,13 @@ use crate::space;
 pub const LAYER_WORLD: u32 = 1 << 0;
 /// Collision layer bit for standalone single-body dynamic props and items.
 pub const LAYER_SINGLE_PROP: u32 = 1 << 1;
+
+/// Tiny non-zero inverse mass keeping kinematic capsules, scripted doors, and
+/// parked bodies inside `moving_broadphase` so updating them never dirties or
+/// rebuilds the static `TriMesh` `non_moving_broadphase`.
+pub const KINEMATIC_INV_MASS: f32 = 1e-6;
+pub const ALL_LOCKED_AXES: LockedAxes =
+    LockedAxes(LockedAxes::TRANSLATION_LOCKED.0 | LockedAxes::ROTATION_LOCKED.0);
 
 /// Packs a [`BodyHandle`] (`GenerationId`) losslessly into a `u64`.
 #[must_use]
@@ -259,6 +266,7 @@ pub struct LevelPhysics {
     next_shell_group: usize,
     script_sync_accum_s: f32,
     has_active_script_motion: bool,
+    events_scratch: Vec<CollisionEvent>,
     pub sound_events: Vec<PhysicsSoundEvent>,
     pub particle_events: Vec<PhysicsParticleEvent>,
     pub wallmark_events: Vec<PhysicsWallmarkEvent>,
@@ -276,6 +284,7 @@ impl LevelPhysics {
         let mut jolt = JoltWorld::new();
         jolt.solver_iterations = 8;
         jolt.position_iterations = 3;
+        jolt.compute_state_hash = false;
         Self {
             jolt,
             material_library,
@@ -296,6 +305,7 @@ impl LevelPhysics {
             next_shell_group: 0,
             script_sync_accum_s: 0.0,
             has_active_script_motion: true,
+            events_scratch: Vec::new(),
             sound_events: Vec::new(),
             particle_events: Vec::new(),
             wallmark_events: Vec::new(),
@@ -331,20 +341,27 @@ impl LevelPhysics {
     #[must_use]
     pub fn bodies_within_radius(&self, center: Vec3, radius: f32) -> Vec<(BodyHandle, Vec3, bool)> {
         let r_sq = radius * radius;
-        self.body_materials
-            .keys()
-            .filter_map(|&h| {
-                let b = self.jolt.body(h)?;
-                if b.layers.memberships == 0 {
-                    return None;
+        let query = Aabb {
+            min: center - Vec3::splat(radius),
+            max: center + Vec3::splat(radius),
+        };
+        let mut out = Vec::new();
+        self.jolt
+            .visit_aabb_intersections(query, SpatialQueryFilter::DEFAULT, |h| {
+                if !self.body_materials.contains_key(&h) {
+                    return;
                 }
-                ((b.position - center).length_sq() <= r_sq).then_some((
-                    h,
-                    b.position,
-                    b.inv_mass > 0.0,
-                ))
-            })
-            .collect()
+                let Some(b) = self.jolt.body(h) else {
+                    return;
+                };
+                if b.layers.memberships == 0 {
+                    return;
+                }
+                if (b.position - center).length_sq() <= r_sq {
+                    out.push((h, b.position, b.inv_mass > KINEMATIC_INV_MASS * 2.0));
+                }
+            });
+        out
     }
 
     /// Hides and disables collision on all bodies & visuals belonging to a
@@ -367,9 +384,12 @@ impl LevelPhysics {
     }
 
     fn disable_body(&mut self, handle: BodyHandle) {
+        let was_moving = self.jolt.body(handle).is_some_and(|b| b.inv_mass > 0.0);
         if let Some(b) = self.jolt.body_mut(handle) {
             b.layers = CollisionLayers::new(0, 0);
-            b.inv_mass = 0.0;
+            b.inv_mass = if was_moving { KINEMATIC_INV_MASS } else { 0.0 };
+            b.gravity_scale = 0.0;
+            b.locked_axes = ALL_LOCKED_AXES;
             b.velocity = Vec3::ZERO;
             b.angular_velocity = Vec3::ZERO;
             b.sleeping = true;
@@ -1536,26 +1556,30 @@ impl LevelPhysics {
         }
     }
 
-    /// Steps Jolt 6-DOF simulation by `fixed_dt`, evaluates `gamemtl.xr` impact
-    /// effects on newly started contacts, checks breakable joint thresholds,
-    /// and expires temporary debris.
-    pub fn step_fixed(&mut self, fixed_dt: f32, elapsed_s: f64) {
-        let _telemetry = self.jolt.step_deterministic(fixed_dt);
+    /// Steps Jolt 6-DOF simulation by `fixed_dt` across `job_pool`, evaluates
+    /// `gamemtl.xr` impact effects on newly started contacts, checks breakable
+    /// joint thresholds, and expires temporary debris.
+    pub fn step_fixed(&mut self, job_pool: &JobPool, fixed_dt: f32, elapsed_s: f64) {
+        let _telemetry = self.jolt.step_deterministic_parallel(job_pool, fixed_dt);
 
         // 1. Contact impact sounds / particles / wallmarks.
         if let Some(ref lib) = self.material_library {
-            let events: Vec<CollisionEvent> = self.jolt.collision_events().to_vec();
-            for ev in events {
-                let CollisionEvent::Started(ha, hb) = ev else {
+            self.events_scratch.clear();
+            self.events_scratch
+                .extend_from_slice(self.jolt.collision_events());
+            for idx in 0..self.events_scratch.len() {
+                let CollisionEvent::Started(ha, hb) = self.events_scratch[idx] else {
                     continue;
                 };
                 let (Some(ba), Some(bb)) = (self.jolt.body(ha), self.jolt.body(hb)) else {
                     continue;
                 };
-                if ba.inv_mass == 0.0 && bb.inv_mass == 0.0 {
+                let dyn_a = ba.inv_mass > KINEMATIC_INV_MASS * 2.0;
+                let dyn_b = bb.inv_mass > KINEMATIC_INV_MASS * 2.0;
+                if !dyn_a && !dyn_b {
                     continue;
                 }
-                let dyn_handle = if ba.inv_mass > 0.0 { ha } else { hb };
+                let dyn_handle = if dyn_a { ha } else { hb };
                 if self
                     .impact_cooldown
                     .get(&dyn_handle)
@@ -1568,9 +1592,9 @@ impl LevelPhysics {
                 let mtl_b = self.material_of_body(hb);
                 if let Some(impact) = collision_impact(lib, mtl_a, mtl_b, rel_speed) {
                     self.impact_cooldown.insert(dyn_handle, elapsed_s + 0.14);
-                    let pt = if ba.inv_mass > 0.0 && bb.inv_mass > 0.0 {
+                    let pt = if dyn_a && dyn_b {
                         (ba.position + bb.position) * 0.5
-                    } else if ba.inv_mass > 0.0 {
+                    } else if dyn_a {
                         ba.position
                     } else {
                         bb.position
@@ -1777,12 +1801,15 @@ impl LevelPhysics {
                 let next_pos = space::from_xray_position(sync.position);
                 let mut changed = false;
                 if let Some(b) = self.jolt.body_mut(rb_handle)
-                    && ((b.position - next_pos).length_sq() > 1e-6 || b.inv_mass > 0.0)
+                    && ((b.position - next_pos).length_sq() > 1e-6
+                        || b.inv_mass > KINEMATIC_INV_MASS * 2.0)
                 {
-                    b.inv_mass = 0.0;
+                    b.inv_mass = KINEMATIC_INV_MASS;
+                    b.gravity_scale = 0.0;
+                    b.locked_axes = ALL_LOCKED_AXES;
                     b.velocity = Vec3::ZERO;
                     b.angular_velocity = Vec3::ZERO;
-                    b.sleeping = false;
+                    b.sleeping = true;
                     b.position = next_pos;
                     changed = true;
                 }
@@ -1845,12 +1872,14 @@ impl LevelPhysics {
                 if let Some(b) = self.jolt.body_mut(leaf.body)
                     && ((b.position - target_tf.position).length_sq() > 1e-6
                         || b.orientation.dot(target_tf.rotation).abs() < 0.999_99
-                        || b.inv_mass > 0.0)
+                        || b.inv_mass > KINEMATIC_INV_MASS * 2.0)
                 {
-                    b.inv_mass = 0.0;
+                    b.inv_mass = KINEMATIC_INV_MASS;
+                    b.gravity_scale = 0.0;
+                    b.locked_axes = ALL_LOCKED_AXES;
                     b.velocity = Vec3::ZERO;
                     b.angular_velocity = Vec3::ZERO;
-                    b.sleeping = false;
+                    b.sleeping = true;
                     b.position = target_tf.position;
                     b.orientation = target_tf.rotation;
                     b.prev_orientation = target_tf.rotation;
@@ -1900,10 +1929,12 @@ impl LevelPhysics {
                         let target_tf =
                             root_tf.mul_transform(&bone_transform(&world_pose[bone_idx]));
                         if let Some(b) = self.jolt.body_mut(body_h) {
-                            b.inv_mass = 0.0;
+                            b.inv_mass = KINEMATIC_INV_MASS;
+                            b.gravity_scale = 0.0;
+                            b.locked_axes = ALL_LOCKED_AXES;
                             b.velocity = Vec3::ZERO;
                             b.angular_velocity = Vec3::ZERO;
-                            b.sleeping = false;
+                            b.sleeping = true;
                             b.position = target_tf.position;
                             b.orientation = target_tf.rotation;
                             b.prev_orientation = target_tf.rotation;
@@ -2040,14 +2071,19 @@ impl LevelPhysics {
                 None
             };
 
-            for part in &sk.parts {
+            for part in &mut sk.parts {
                 ctx.world
                     .transforms
                     .insert_tracked(part.render_entity, first_tf, tick);
-                if let Some(r) = ctx
+                if ctx
                     .world
                     .renderables
-                    .get_mut_tracked(part.render_entity, tick)
+                    .get(part.render_entity)
+                    .is_some_and(|r| r.visible != props_visible)
+                    && let Some(r) = ctx
+                        .world
+                        .renderables
+                        .get_mut_tracked(part.render_entity, tick)
                 {
                     r.visible = props_visible;
                 }

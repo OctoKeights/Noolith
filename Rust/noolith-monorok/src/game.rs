@@ -6,18 +6,17 @@
 //! Port of `UNoolithGameUiSubsystem::UpdateActor` (`NoolithGameUi.cpp` on
 //! `unreal-last`) and `game.rs` (on `bevy-last`).
 
-use std::collections::BTreeSet;
 use std::path::Path;
 use std::rc::Rc;
 
 use monorok::EngineContext;
-use monorok::input::{InputEvent, KeyCode, MouseButton};
+use monorok::input::InputEvent;
 use noolith_data::occlusion::SomMesh;
 use noolith_game::game_ui::UiCommand;
 use noolith_game::player as rules;
 use noolith_script::player::{ActorMotion, PlayerGame, ShooterMotion, WeaponFrameOut};
 
-use crate::keys;
+use crate::keys::{self, KeySet, MouseSet};
 use crate::player::LevelPlayer;
 use crate::scripts::Scripts;
 use crate::shell::Shell;
@@ -40,8 +39,8 @@ pub struct GameSession {
     pub player: Rc<PlayerGame>,
     pub weapon_frame: WeaponFrameOut,
     pub start_weapon: StartWeapon,
-    prev_keys_down: BTreeSet<KeyCode>,
-    prev_mouse_down: BTreeSet<MouseButton>,
+    prev_keys_down: KeySet,
+    prev_mouse_down: MouseSet,
     was_blocked: bool,
 }
 
@@ -59,8 +58,8 @@ impl GameSession {
             player,
             weapon_frame: WeaponFrameOut::default(),
             start_weapon,
-            prev_keys_down: BTreeSet::new(),
-            prev_mouse_down: BTreeSet::new(),
+            prev_keys_down: KeySet::default(),
+            prev_mouse_down: MouseSet::default(),
             was_blocked: false,
         }
     }
@@ -154,15 +153,8 @@ impl GameSession {
         ctx: &EngineContext,
     ) -> Option<String> {
         let core = scripts.map(|s| s.engine.core());
-        let cur_keys: BTreeSet<KeyCode> = keys::ALL_KEY_CODES
-            .iter()
-            .copied()
-            .filter(|&k| ctx.is_key_down(k))
-            .collect();
-        let cur_mouse: BTreeSet<MouseButton> = keys::ALL_MOUSE_BUTTONS
-            .into_iter()
-            .filter(|&b| ctx.is_mouse_down(b))
-            .collect();
+        let cur_keys = KeySet::poll(ctx);
+        let cur_mouse = MouseSet::poll(ctx);
 
         let blocked =
             menu_open || console_open || ui_captures || paused || unattended || !input_enabled;
@@ -186,13 +178,13 @@ impl GameSession {
         self.was_blocked = false;
 
         // 1. Releases first (trigger & zoom).
-        for &k in self.prev_keys_down.difference(&cur_keys) {
+        for k in self.prev_keys_down.difference(cur_keys) {
             let dik = keys::dik_of_key(k);
             if dik != 0 {
                 self.player.game_key(core, dik, false);
             }
         }
-        for &b in self.prev_mouse_down.difference(&cur_mouse) {
+        for b in self.prev_mouse_down.difference(cur_mouse) {
             let dik = keys::dik_of_button(b);
             if dik != 0 {
                 self.player.game_key(core, dik, false);
@@ -204,13 +196,13 @@ impl GameSession {
         // 2. Presses from physical `KeyCode` + `MouseButton` (plus synthetic `InputEvent`
         //    presses injected in headless tests where `ctx.is_key_down` is false).
         let mut pressed_diks: Vec<(i32, bool)> = Vec::new();
-        for &k in cur_keys.difference(&self.prev_keys_down) {
+        for k in cur_keys.difference(self.prev_keys_down) {
             let dik = keys::dik_of_key(k);
             if dik != 0 {
                 pressed_diks.push((dik, false));
             }
         }
-        for &b in cur_mouse.difference(&self.prev_mouse_down) {
+        for b in cur_mouse.difference(self.prev_mouse_down) {
             let dik = keys::dik_of_button(b);
             if dik != 0 {
                 pressed_diks.push((dik, false));
@@ -219,7 +211,7 @@ impl GameSession {
         for ev in events {
             match *ev {
                 InputEvent::KeyPressed(k)
-                    if !cur_keys.contains(&k) && !self.prev_keys_down.contains(&k) =>
+                    if !cur_keys.contains(k) && !self.prev_keys_down.contains(k) =>
                 {
                     let dik = keys::dik_of_key(k);
                     if dik != 0 {
@@ -227,7 +219,7 @@ impl GameSession {
                     }
                 }
                 InputEvent::MouseButtonPressed(b)
-                    if !cur_mouse.contains(&b) && !self.prev_mouse_down.contains(&b) =>
+                    if !cur_mouse.contains(b) && !self.prev_mouse_down.contains(b) =>
                 {
                     let dik = keys::dik_of_button(b);
                     if dik != 0 {
@@ -425,7 +417,7 @@ mod tests {
         );
         let mut cmds = Vec::new();
         let dik_l = noolith_data::ui::input::key_code_from_name("L");
-        let events = vec![InputEvent::KeyPressed(KeyCode::KeyL)];
+        let events = vec![InputEvent::KeyPressed(monorok::input::KeyCode::KeyL)];
         let ctx = EngineContext::default();
         let _ = sess.poll_keys(
             &events,

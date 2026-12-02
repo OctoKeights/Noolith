@@ -230,7 +230,11 @@ impl SpriteBatch {
                 [sp.uv[2], sp.uv[3]],
                 [sp.uv[2], sp.uv[1]],
             ]);
-            let gamma_to_linear = |v: f32| v.clamp(0.0, 1.0).powf(2.2);
+            let gamma_to_linear = |v: f32| {
+                static LUT: std::sync::OnceLock<[f32; 256]> = std::sync::OnceLock::new();
+                let lut = LUT.get_or_init(|| std::array::from_fn(|i| (i as f32 / 255.0).powf(2.2)));
+                lut[(v.clamp(0.0, 1.0) * 255.0 + 0.5) as usize]
+            };
             let color = [
                 gamma_to_linear(p.r()),
                 gamma_to_linear(p.g()),

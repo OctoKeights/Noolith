@@ -25,7 +25,9 @@ use crate::console::Console;
 use crate::cpp::{max_f32, min_f32};
 use crate::ini::{Ini, IniFiles};
 use crate::paths::{path_from_utf8, path_to_utf8};
-use crate::text::{atof, from_game_bytes, strtol, strtoul, to_game_bytes, utf8_to_cp1251};
+use crate::text::{
+    atof, continuation_count, cp1251_byte, from_game_bytes, strtol, strtoul, to_game_bytes,
+};
 use crate::ui::window::OptionsManager;
 use crate::ui::xml::{XmlNode, XmlReader, parse_xml};
 use std::cell::RefCell;
@@ -383,33 +385,78 @@ impl Default for Font {
 }
 
 impl Font {
-    /// Returns the text's glyph codes, from UTF-8.
-    pub fn codes(&self, utf8: &str) -> Vec<u32> {
-        let utf8 = to_game_bytes(utf8);
-        let mut codes = Vec::new();
+    /// Streams glyph codes decoded from a game UTF-8 string without heap
+    /// allocations for strings up to 256 bytes (covering all HUD/UI labels).
+    pub fn for_each_code(&self, utf8: &str, mut f: impl FnMut(u32)) {
+        if utf8.is_empty() {
+            return;
+        }
+        if utf8.is_ascii() {
+            for &b in utf8.as_bytes() {
+                f(u32::from(b));
+            }
+            return;
+        }
+        let mut stack = [0u8; 256];
+        let heap;
+        let bytes: &[u8] = if utf8.len() <= stack.len() {
+            let mut len = 0usize;
+            for c in utf8.chars() {
+                stack[len] = if (c as u32) < 256 { c as u8 } else { b'?' };
+                len += 1;
+            }
+            &stack[..len]
+        } else {
+            heap = to_game_bytes(utf8);
+            &heap
+        };
         if self.multibyte {
-            // 16-bit codes are Unicode code points (the games' multibyte fonts are
-            // Unicode-indexed).
             let mut i = 0;
-            while i < utf8.len() {
-                let c = u32::from(utf8[i]);
+            while i < bytes.len() {
+                let c = u32::from(bytes[i]);
                 let mut cp = c;
                 let mut n = 1;
-                if (c >> 5) == 0x6 && i + 1 < utf8.len() {
-                    cp = ((c & 0x1F) << 6) | (u32::from(utf8[i + 1]) & 0x3F);
+                if (c >> 5) == 0x6 && i + 1 < bytes.len() {
+                    cp = ((c & 0x1F) << 6) | (u32::from(bytes[i + 1]) & 0x3F);
                     n = 2;
-                } else if (c >> 4) == 0xE && i + 2 < utf8.len() {
+                } else if (c >> 4) == 0xE && i + 2 < bytes.len() {
                     cp = ((c & 0x0F) << 12)
-                        | ((u32::from(utf8[i + 1]) & 0x3F) << 6)
-                        | (u32::from(utf8[i + 2]) & 0x3F);
+                        | ((u32::from(bytes[i + 1]) & 0x3F) << 6)
+                        | (u32::from(bytes[i + 2]) & 0x3F);
                     n = 3;
                 }
-                codes.push(cp & 0xFFFF);
+                f(cp & 0xFFFF);
                 i += n;
             }
         } else {
-            codes.extend(utf8_to_cp1251(&utf8).into_iter().map(u32::from));
+            const UNKNOWN: u32 = 0xFFFD;
+            let low_bits = |byte: u8, mask: u8| u32::from(byte & mask);
+            let mut rest = bytes;
+            while let [lead, tail @ ..] = rest {
+                let (code, used) = match (continuation_count(*lead), tail) {
+                    (Some(0), _) => (u32::from(*lead), 0),
+                    (Some(1), &[second, ..]) => {
+                        ((low_bits(*lead, 0x1F) << 6) | low_bits(second, 0x3F), 1)
+                    }
+                    (Some(2), &[second, third, ..]) => (
+                        (low_bits(*lead, 0x0F) << 12)
+                            | (low_bits(second, 0x3F) << 6)
+                            | low_bits(third, 0x3F),
+                        2,
+                    ),
+                    (Some(3), &[_, _, _, ..]) => (UNKNOWN, 3),
+                    _ => (UNKNOWN, 0),
+                };
+                f(u32::from(cp1251_byte(code)));
+                rest = &tail[used..];
+            }
         }
+    }
+
+    /// Returns the text's glyph codes, from UTF-8.
+    pub fn codes(&self, utf8: &str) -> Vec<u32> {
+        let mut codes = Vec::with_capacity(utf8.len());
+        self.for_each_code(utf8, |code| codes.push(code));
         codes
     }
 
@@ -421,11 +468,12 @@ impl Font {
     /// Returns the width of a UTF-8 string, in UI units.
     pub fn width(&self, utf8: &str) -> f32 {
         let mut w = 0.0f32;
-        for code in self.codes(utf8) {
+        let step = self.scale * self.interval;
+        self.for_each_code(utf8, |code| {
             if let Some(g) = self.glyph(code) {
-                w += g.width * self.scale * self.interval;
+                w += g.width * step;
             }
-        }
+        });
         w
     }
 

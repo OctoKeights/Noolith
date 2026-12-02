@@ -494,7 +494,7 @@ impl AnomaliesState {
         }
 
         let mut push_body_shell = |key: FeltKey,
-                                   bodies: Vec<BodyHandle>,
+                                   bodies: &[BodyHandle],
                                    flesh: Option<u16>,
                                    artefact: bool,
                                    bolt: bool| {
@@ -502,7 +502,7 @@ impl AnomaliesState {
             let mut count = 0usize;
             let mut total_mass = 0.0f32;
             let mut first_speed = 0.0f32;
-            for &bh in &bodies {
+            for &bh in bodies {
                 if let Some(b) = physics.jolt.body(bh)
                     && b.layers.memberships != 0
                 {
@@ -521,7 +521,7 @@ impl AnomaliesState {
             }
             let centre = sum_pos / (count as f32);
             let mut reach = 0.0f32;
-            for &bh in &bodies {
+            for &bh in bodies {
                 if let Some(b) = physics.jolt.body(bh) {
                     reach = reach.max((b.position - centre).length());
                 }
@@ -541,13 +541,13 @@ impl AnomaliesState {
                     physics: true,
                     ..ZoneObject::default()
                 },
-                bodies,
+                bodies: bodies.to_vec(),
                 flesh,
             });
         };
 
         for (cid, cbodies) in people.corpse_shells() {
-            push_body_shell(FeltKey::Corpse(cid), cbodies, Some(cid), false, false);
+            push_body_shell(FeltKey::Corpse(cid), &cbodies, Some(cid), false, false);
         }
         let item_gather_dist_sq = 165.0 * 165.0;
         for entry in items.entries.values() {
@@ -561,7 +561,7 @@ impl AnomaliesState {
             }
             push_body_shell(
                 FeltKey::Item(entry.id),
-                entry.bodies.clone(),
+                &entry.bodies,
                 None,
                 entry.artefact,
                 false,
@@ -569,18 +569,23 @@ impl AnomaliesState {
         }
         for b_bodies in bullets.bolt_shells() {
             if let Some(&first) = b_bodies.first() {
-                push_body_shell(FeltKey::Bolt(first.index), b_bodies, None, false, true);
+                push_body_shell(FeltKey::Bolt(first.index), &b_bodies, None, false, true);
             }
         }
 
         self.by_id.clear();
-        self.cells.clear();
+        for cell_vec in self.cells.values_mut() {
+            cell_vec.clear();
+        }
         for (idx, felt) in self.felt.iter().enumerate() {
             self.by_id.insert(felt.object.id, idx);
             self.cells
                 .entry(cell_of(felt.object.centre))
                 .or_default()
                 .push(idx);
+        }
+        if self.cells.len() > 256 {
+            self.cells.retain(|_, v| !v.is_empty());
         }
         let active_ids = &self.by_id;
         self.ids.retain(|_, id| active_ids.contains_key(id));
@@ -1311,10 +1316,24 @@ fn update_zone_light(
     let tick = ctx.world.tick;
     match *slot {
         Some(ent) => {
-            ctx.world
+            let pos_unchanged = ctx
+                .world
                 .transforms
-                .insert_tracked(ent, Transform::from_position(pos), tick);
-            ctx.world.point_lights.insert_tracked(ent, pl, tick);
+                .get(ent)
+                .is_some_and(|tr| (tr.position - pos).length_sq() <= 1e-6);
+            if !pos_unchanged {
+                ctx.world
+                    .transforms
+                    .insert_tracked(ent, Transform::from_position(pos), tick);
+            }
+            let light_unchanged = ctx.world.point_lights.get(ent).is_some_and(|cur| {
+                (cur.intensity_lumens - pl.intensity_lumens).abs() <= 1e-3
+                    && (cur.range_m - pl.range_m).abs() <= 1e-3
+                    && (cur.color - pl.color).length_sq() <= 1e-6
+            });
+            if !light_unchanged {
+                ctx.world.point_lights.insert_tracked(ent, pl, tick);
+            }
         }
         None => {
             *slot = Some(ctx.spawn_point_light(pos, pl));

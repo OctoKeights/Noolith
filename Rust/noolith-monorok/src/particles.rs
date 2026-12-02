@@ -135,17 +135,7 @@ struct ActiveGpuEmitter {
 
 fn build_pool_mesh() -> RuntimeMeshAsset {
     let v_count = POOL_QUADS * 4;
-    let mut positions = vec![[0.0, -10_000.0, 0.0]; v_count];
-    if POOL_QUADS >= 2 {
-        let q0 = (POOL_QUADS - 2) * 4;
-        let q1 = (POOL_QUADS - 1) * 4;
-        for p in &mut positions[q0..q0 + 4] {
-            *p = [-2_048.0, -512.0, -2_048.0];
-        }
-        for p in &mut positions[q1..q1 + 4] {
-            *p = [2_048.0, 512.0, 2_048.0];
-        }
-    }
+    let positions = vec![[0.0, -10_000.0, 0.0]; v_count];
     let normals = vec![[0.0, 1.0, 0.0]; v_count];
     let mut uvs = Vec::with_capacity(v_count);
     for _ in 0..POOL_QUADS {
@@ -188,6 +178,7 @@ impl ParticlePoolSlot {
 
     fn hide(&self, ctx: &mut EngineContext) {
         if let Some(ent) = self.entity
+            && ctx.world.renderables.get(ent).is_some_and(|r| r.visible)
             && let Some(r) = ctx.world.renderables.get_mut_tracked(ent, ctx.world.tick)
         {
             r.visible = false;
@@ -218,13 +209,32 @@ fn collect_pfx_ntex_files(dir: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
-fn bind_collision_region(
+fn quantize_region_cell(xray_pos: [f32; 3]) -> [i32; 3] {
+    [
+        (xray_pos[0] * 0.25).round() as i32,
+        (xray_pos[1] * 0.25).round() as i32,
+        (xray_pos[2] * 0.25).round() as i32,
+    ]
+}
+
+fn bind_collision_region_cached(
     player: &mut ParticlePlayer,
     surfaces: &mut Surfaces,
+    region_cache: &mut HashMap<[i32; 3], Arc<ParticleCollisionRegion>>,
     xray_pos: [f32; 3],
 ) -> [f32; 3] {
-    let region: Arc<ParticleCollisionRegion> =
-        Arc::new(surfaces.gather_particle_region(xray_pos, REGION_HALF_SIZE, REGION_HALF_HEIGHT));
+    let cell = quantize_region_cell(xray_pos);
+    let region = region_cache
+        .entry(cell)
+        .or_insert_with(|| {
+            let centre = [
+                cell[0] as f32 * 4.0,
+                cell[1] as f32 * 4.0,
+                cell[2] as f32 * 4.0,
+            ];
+            Arc::new(surfaces.gather_particle_region(centre, REGION_HALF_SIZE, REGION_HALF_HEIGHT))
+        })
+        .clone();
     player.set_ray_pick(Some(Arc::new(move |start: PVec, dir: PVec, range: f32| {
         region_ray_pick(&region, start, dir, range)
     })));
@@ -403,6 +413,9 @@ pub struct LevelParticles {
     slots: Vec<ParticlePoolSlot>,
     textures: HashMap<String, Option<u32>>,
     materials_by_tex: HashMap<(Option<u32>, u8), u32>,
+    effect_looks: Vec<Option<SpriteLook>>,
+    effect_looks_lib_ptr: usize,
+    region_cache: HashMap<[i32; 3], Arc<ParticleCollisionRegion>>,
     warmed_up: bool,
 }
 
@@ -456,9 +469,10 @@ impl LevelParticles {
             }
         }
 
-        let pfx_root = game_dir.join("textures").join("pfx");
         let mut pfx_files = Vec::new();
-        collect_pfx_ntex_files(&pfx_root, &mut pfx_files);
+        for sub in ["pfx", "fx"] {
+            collect_pfx_ntex_files(&game_dir.join("textures").join(sub), &mut pfx_files);
+        }
 
         let mut candidates: Vec<(u8, String, PathBuf)> = Vec::with_capacity(pfx_files.len());
         for path in pfx_files {
@@ -537,6 +551,7 @@ impl LevelParticles {
         self.gpu_active_quads = 0;
         self.gpu_reset_needed = true;
         self.batches.clear();
+        self.region_cache.clear();
         for slot in &mut self.slots {
             if let Some(ent) = slot.entity.take() {
                 ctx.world.despawn(ent);
@@ -887,6 +902,20 @@ impl LevelParticles {
         let Some(lib) = library else {
             return;
         };
+        let lib_ptr = Arc::as_ptr(lib) as usize;
+        if self.effect_looks_lib_ptr != lib_ptr {
+            self.effect_looks.clear();
+            let count = lib.effect_count();
+            self.effect_looks.reserve(count);
+            for idx in 0..count {
+                let mut look = sprite_look(lib.effect_at(idx));
+                if let Some(ref mut l) = look {
+                    l.texture_key = l.texture_key.replace('\\', "/").to_ascii_lowercase();
+                }
+                self.effect_looks.push(look);
+            }
+            self.effect_looks_lib_ptr = lib_ptr;
+        }
 
         let status_hit: Option<(u64, Vec<u32>)> = (0..=8u64).find_map(|lag| {
             self.gpu_last_frame.checked_sub(lag).and_then(|ep| {
@@ -971,11 +1000,24 @@ impl LevelParticles {
                         dx * dx + dy * dy + dz * dz > REGION_REFRESH * REGION_REFRESH
                     });
                     if refresh {
-                        let reg = surf.gather_particle_region(
-                            xray_pos,
-                            REGION_HALF_SIZE,
-                            REGION_HALF_HEIGHT,
-                        );
+                        let cell = quantize_region_cell(xray_pos);
+                        let reg = self
+                            .region_cache
+                            .entry(cell)
+                            .or_insert_with(|| {
+                                let centre = [
+                                    cell[0] as f32 * 4.0,
+                                    cell[1] as f32 * 4.0,
+                                    cell[2] as f32 * 4.0,
+                                ];
+                                Arc::new(surf.gather_particle_region(
+                                    centre,
+                                    REGION_HALF_SIZE,
+                                    REGION_HALF_HEIGHT,
+                                ))
+                            })
+                            .as_ref()
+                            .clone();
                         self.gpu.set_region(em.layout.player, Some(reg));
                         em.region_centre = Some(xray_pos);
                     }
@@ -996,8 +1038,11 @@ impl LevelParticles {
                     if batch.slots == 0 {
                         continue;
                     }
-                    let def = lib.effect_at(batch.def as usize);
-                    let Some(look) = sprite_look(def) else {
+                    let Some(look) = self
+                        .effect_looks
+                        .get(batch.def as usize)
+                        .and_then(Option::clone)
+                    else {
                         continue;
                     };
                     look_spans
@@ -1066,10 +1111,10 @@ impl LevelParticles {
             let Some(spans) = look_spans.get(&look) else {
                 continue;
             };
-            let norm_key = look.texture_key.replace('\\', "/").to_ascii_lowercase();
-            let tex_id = if let Some(&cached) = self.textures.get(&norm_key) {
+            let tex_id = if let Some(&cached) = self.textures.get(look.texture_key.as_str()) {
                 cached
             } else {
+                let norm_key = look.texture_key.replace('\\', "/").to_ascii_lowercase();
                 let loaded = load_particle_texture(game_dir, &norm_key, ctx);
                 if loaded.is_some() {
                     register_material_modes(&mut self.materials_by_tex, loaded, ctx);
@@ -1120,10 +1165,17 @@ impl LevelParticles {
 
             match slot.entity {
                 Some(ent) => {
-                    if let Some(r) = ctx.world.renderables.get_mut_tracked(ent, tick) {
+                    let want_vis = quad_cursor > 0;
+                    let needs_write = ctx.world.renderables.get(ent).is_some_and(|r| {
+                        r.meshlet_asset_id != slot.mesh_id
+                            || r.material_slot != mat_slot
+                            || r.visible != want_vis
+                    });
+                    if needs_write && let Some(r) = ctx.world.renderables.get_mut_tracked(ent, tick)
+                    {
                         r.meshlet_asset_id = slot.mesh_id;
                         r.material_slot = mat_slot;
-                        r.visible = quad_cursor > 0;
+                        r.visible = want_vis;
                     }
                 }
                 None if quad_cursor > 0 => {
@@ -1345,8 +1397,12 @@ impl LevelParticles {
                         dx * dx + dy * dy + dz * dz > REGION_REFRESH * REGION_REFRESH
                     });
                     if refresh {
-                        em.region_centre =
-                            Some(bind_collision_region(&mut em.player, surf, xray_pos));
+                        em.region_centre = Some(bind_collision_region_cached(
+                            &mut em.player,
+                            surf,
+                            &mut self.region_cache,
+                            xray_pos,
+                        ));
                     }
                 }
 
@@ -1358,27 +1414,7 @@ impl LevelParticles {
             step_plan[idx] = (near, will_check_finish, ms);
         }
 
-        if step_jobs >= 8 && emit_len >= 8 {
-            let workers = std::thread::available_parallelism()
-                .map_or(4, std::num::NonZeroUsize::get)
-                .clamp(2, 8);
-            let chunk_len = emit_len.div_ceil(workers).max(1);
-            std::thread::scope(|scope| {
-                for (em_chunk, plan_chunk) in self
-                    .emitters
-                    .chunks_mut(chunk_len)
-                    .zip(step_plan.chunks(chunk_len))
-                {
-                    scope.spawn(move || {
-                        for (em, &(_, _, ms)) in em_chunk.iter_mut().zip(plan_chunk.iter()) {
-                            if ms > 0 {
-                                em.player.on_frame(ms);
-                            }
-                        }
-                    });
-                }
-            });
-        } else if step_jobs > 0 {
+        if step_jobs > 0 {
             for (em, &(_, _, ms)) in self.emitters.iter_mut().zip(step_plan.iter()) {
                 if ms > 0 {
                     em.player.on_frame(ms);

@@ -33,7 +33,7 @@ use noolith_data::ini::get_item;
 use noolith_data::text::{atof, from_game_bytes, to_game_bytes};
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
-use std::ffi::{CStr, c_int};
+use std::ffi::c_int;
 use std::ops::Bound;
 use std::rc::Rc;
 
@@ -251,8 +251,6 @@ pub enum Given {
     Kept(c_int),
 }
 
-const CALL_MEMBER: &CStr = c"noolith.call_member";
-
 impl Core {
     /// Calls a server object's function by name on its script object, which finds
     /// the script's own version or the engine's. This is luabind's `call_member`,
@@ -293,10 +291,7 @@ impl Core {
                     }
                 }
                 Arg::Number(n) => lua_pushnumber(l, *n),
-                Arg::Text(text) => {
-                    let bytes = to_game_bytes(text);
-                    lua_pushlstring(l, bytes.as_ptr().cast(), bytes.len());
-                }
+                Arg::Text(text) => crate::engine::push_text(l, text),
                 Arg::Bool(value) => lua_pushboolean(l, c_int::from(*value)),
                 Arg::GameObject(Some(object)) => self.push_game_object(object),
                 Arg::Ref(reference) => lua_rawgeti(l, LUA_REGISTRYINDEX, *reference),
@@ -319,11 +314,12 @@ impl Core {
         unsafe {
             let l = self.state();
             let top = lua_gettop(l);
-            lua_pushcclosure(l, crate::engine::traceback, 0);
+            self.push_traceback(l);
             let handler = lua_gettop(l);
-            lua_getfield(l, LUA_REGISTRYINDEX, CALL_MEMBER.as_ptr());
-            if !lua_isfunction(l, -1) {
-                lua_pop(l, 1);
+            let cm_ref = self.call_member_ref.get();
+            if cm_ref >= 0 {
+                lua_rawgeti(l, LUA_REGISTRYINDEX, cm_ref);
+            } else {
                 let code = b"local object, name = ... return object[name](object, select(3, ...))";
                 if luaL_loadbuffer(
                     l,
@@ -336,15 +332,14 @@ impl Core {
                     return Err("the member call didn't compile".to_string());
                 }
                 lua_pushvalue(l, -1);
-                lua_setfield(l, LUA_REGISTRYINDEX, CALL_MEMBER.as_ptr());
+                self.call_member_ref.set(luaL_ref(l, LUA_REGISTRYINDEX));
             }
             push();
             if lua_isnil(l, -1) {
                 lua_settop(l, top);
                 return Err(String::new());
             }
-            let bytes = to_game_bytes(name);
-            lua_pushlstring(l, bytes.as_ptr().cast(), bytes.len());
+            crate::engine::push_text(l, name);
             for argument in arguments {
                 self.push_argument(argument);
             }
@@ -511,11 +506,14 @@ impl Default for OnlineCreature {
 /// `alife_simulator` (`CALifeSimulator`).
 pub struct ALife {
     objects: RefCell<BTreeMap<u16, Entry>>,
+    /// Object name (`name_replace`) to id for `O(1)` `object_by_name`.
+    by_name: RefCell<std::collections::HashMap<String, u16>>,
     /// Story id to object.
     stories: RefCell<BTreeMap<u32, u16>>,
     /// Spawn story id to spawn id.
     spawn_stories: RefCell<BTreeMap<u32, u16>>,
     infos: RefCell<BTreeMap<u16, Vec<String>>>,
+    info_sets: RefCell<std::collections::HashMap<u16, std::collections::HashSet<String>>>,
     used_ids: RefCell<Vec<bool>>,
     switch_distance: Cell<f32>,
     switch_factor: f32,
@@ -578,9 +576,11 @@ impl ALife {
         core.server_config.borrow_mut().ready = true;
         ALife {
             objects: RefCell::new(BTreeMap::new()),
+            by_name: RefCell::new(std::collections::HashMap::new()),
             stories: RefCell::new(BTreeMap::new()),
             spawn_stories: RefCell::new(BTreeMap::new()),
             infos: RefCell::new(BTreeMap::new()),
+            info_sets: RefCell::new(std::collections::HashMap::new()),
             used_ids: RefCell::new(used_ids),
             switch_distance: Cell::new(number("switch_distance").map_or(150.0, |v| v as f32)),
             switch_factor: number("switch_factor").map_or(0.1, |v| v as f32),
@@ -615,6 +615,7 @@ impl ALife {
     /// Lets go of the script objects. The simulator is being replaced, and its
     /// objects go without their scripts being called.
     pub fn forget(&self, core: &Core) {
+        self.by_name.borrow_mut().clear();
         let objects = std::mem::take(&mut *self.objects.borrow_mut());
         for entry in objects.values() {
             // SAFETY: the engine's own state, and a reference it took in that state's
@@ -674,11 +675,24 @@ impl ALife {
     }
 
     pub fn object_by_name(&self, name: &str) -> Option<ServerRef> {
-        self.objects
+        if let Some(&id) = self.by_name.borrow().get(name)
+            && let Some(obj) = self.object(id)
+            && obj.borrow().name_replace == name
+        {
+            return Some(obj);
+        }
+        let found = self
+            .objects
             .borrow()
             .values()
             .find(|entry| entry.object.borrow().name_replace == name)
-            .map(|entry| entry.object.clone())
+            .map(|entry| entry.object.clone());
+        if let Some(ref obj) = found {
+            self.by_name
+                .borrow_mut()
+                .insert(name.to_string(), obj.borrow().id);
+        }
+        found
     }
 
     pub fn story_object(&self, story_id: u32) -> Option<ServerRef> {
@@ -832,7 +846,13 @@ impl ALife {
     }
 
     fn adopt(&self, core: &Core, script: c_int, object: &ServerRef) {
-        let id = object.borrow().id;
+        let (id, name_replace) = {
+            let o = object.borrow();
+            (o.id, o.name_replace.clone())
+        };
+        if !name_replace.is_empty() {
+            self.by_name.borrow_mut().insert(name_replace, id);
+        }
         if let Some(old) = self.objects.borrow_mut().insert(
             id,
             Entry {
@@ -1416,10 +1436,16 @@ impl ALife {
             self.notify(core, object, false);
         }
         core.level_object_gone(id); // an item's level object, if the scripts had asked for one
-        let (story_id, parent_id) = {
+        let (story_id, parent_id, name_replace) = {
             let o = object.borrow();
-            (o.story_id, o.parent_id)
+            (o.story_id, o.parent_id, o.name_replace.clone())
         };
+        if !name_replace.is_empty() {
+            let mut by_name = self.by_name.borrow_mut();
+            if by_name.get(&name_replace) == Some(&id) {
+                by_name.remove(&name_replace);
+            }
+        }
         if story_id != 0xFFFF_FFFF {
             self.stories.borrow_mut().remove(&story_id);
         }
@@ -3310,14 +3336,20 @@ impl ALife {
     /// Returns whether an object knows an info portion. The actor's say what has
     /// happened in the game.
     pub fn has_info(&self, id: u16, info: &str) -> bool {
-        self.infos
+        self.info_sets
             .borrow()
             .get(&id)
-            .is_some_and(|infos| infos.iter().any(|i| i == info))
+            .is_some_and(|set| set.contains(info))
     }
 
     pub fn give_info(&self, id: u16, info: &str) {
-        if !self.has_info(id, info) {
+        let inserted = self
+            .info_sets
+            .borrow_mut()
+            .entry(id)
+            .or_default()
+            .insert(info.to_string());
+        if inserted {
             self.infos
                 .borrow_mut()
                 .entry(id)
@@ -3327,7 +3359,13 @@ impl ALife {
     }
 
     pub fn disable_info(&self, id: u16, info: &str) {
-        if let Some(infos) = self.infos.borrow_mut().get_mut(&id) {
+        if self
+            .info_sets
+            .borrow_mut()
+            .get_mut(&id)
+            .is_some_and(|set| set.remove(info))
+            && let Some(infos) = self.infos.borrow_mut().get_mut(&id)
+        {
             infos.retain(|i| i != info);
         }
     }
@@ -4136,10 +4174,13 @@ impl Core {
 
         if let Some(Json::Array(infos)) = root.find("infos").map(|v| &v.value) {
             let mut map = simulator.infos.borrow_mut();
+            let mut sets = simulator.info_sets.borrow_mut();
             for entry in infos {
                 let holder = f64_to_i32(entry.number_or("id", 0.0)) as u16;
                 if let Some(Json::Array(items)) = entry.find("items").map(|v| &v.value) {
-                    map.insert(holder, items.iter().map(|v| v.text().to_string()).collect());
+                    let list: Vec<String> = items.iter().map(|v| v.text().to_string()).collect();
+                    sets.insert(holder, list.iter().cloned().collect());
+                    map.insert(holder, list);
                 }
             }
         }

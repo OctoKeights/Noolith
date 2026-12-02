@@ -161,6 +161,17 @@ impl HomRasterizer {
     /// `view_proj` (`clip_from_world`). Front-facing triangles are expected to
     /// wind counter-clockwise in NDC `(+X right, +Y up)`.
     pub fn prepare(&mut self, tris: &[HomTriangle], view_proj: &[f32; 16]) {
+        self.prepare_with_eye(tris, view_proj, None);
+    }
+
+    /// Projects and rasterizes world-space HOM triangles with optional world-space
+    /// backface rejection for one-sided occluders before clip-space transformation.
+    pub fn prepare_with_eye(
+        &mut self,
+        tris: &[HomTriangle],
+        view_proj: &[f32; 16],
+        eye: Option<[f32; 3]>,
+    ) {
         self.inv_w.fill(0.0);
         self.tile_min_inv_w.fill(0.0);
         self.active = false;
@@ -169,6 +180,29 @@ impl HomRasterizer {
         }
         let mut clipped = [[0.0f32; 4]; 4];
         for tri in tris {
+            if !tri.two_sided
+                && let Some(e) = eye
+            {
+                let ab = [
+                    tri.v[1][0] - tri.v[0][0],
+                    tri.v[1][1] - tri.v[0][1],
+                    tri.v[1][2] - tri.v[0][2],
+                ];
+                let ac = [
+                    tri.v[2][0] - tri.v[0][0],
+                    tri.v[2][1] - tri.v[0][1],
+                    tri.v[2][2] - tri.v[0][2],
+                ];
+                let nx = ab[1] * ac[2] - ab[2] * ac[1];
+                let ny = ab[2] * ac[0] - ab[0] * ac[2];
+                let nz = ab[0] * ac[1] - ab[1] * ac[0];
+                let vx = e[0] - tri.v[0][0];
+                let vy = e[1] - tri.v[0][1];
+                let vz = e[2] - tri.v[0][2];
+                if nx * vx + ny * vy + nz * vz <= 0.0 {
+                    continue;
+                }
+            }
             let c0 = mul_mat4(view_proj, [tri.v[0][0], tri.v[0][1], tri.v[0][2], 1.0]);
             let c1 = mul_mat4(view_proj, [tri.v[1][0], tri.v[1][1], tri.v[1][2], 1.0]);
             let c2 = mul_mat4(view_proj, [tri.v[2][0], tri.v[2][1], tri.v[2][2], 1.0]);
@@ -222,21 +256,34 @@ impl HomRasterizer {
             return;
         }
         let inv_area = 1.0 / area2;
+        let a12 = y1 - y2;
+        let b12 = x2 - x1;
+        let a20 = y2 - y0;
+        let b20 = x0 - x2;
+        let start_fx = min_x as f32 + 0.5;
+        let start_fy = min_y as f32 + 0.5;
+        let mut w0_row = (x1 - start_fx) * (y2 - start_fy) - (y1 - start_fy) * (x2 - start_fx);
+        let mut w1_row = (x2 - start_fx) * (y0 - start_fy) - (y2 - start_fy) * (x0 - start_fx);
+        let iw0_s = iw0 * inv_area;
+        let iw1_s = iw1 * inv_area;
+        let iw2_s = iw2 * inv_area;
         for py in min_y..=max_y {
-            let fy = py as f32 + 0.5;
             let row = py * HOM_WIDTH;
+            let mut w0 = w0_row;
+            let mut w1 = w1_row;
             for px in min_x..=max_x {
-                let fx = px as f32 + 0.5;
-                let w0 = (x1 - fx) * (y2 - fy) - (y1 - fy) * (x2 - fx);
-                let w1 = (x2 - fx) * (y0 - fy) - (y2 - fy) * (x0 - fx);
                 let w2 = area2 - w0 - w1;
                 if w0 >= 0.0 && w1 >= 0.0 && w2 >= 0.0 {
-                    let iw = (w0 * iw0 + w1 * iw1 + w2 * iw2) * inv_area;
+                    let iw = w0 * iw0_s + w1 * iw1_s + w2 * iw2_s;
                     if iw > self.inv_w[row + px] {
                         self.inv_w[row + px] = iw;
                     }
                 }
+                w0 += a12;
+                w1 += a20;
             }
+            w0_row += b12;
+            w1_row += b20;
         }
     }
 
@@ -270,26 +317,59 @@ impl HomRasterizer {
         if !self.active {
             return true;
         }
+        let base = mul_mat4(view_proj, [min[0], min[1], min[2], 1.0]);
+        let dx = max[0] - min[0];
+        let dy = max[1] - min[1];
+        let dz = max[2] - min[2];
+        let step_x = [
+            view_proj[0] * dx,
+            view_proj[1] * dx,
+            view_proj[2] * dx,
+            view_proj[3] * dx,
+        ];
+        let step_y = [
+            view_proj[4] * dy,
+            view_proj[5] * dy,
+            view_proj[6] * dy,
+            view_proj[7] * dy,
+        ];
+        let step_z = [
+            view_proj[8] * dz,
+            view_proj[9] * dz,
+            view_proj[10] * dz,
+            view_proj[11] * dz,
+        ];
         let mut ndc_min_x = f32::INFINITY;
         let mut ndc_max_x = f32::NEG_INFINITY;
         let mut ndc_min_y = f32::INFINITY;
         let mut ndc_max_y = f32::NEG_INFINITY;
         let mut nearest_w = f32::INFINITY;
         for mask in 0..8u8 {
-            let p = [
-                if mask & 1 == 0 { min[0] } else { max[0] },
-                if mask & 2 == 0 { min[1] } else { max[1] },
-                if mask & 4 == 0 { min[2] } else { max[2] },
-                1.0,
-            ];
-            let c = mul_mat4(view_proj, p);
-            if c[3] <= NEAR_W {
+            let mut cx = base[0];
+            let mut cy = base[1];
+            let mut cw = base[3];
+            if mask & 1 != 0 {
+                cx += step_x[0];
+                cy += step_x[1];
+                cw += step_x[3];
+            }
+            if mask & 2 != 0 {
+                cx += step_y[0];
+                cy += step_y[1];
+                cw += step_y[3];
+            }
+            if mask & 4 != 0 {
+                cx += step_z[0];
+                cy += step_z[1];
+                cw += step_z[3];
+            }
+            if cw <= NEAR_W {
                 return true;
             }
-            nearest_w = nearest_w.min(c[3]);
-            let iw = 1.0 / c[3];
-            let nx = c[0] * iw;
-            let ny = c[1] * iw;
+            nearest_w = nearest_w.min(cw);
+            let iw = 1.0 / cw;
+            let nx = cx * iw;
+            let ny = cy * iw;
             ndc_min_x = ndc_min_x.min(nx);
             ndc_max_x = ndc_max_x.max(nx);
             ndc_min_y = ndc_min_y.min(ny);

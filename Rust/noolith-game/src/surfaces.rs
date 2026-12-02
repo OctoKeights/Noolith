@@ -133,7 +133,7 @@ pub fn read_library(game_dir: &Path, problems: &mut Vec<String>) -> Option<GameM
     }
 }
 
-/// One collision cell, in a grid of 2 m buckets of the triangles over them.
+/// One collision cell, in a flat CSR grid of 2 m buckets of the triangles over them.
 #[derive(Default)]
 struct Cell {
     positions: Vec<[f32; 3]>,
@@ -143,7 +143,10 @@ struct Cell {
     min: [f32; 2],
     size_x: i32,
     size_y: i32,
-    grid: Vec<Vec<u32>>,
+    /// Prefix-sum offsets (`len == size_x * size_y + 1`, empty when cell has no geometry).
+    grid_offsets: Vec<u32>,
+    /// Contiguous triangle indices across all buckets (`2` allocations per 100 m cell instead of `~2,500`).
+    grid_tris: Vec<u32>,
 }
 
 impl Cell {
@@ -152,16 +155,30 @@ impl Cell {
         [0, 1, 2].map(|k| self.positions[self.indices[t + k] as usize])
     }
 
+    fn is_empty_grid(&self) -> bool {
+        self.grid_offsets.len() < 2
+    }
+
+    fn bucket_at(&self, bucket_idx: usize) -> &[u32] {
+        let Some(&start) = self.grid_offsets.get(bucket_idx) else {
+            return &[];
+        };
+        let Some(&end) = self.grid_offsets.get(bucket_idx + 1) else {
+            return &[];
+        };
+        self.grid_tris
+            .get(start as usize..end as usize)
+            .unwrap_or(&[])
+    }
+
     /// The bucket of a point, if it is in the cell's grid.
     fn bucket(&self, x: f32, y: f32) -> Option<&[u32]> {
         let gx = ((x - self.min[0]) / BUCKET).floor() as i32;
         let gy = ((y - self.min[1]) / BUCKET).floor() as i32;
-        if gx < 0 || gy < 0 || gx >= self.size_x || gy >= self.size_y {
+        if gx < 0 || gy < 0 || gx >= self.size_x || gy >= self.size_y || self.is_empty_grid() {
             return None;
         }
-        self.grid
-            .get((gy * self.size_x + gx) as usize)
-            .map(Vec::as_slice)
+        Some(self.bucket_at((gy * self.size_x + gx) as usize))
     }
 }
 
@@ -265,7 +282,7 @@ impl Surfaces {
             }
         }
 
-        // Bucket the triangles by their 2D bounds.
+        // Bucket the triangles by their 2D bounds into a flat CSR array (2 allocations per cell).
         if cell.positions.is_empty() {
             return cell;
         }
@@ -280,23 +297,69 @@ impl Surfaces {
         cell.min = min;
         cell.size_x = (((max[0] - min[0]) / BUCKET).ceil() as i32 + 1).max(1);
         cell.size_y = (((max[1] - min[1]) / BUCKET).ceil() as i32 + 1).max(1);
-        cell.grid = vec![Vec::new(); (cell.size_x * cell.size_y) as usize];
+        let bucket_count = (cell.size_x * cell.size_y) as usize;
+        let mut counts = vec![0u32; bucket_count + 1];
         let triangles = (cell.indices.len() / 3) as u32;
+        let tri_bounds = |cell_ref: &Cell, t: u32| -> (i32, i32, i32, i32) {
+            let [a, b, c] = cell_ref.triangle(t);
+            let x0 = (((a[0].min(b[0]).min(c[0]) - min[0]) / BUCKET).floor() as i32).max(0);
+            let x1 = (((a[0].max(b[0]).max(c[0]) - min[0]) / BUCKET).floor() as i32)
+                .min(cell_ref.size_x - 1);
+            let y0 = (((a[1].min(b[1]).min(c[1]) - min[1]) / BUCKET).floor() as i32).max(0);
+            let y1 = (((a[1].max(b[1]).max(c[1]) - min[1]) / BUCKET).floor() as i32)
+                .min(cell_ref.size_y - 1);
+            (x0, x1, y0, y1)
+        };
         for t in 0..triangles {
-            let [a, b, c] = cell.triangle(t);
-            let span = |k: usize| {
-                let low = ((a[k].min(b[k]).min(c[k]) - min[k]) / BUCKET).floor() as i32;
-                let high = ((a[k].max(b[k]).max(c[k]) - min[k]) / BUCKET).floor() as i32;
-                (low, high)
-            };
-            let ((x0, x1), (y0, y1)) = (span(0), span(1));
-            for gy in y0.max(0)..=y1.min(cell.size_y - 1) {
-                for gx in x0.max(0)..=x1.min(cell.size_x - 1) {
-                    cell.grid[(gy * cell.size_x + gx) as usize].push(t);
+            let (x0, x1, y0, y1) = tri_bounds(&cell, t);
+            for gy in y0..=y1 {
+                let row = (gy * cell.size_x) as usize;
+                for gx in x0..=x1 {
+                    counts[row + gx as usize + 1] += 1;
                 }
             }
         }
+        for i in 1..counts.len() {
+            counts[i] += counts[i - 1];
+        }
+        let total_entries = counts[bucket_count] as usize;
+        let mut write_heads = counts.clone();
+        let mut grid_tris = vec![0u32; total_entries];
+        for t in 0..triangles {
+            let (x0, x1, y0, y1) = tri_bounds(&cell, t);
+            for gy in y0..=y1 {
+                let row = (gy * cell.size_x) as usize;
+                for gx in x0..=x1 {
+                    let b_idx = row + gx as usize;
+                    let dst = write_heads[b_idx] as usize;
+                    grid_tris[dst] = t;
+                    write_heads[b_idx] += 1;
+                }
+            }
+        }
+        cell.grid_offsets = counts;
+        cell.grid_tris = grid_tris;
         cell
+    }
+
+    /// Pre-loads all 100 m collision cells overlapping `radius_cm` around `point` (converter cm).
+    pub fn warm_around(&mut self, point: [f32; 3], radius_cm: f32) {
+        let reach = radius_cm.max(0.0) + NEIGHBOUR_REACH;
+        let cx0 = ((point[0] - reach) / CELL_SIZE).floor() as i32;
+        let cx1 = ((point[0] + reach) / CELL_SIZE).floor() as i32;
+        let cy0 = ((point[1] - reach) / CELL_SIZE).floor() as i32;
+        let cy1 = ((point[1] + reach) / CELL_SIZE).floor() as i32;
+        for cy in cy0..=cy1 {
+            for cx in cx0..=cx1 {
+                let _ = self.cell(cx, cy);
+            }
+        }
+    }
+
+    /// Returns whether collision cell `(x, y)` is already resident in memory.
+    #[must_use]
+    pub fn is_cell_loaded(&self, x: i32, y: i32) -> bool {
+        self.cells.contains_key(&(x, y))
     }
 
     /// What a triangle's game material is: its flags and name.
@@ -314,18 +377,22 @@ impl Surfaces {
         }
     }
 
-    /// The highest surface of a cell at (x, y) between `top` and `bottom`.
-    /// `QueryCell`.
-    fn query_cell(
+    /// Zero-allocation cell height + material index query (`(ground_z, material_idx)`).
+    fn query_cell_raw(
         &mut self,
         key: (i32, i32),
         point: [f32; 3],
         top: f32,
         bottom: f32,
         skip: Skip,
-    ) -> Option<SurfaceHit> {
-        self.cell(key.0, key.1);
-        let cell = &self.cells[&key];
+    ) -> Option<(f32, Option<usize>)> {
+        if !self.cells.contains_key(&key) {
+            let loaded = self.read_cell(key.0, key.1);
+            self.cells.insert(key, loaded);
+        }
+        let default_material = self.default_material;
+        let materials_lib = self.library.as_ref().map(GameMaterialLibrary::materials);
+        let cell = self.cells.get(&key)?;
         let (px, py) = (point[0], point[1]);
         let mut best: Option<(f32, Option<usize>)> = None;
         for &t in cell.bucket(px, py)? {
@@ -341,17 +408,17 @@ impl Surfaces {
                 continue;
             }
             let z = u * a[2] + v * b[2] + w * c[2];
-            if z > top || z < bottom || best.is_some_and(|(best, _)| z <= best) {
+            if z > top || z < bottom || best.is_some_and(|(best_z, _)| z <= best_z) {
                 continue;
             }
             let material = cell
                 .materials
                 .get(t as usize)
                 .copied()
-                .unwrap_or(self.default_material);
+                .unwrap_or(default_material);
             let flags = material
-                .and_then(|index| self.material(index))
-                .map_or(0, |material| material.flags);
+                .and_then(|index| materials_lib?.get(index))
+                .map_or(0, |m| m.flags);
             let skipped = match skip {
                 Skip::None => false,
                 Skip::Passable => flags & GameMaterial::PASSABLE != 0,
@@ -361,7 +428,46 @@ impl Surfaces {
                 best = Some((z, material));
             }
         }
-        best.map(|(z, material)| self.hit(z, material))
+        best
+    }
+
+    /// Zero-allocation highest surface query returning `(ground_z_cm, is_liquid)` (`0` `String` clones!).
+    pub fn find_ground_height(
+        &mut self,
+        point: [f32; 3],
+        up: f32,
+        down: f32,
+        skip: Skip,
+    ) -> Option<(f32, bool)> {
+        let cx = (point[0] / CELL_SIZE).floor() as i32;
+        let cy = (point[1] / CELL_SIZE).floor() as i32;
+        let (top, bottom) = (point[2] + up, point[2] - down);
+        let mut best: Option<(f32, Option<usize>)> = None;
+        for dy in -1..=1 {
+            for dx in -1..=1 {
+                let edge = |d: i32, p: f32, c: i32| match d {
+                    -1 => p - c as f32 * CELL_SIZE,
+                    1 => (c + 1) as f32 * CELL_SIZE - p,
+                    _ => 0.0,
+                };
+                if edge(dx, point[0], cx) > NEIGHBOUR_REACH
+                    || edge(dy, point[1], cy) > NEIGHBOUR_REACH
+                {
+                    continue;
+                }
+                if let Some(cand) =
+                    self.query_cell_raw((cx + dx, cy + dy), point, top, bottom, skip)
+                    && best.is_none_or(|(bz, _)| cand.0 > bz)
+                {
+                    best = Some(cand);
+                }
+            }
+        }
+        let (z, material) = best?;
+        let liquid = material
+            .and_then(|index| self.material(index))
+            .is_some_and(|m| m.flags & GameMaterial::LIQUID != 0);
+        Some((z, liquid))
     }
 
     /// The highest level surface at (x, y) between z + `up` and z - `down`
@@ -376,10 +482,7 @@ impl Surfaces {
         let cx = (point[0] / CELL_SIZE).floor() as i32;
         let cy = (point[1] / CELL_SIZE).floor() as i32;
         let (top, bottom) = (point[2] + up, point[2] - down);
-        // Triangles belong to the cell holding their centre, so big ones near
-        // an edge sit in the neighbouring cell: look there too, keeping the
-        // highest surface.
-        let mut best: Option<SurfaceHit> = None;
+        let mut best: Option<(f32, Option<usize>)> = None;
         for dy in -1..=1 {
             for dx in -1..=1 {
                 let edge = |d: i32, p: f32, c: i32| match d {
@@ -392,21 +495,28 @@ impl Surfaces {
                 {
                     continue; // more than 30 m from that neighbour
                 }
-                if let Some(hit) = self.query_cell((cx + dx, cy + dy), point, top, bottom, skip)
-                    && best
-                        .as_ref()
-                        .is_none_or(|best| hit.ground_z > best.ground_z)
+                if let Some(cand) =
+                    self.query_cell_raw((cx + dx, cy + dy), point, top, bottom, skip)
+                    && best.is_none_or(|(bz, _)| cand.0 > bz)
                 {
-                    best = Some(hit);
+                    best = Some(cand);
                 }
             }
         }
-        best
+        best.map(|(z, material)| self.hit(z, material))
     }
 
-    /// The surface nearest a point, within `tolerance` (cm) of its plane, in
-    /// any direction (a wall, a ceiling). `FindMaterialAt`.
-    pub fn find_material_at(&mut self, point: [f32; 3], tolerance: f32) -> Option<SurfaceHit> {
+    /// Zero-allocation nearest surface material index query (`0` `String` clones!).
+    pub fn find_material_index_at(&mut self, point: [f32; 3], tolerance: f32) -> Option<usize> {
+        self.find_material_raw(point, tolerance)
+            .and_then(|(_, m)| m)
+    }
+
+    fn find_material_raw(
+        &mut self,
+        point: [f32; 3],
+        tolerance: f32,
+    ) -> Option<(f32, Option<usize>)> {
         let cx = (point[0] / CELL_SIZE).floor() as i32;
         let cy = (point[1] / CELL_SIZE).floor() as i32;
         let p = point;
@@ -414,8 +524,15 @@ impl Surfaces {
         let mut best: Option<(f32, Option<usize>)> = None;
         for dy in -1..=1 {
             for dx in -1..=1 {
-                self.cell(cx + dx, cy + dy);
-                let cell = &self.cells[&(cx + dx, cy + dy)];
+                let key = (cx + dx, cy + dy);
+                if !self.cells.contains_key(&key) {
+                    let loaded = self.read_cell(key.0, key.1);
+                    self.cells.insert(key, loaded);
+                }
+                let default_material = self.default_material;
+                let Some(cell) = self.cells.get(&key) else {
+                    continue;
+                };
                 let Some(bucket) = cell.bucket(p[0], p[1]) else {
                     continue;
                 };
@@ -432,8 +549,6 @@ impl Surfaces {
                     if distance > best_distance {
                         continue;
                     }
-                    // The point on the plane inside the triangle (barycentric,
-                    // with a little slack).
                     let q = [0, 1, 2].map(|k| p[k] - n[k] * along);
                     let slack = -area * 0.01;
                     let inside = [(a, b), (b, c), (c, a)]
@@ -446,13 +561,20 @@ impl Surfaces {
                         .materials
                         .get(t as usize)
                         .copied()
-                        .unwrap_or(self.default_material);
+                        .unwrap_or(default_material);
                     best_distance = distance;
                     best = Some((q[2], material));
                 }
             }
         }
-        best.map(|(z, material)| self.hit(z, material))
+        best
+    }
+
+    /// The surface nearest a point, within `tolerance` (cm) of its plane, in
+    /// any direction (a wall, a ceiling). `FindMaterialAt`.
+    pub fn find_material_at(&mut self, point: [f32; 3], tolerance: f32) -> Option<SurfaceHit> {
+        self.find_material_raw(point, tolerance)
+            .map(|(z, material)| self.hit(z, material))
     }
 
     /// Gathers static collision triangles overlapping a box in converter space
@@ -476,9 +598,17 @@ impl Surfaces {
         let mut seen = HashSet::new();
         for cy in cy0..=cy1 {
             for cx in cx0..=cx1 {
-                self.cell(cx, cy);
-                let cell = &self.cells[&(cx, cy)];
-                if cell.grid.is_empty() {
+                let key = (cx, cy);
+                if !self.cells.contains_key(&key) {
+                    let loaded = self.read_cell(cx, cy);
+                    self.cells.insert(key, loaded);
+                }
+                let default_material = self.default_material;
+                let materials_lib = self.library.as_ref().map(GameMaterialLibrary::materials);
+                let Some(cell) = self.cells.get(&key) else {
+                    continue;
+                };
+                if cell.is_empty_grid() {
                     continue;
                 }
                 let gx0 = (((min[0] - cell.min[0]) / BUCKET).floor() as i32).max(0);
@@ -488,7 +618,7 @@ impl Surfaces {
                 seen.clear();
                 for gy in gy0..=gy1 {
                     for gx in gx0..=gx1 {
-                        for &t in &cell.grid[(gy * cell.size_x + gx) as usize] {
+                        for &t in cell.bucket_at((gy * cell.size_x + gx) as usize) {
                             if !seen.insert(t) {
                                 continue;
                             }
@@ -506,9 +636,9 @@ impl Surfaces {
                                 .materials
                                 .get(t as usize)
                                 .copied()
-                                .unwrap_or(self.default_material);
+                                .unwrap_or(default_material);
                             let flags = material
-                                .and_then(|index| self.material(index))
+                                .and_then(|index| materials_lib?.get(index))
                                 .map_or(0, |m| m.flags);
                             if skip_passable && flags & GameMaterial::PASSABLE != 0 {
                                 continue;

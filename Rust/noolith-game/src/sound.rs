@@ -18,7 +18,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use noolith_data::chunks::ByteReader;
-use noolith_data::sound::{DecodedSound, decode_ogg};
+use noolith_data::sound::{DecodedSound, decode_ogg, probe_ogg_file_duration};
 use noolith_data::weather::WeatherSoundChannel;
 
 use crate::environment::Dice;
@@ -64,6 +64,7 @@ struct Cached {
 #[derive(Default)]
 pub struct SoundCache {
     sounds: HashMap<PathBuf, Cached>,
+    durations: HashMap<PathBuf, Option<f64>>,
     bytes: usize,
     clock: u64,
     /// Files that aren't there or aren't sounds, tried once.
@@ -75,6 +76,28 @@ fn bytes_of(sound: &DecodedSound) -> usize {
 }
 
 impl SoundCache {
+    /// Returns a sound's duration in seconds by probing only its `.ogg` header
+    /// and final page `granulepos` when not yet decoded in memory.
+    pub fn duration(&mut self, game: &Path, path: &str) -> Option<f64> {
+        let file = game.join(sound_file(path));
+        if let Some(&dur) = self.durations.get(&file) {
+            return dur;
+        }
+        if let Some(cached) = self.sounds.get(&file) {
+            let dur = Some(cached.sound.seconds());
+            self.durations.insert(file, dur);
+            return dur;
+        }
+        if self.missing.contains(&file) {
+            return None;
+        }
+        let dur = probe_ogg_file_duration(&file).or_else(|| {
+            let left = game.join(sound_file(&format!("{path}_l")));
+            probe_ogg_file_duration(&left)
+        });
+        self.durations.insert(file, dur);
+        dur
+    }
     /// A game sound of a converted game (`ConvertedData/<game>`), decoded the
     /// first time. `Err` with why, the first time a sound can't be had; then
     /// `Ok(None)`.
@@ -372,11 +395,13 @@ impl StaticSounds {
     ) -> Vec<StaticCommand> {
         let mut commands = Vec::new();
         for index in 0..self.sounds.len() {
-            let sound = self.sounds[index].clone();
+            let sound_active = self.sounds[index].active;
+            let sound_pause = self.sounds[index].pause;
+            let sound_play = self.sounds[index].play;
             let state = self.states[index];
             let is_playing = playing(index);
-            let active = sound.active == [0, 0]
-                || (game_ms >= sound.active[0] as f32 && game_ms < sound.active[1] as f32);
+            let active = sound_active == [0, 0]
+                || (game_ms >= sound_active[0] as f32 && game_ms < sound_active[1] as f32);
             if !active {
                 if is_playing {
                     commands.push(StaticCommand::Stop { index });
@@ -392,7 +417,7 @@ impl StaticSounds {
             if now < state.next_time {
                 continue;
             }
-            if sound.pause == [0, 0] {
+            if sound_pause == [0, 0] {
                 // Looped for good: started again if it stops (out of
                 // hearing), but no more than once a second.
                 commands.push(StaticCommand::Start {
@@ -405,21 +430,21 @@ impl StaticSounds {
                 };
                 continue;
             }
-            let whole = sound.play == [0, 0];
+            let whole = sound_play == [0, 0];
             commands.push(StaticCommand::Start {
                 index,
                 looped: !whole,
             });
             self.states[index] = if whole {
-                let length = seconds(index, &sound.sound).unwrap_or(1.0);
+                let length = seconds(index, &self.sounds[index].sound).unwrap_or(1.0);
                 StaticState {
-                    next_time: now + length + self.between(sound.pause),
+                    next_time: now + length + self.between(sound_pause),
                     stop_time: f64::MAX,
                 }
             } else {
-                let stop_time = now + self.between(sound.play);
+                let stop_time = now + self.between(sound_play);
                 StaticState {
-                    next_time: stop_time + self.between(sound.pause),
+                    next_time: stop_time + self.between(sound_pause),
                     stop_time,
                 }
             };

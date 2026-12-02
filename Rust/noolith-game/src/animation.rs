@@ -703,60 +703,86 @@ impl Animator {
     /// The pose now: each bone's transform in its parent
     /// (`FNoolithAnimInstanceProxy::Evaluate`).
     pub fn pose(&self) -> Vec<Key> {
-        let mut pose = self.skeleton.rest.clone();
+        let mut out = Vec::with_capacity(self.skeleton.rest.len());
+        self.pose_into(&mut out);
+        out
+    }
+
+    /// Zero-allocation variant of [`Self::pose`] writing into `pose` and skipping
+    /// quaternion `slerp` (`acos` + `3× sin` + `sqrt`) on `index == 0` (`weight == 1.0`) bones.
+    pub fn pose_into(&self, pose: &mut Vec<Key>) {
+        pose.clear();
+        pose.extend_from_slice(&self.skeleton.rest);
         if self.blends.is_empty() {
-            return pose;
+            return;
         }
         let root_moving = self.root_blend.is_some();
-        let mut on_bone: Vec<&Blend> = Vec::with_capacity(MAX_BLENDED);
+        let mut on_bone: [Option<&Blend>; 16] = [None; 16];
         for (bone, key) in pose.iter_mut().enumerate() {
             let part = self.bone_parts[bone];
-            // The blends on the bone's partition (oldest first); none:
-            // whatever plays elsewhere, so a single motion still moves the
-            // whole body.
-            on_bone.clear();
-            on_bone.extend(self.blends.iter().filter(|b| b.part == Some(part)));
-            if on_bone.is_empty() {
-                on_bone.extend(self.blends.iter().filter(|b| !b.is_fx()));
+            let mut count = 0usize;
+            for b in &self.blends {
+                if b.part == Some(part) && count < on_bone.len() {
+                    on_bone[count] = Some(b);
+                    count += 1;
+                }
             }
-            // FX on this bone or one above it: mixed in with the cycles
-            // (Bone_Motion_Start).
-            on_bone.extend(self.blends.iter().filter(|b| {
-                b.fx_bones
-                    .as_ref()
-                    .is_some_and(|bones| bones.get(bone) == Some(&true))
-            }));
-            // More than two: strongest first (MixInterlerp sorts them by
-            // weight).
-            if on_bone.len() > 2 {
-                on_bone.sort_by(|a, b| b.amount.total_cmp(&a.amount));
+            if count == 0 {
+                for b in &self.blends {
+                    if !b.is_fx() && count < on_bone.len() {
+                        on_bone[count] = Some(b);
+                        count += 1;
+                    }
+                }
             }
-            // MixInterlerp: each blend in turn, by its share of the weight
-            // so far.
+            for b in &self.blends {
+                if count < on_bone.len()
+                    && b.fx_bones
+                        .as_ref()
+                        .is_some_and(|bones| bones.get(bone) == Some(&true))
+                {
+                    on_bone[count] = Some(b);
+                    count += 1;
+                }
+            }
+            if count > 2 {
+                on_bone[..count].sort_unstable_by(|a, b| {
+                    let aw = a.map_or(0.0, |x| x.amount);
+                    let bw = b.map_or(0.0, |x| x.amount);
+                    bw.total_cmp(&aw)
+                });
+            }
             let rest = *key;
             let mut total = 0.0;
-            for (index, blend) in on_bone.iter().enumerate() {
+            for (index, blend_opt) in on_bone[..count].iter().enumerate() {
+                let Some(blend) = *blend_opt else {
+                    continue;
+                };
                 let sampled = match self.tracks[blend.set][bone] {
                     Some(track) => self.sets[blend.set].sample(blend.motion, track, blend.time),
                     None => rest,
                 };
                 total += blend.amount;
-                let weight = if index == 0 {
-                    1.0
-                } else if total > 1e-4 {
-                    (blend.amount / total).clamp(0.0, 1.0)
+                if index == 0 {
+                    *key = sampled;
                 } else {
-                    0.0
-                };
-                key.rotation = slerp(key.rotation, sampled.rotation, weight);
-                key.translation = lerp(key.translation, sampled.translation, weight);
+                    let weight = if total > 1e-4 {
+                        (blend.amount / total).clamp(0.0, 1.0)
+                    } else {
+                        0.0
+                    };
+                    if weight >= 1.0 - 1e-5 {
+                        *key = sampled;
+                    } else if weight > 1e-5 {
+                        key.rotation = slerp(key.rotation, sampled.rotation, weight);
+                        key.translation = lerp(key.translation, sampled.translation, weight);
+                    }
+                }
             }
-            // The object carries the root's motion.
             if root_moving && bone == 0 {
                 *key = Key::IDENTITY;
             }
         }
-        pose
     }
 
     /// The idle a partition stands in (`PickIdle`). A stalker stands

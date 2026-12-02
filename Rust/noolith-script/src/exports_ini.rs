@@ -30,23 +30,32 @@ impl ScriptIni {
         }
     }
 
-    /// Returns the value of a line that has to be there.
-    fn value(&self, section: Option<&str>, line: Option<&str>) -> Result<Option<String>, String> {
+    /// Borrows the value of a line that has to be there in a single INI pass.
+    fn with_value<R>(
+        &self,
+        section: Option<&str>,
+        line: Option<&str>,
+        f: impl FnOnce(Option<&str>) -> R,
+    ) -> Result<R, String> {
         let ini = self.ini.borrow();
-        let Some(section) = section.filter(|s| ini.section_exist(s)) else {
+        let Some(section) = section else {
+            return Err(runtime_error("Cannot find section (nil)"));
+        };
+        let Some(line) = line else {
+            if !ini.section_exist(section) {
+                return Err(runtime_error(&format!("Cannot find section {section}")));
+            }
             return Err(runtime_error(&format!(
-                "Cannot find section {}",
-                section.unwrap_or("(nil)")
+                "Cannot find line (nil) in [{section}]"
             )));
         };
-        let Some(line) = line.filter(|l| ini.line_exist(section, l)) else {
-            return Err(runtime_error(&format!(
-                "Cannot find line {} in [{}]",
-                line.unwrap_or("(nil)"),
-                section
-            )));
-        };
-        Ok(ini.read_string(section, line).map(str::to_string))
+        match ini.try_read_str(section, line) {
+            Ok(val) => Ok(f(val)),
+            Err(false) => Err(runtime_error(&format!("Cannot find section {section}"))),
+            Err(true) => Err(runtime_error(&format!(
+                "Cannot find line {line} in [{section}]"
+            ))),
+        }
     }
 }
 
@@ -64,11 +73,19 @@ fn push_text(stack: &mut Stack, value: Option<String>) -> Result<i32, String> {
     Ok(1)
 }
 
+fn read_with<R>(
+    this: &mut ScriptIni,
+    stack: &mut Stack,
+    f: impl FnOnce(Option<&str>) -> R,
+) -> Result<R, String> {
+    let (section, line) = (text(stack, 2), text(stack, 3));
+    this.with_value(section.as_deref(), line.as_deref(), f)
+}
+
 /// Returns the section and the line a reader was called with, and the value
 /// there.
 fn read(this: &mut ScriptIni, stack: &mut Stack) -> Result<Option<String>, String> {
-    let (section, line) = (text(stack, 2), text(stack, 3));
-    this.value(section.as_deref(), line.as_deref())
+    read_with(this, stack, |v| v.map(str::to_string))
 }
 
 fn open(stack: &mut Stack) -> Result<ScriptIni, String> {
@@ -181,14 +198,14 @@ pub fn register_ini(lua: &mut Lua) -> Result<(), String> {
         .method("r_string", |this, s| { let value = read(this, s)?; push_text(s, value) })
         .method("r_string_wq", string_without_quotes)
         .method("r_string_wb", string_without_quotes)
-        .method("r_bool", |this, s| { let value = read(this, s)?; s.push_bool(value.is_some_and(|v| Ini::is_bool(&v))); Ok(1) })
-        .method("r_u32", |this, s| { let value = read(this, s)?; s.push_number(f64::from(value.map_or(0, |v| strtol(&v).0 as u32))); Ok(1) })
-        .method("r_s32", |this, s| { let value = read(this, s)?; s.push_number(f64::from(value.map_or(0, |v| strtol(&v).0))); Ok(1) })
-        .method("r_float", |this, s| { let value = read(this, s)?; s.push_number(f64::from(value.map_or(0.0, |v| atof(&v) as f32))); Ok(1) })
+        .method("r_bool", |this, s| { let v = read_with(this, s, |v| v.is_some_and(Ini::is_bool))?; s.push_bool(v); Ok(1) })
+        .method("r_u32", |this, s| { let v = read_with(this, s, |v| v.map_or(0, |v| strtol(v).0 as u32))?; s.push_number(f64::from(v)); Ok(1) })
+        .method("r_s32", |this, s| { let v = read_with(this, s, |v| v.map_or(0, |v| strtol(v).0))?; s.push_number(f64::from(v)); Ok(1) })
+        .method("r_float", |this, s| { let v = read_with(this, s, |v| v.map_or(0.0, |v| atof(v) as f32))?; s.push_number(f64::from(v)); Ok(1) })
         .method("r_clsid", |this, s| {
-            let value = read(this, s)?;
-            let clsid = match (s.core(), value) {
-                (Some(core), Some(value)) => core.factory().script_clsid(crate::factory::make_clsid(&value)),
+            let raw = read_with(this, s, |v| v.map(crate::factory::make_clsid))?;
+            let clsid = match (s.core(), raw) {
+                (Some(core), Some(raw)) => core.factory().script_clsid(raw),
                 _ => -1,
             };
             s.push_number(f64::from(clsid));
@@ -251,23 +268,23 @@ pub fn register_ini(lua: &mut Lua) -> Result<(), String> {
             write_ini_value(this, s, format!("{},{},{}", v.x, v.y, v.z))
         })
         .method("r_u8", |this, s| {
-            let value = read(this, s)?;
-            s.push_number(f64::from(value.map_or(0, |v| strtol(&v).0 as u8)));
+            let v = read_with(this, s, |v| v.map_or(0, |v| strtol(v).0 as u8))?;
+            s.push_number(f64::from(v));
             Ok(1)
         })
         .method("r_u16", |this, s| {
-            let value = read(this, s)?;
-            s.push_number(f64::from(value.map_or(0, |v| strtol(&v).0 as u16)));
+            let v = read_with(this, s, |v| v.map_or(0, |v| strtol(v).0 as u16))?;
+            s.push_number(f64::from(v));
             Ok(1)
         })
         .method("r_s8", |this, s| {
-            let value = read(this, s)?;
-            s.push_number(f64::from(value.map_or(0, |v| strtol(&v).0 as i8)));
+            let v = read_with(this, s, |v| v.map_or(0, |v| strtol(v).0 as i8))?;
+            s.push_number(f64::from(v));
             Ok(1)
         })
         .method("r_s16", |this, s| {
-            let value = read(this, s)?;
-            s.push_number(f64::from(value.map_or(0, |v| strtol(&v).0 as i16)));
+            let v = read_with(this, s, |v| v.map_or(0, |v| strtol(v).0 as i16))?;
+            s.push_number(f64::from(v));
             Ok(1)
         })
         .method("r_vector", |this, s| {

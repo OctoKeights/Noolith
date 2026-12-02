@@ -120,6 +120,105 @@ pub const ALL_MOUSE_BUTTONS: [MouseButton; 5] = [
     MouseButton::Forward,
 ];
 
+const _: () = assert!(ALL_KEY_CODES.len() <= 128);
+const _: () = assert!(ALL_MOUSE_BUTTONS.len() <= 8);
+
+/// Zero-allocation stack bitset over [`ALL_KEY_CODES`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct KeySet(u128);
+
+impl KeySet {
+    #[must_use]
+    pub fn poll(ctx: &monorok::EngineContext) -> Self {
+        let mut bits = 0u128;
+        for (idx, &k) in ALL_KEY_CODES.iter().enumerate() {
+            if ctx.is_key_down(k) {
+                bits |= 1u128 << idx;
+            }
+        }
+        Self(bits)
+    }
+
+    pub fn clear(&mut self) {
+        self.0 = 0;
+    }
+
+    #[must_use]
+    pub fn contains(self, key: KeyCode) -> bool {
+        ALL_KEY_CODES
+            .iter()
+            .position(|&k| k == key)
+            .is_some_and(|idx| (self.0 & (1u128 << idx)) != 0)
+    }
+
+    pub fn difference(self, other: Self) -> KeySetIter {
+        KeySetIter(self.0 & !other.0)
+    }
+}
+
+pub struct KeySetIter(u128);
+
+impl Iterator for KeySetIter {
+    type Item = KeyCode;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        if self.0 == 0 {
+            return None;
+        }
+        let bit = self.0.trailing_zeros() as usize;
+        self.0 &= self.0 - 1;
+        ALL_KEY_CODES.get(bit).copied()
+    }
+}
+
+/// Zero-allocation stack bitset over [`ALL_MOUSE_BUTTONS`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct MouseSet(u8);
+
+impl MouseSet {
+    #[must_use]
+    pub fn poll(ctx: &monorok::EngineContext) -> Self {
+        let mut bits = 0u8;
+        for (idx, &b) in ALL_MOUSE_BUTTONS.iter().enumerate() {
+            if ctx.is_mouse_down(b) {
+                bits |= 1u8 << idx;
+            }
+        }
+        Self(bits)
+    }
+
+    pub fn clear(&mut self) {
+        self.0 = 0;
+    }
+
+    #[must_use]
+    pub fn contains(self, btn: MouseButton) -> bool {
+        ALL_MOUSE_BUTTONS
+            .iter()
+            .position(|&b| b == btn)
+            .is_some_and(|idx| (self.0 & (1u8 << idx)) != 0)
+    }
+
+    pub fn difference(self, other: Self) -> MouseSetIter {
+        MouseSetIter(self.0 & !other.0)
+    }
+}
+
+pub struct MouseSetIter(u8);
+
+impl Iterator for MouseSetIter {
+    type Item = MouseButton;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        if self.0 == 0 {
+            return None;
+        }
+        let bit = self.0.trailing_zeros() as usize;
+        self.0 &= self.0 - 1;
+        ALL_MOUSE_BUTTONS.get(bit).copied()
+    }
+}
+
 /// X-Ray's `DIK_<name>` of a Monorok [`KeyCode`].
 fn key_name(key: KeyCode) -> &'static str {
     match key {
